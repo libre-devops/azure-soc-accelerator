@@ -10,9 +10,7 @@ misconfigurations:
       Storage account network rules without the trusted Microsoft services bypass, raised inside
       libre-devops/storage-account/azurerm on the ledger account in stacks/01-platform, which sets
       bypass None on purpose. Nothing relies on a trusted-service exception: the Logic Apps reach
-      the ledger with their managed identities through the network security perimeter's
-      subscription rule, and the table is created through the management plane. The account is in
-      the perimeter in Enforced mode, where trusted-service exceptions are not honoured at all, and
-      in Learning mode the account's own firewall is the fallback for a caller the perimeter does
-      not admit, so it has to refuse everything. Scoped to downloaded module paths only, so it
-      cannot hide a finding in this repository's own code.
+      the ledger with their own managed identities through the firewall's resource instance rule
+      for the SOAR resource group's Logic Apps, and the table is created through the management
+      plane, so the firewall refuses every other caller, Azure services included. Scoped to
+      downloaded module paths only, so it cannot hide a finding in this repository's own code.

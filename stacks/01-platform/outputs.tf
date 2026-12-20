@@ -53,16 +53,6 @@ output "ledger_allowed_logic_apps" {
   value       = local.ledger_logic_apps
 }
 
-output "network_security_perimeter_id" {
-  description = "Resource id of the network security perimeter around the ledger. Null unless network_security_perimeter is on."
-  value       = var.network_security_perimeter ? module.nsp[0].ids[local.nsp_name] : null
-}
-
-output "perimeter_workspace_id" {
-  description = "Resource id of the workspace inside the perimeter, which holds the perimeter's access logs and the ledger's resource logs. Null unless network_security_perimeter is on."
-  value       = local.nsp_law_id
-}
-
 output "resource_group_id" {
   description = "Resource id of the platform resource group."
   value       = module.rg.ids[local.platform_rg_name]

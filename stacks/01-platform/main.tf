@@ -10,10 +10,6 @@
 #     resource group, which it knows by their own managed identities. Keys are off, so each of them
 #     still needs a data role on the table.
 #   - Every resource log and metric goes to the one Sentinel workspace.
-#   - Optional, off by default (network_security_perimeter): the ledger in a network security
-#     perimeter. A perimeter keeps its members' logs inside it and a workspace with Microsoft
-#     Sentinel on it cannot join one, so the perimeter brings a second workspace, inside it, that
-#     Sentinel cannot query.
 data "azurerm_client_config" "current" {}
 
 module "tags" {
@@ -38,16 +34,15 @@ module "rg" {
 }
 
 # The public egress IP of whatever runs Terraform, looked up only when it is let through the
-# perimeter for a test.
+# ledger's firewall for a test.
 module "runner_ip" {
   source  = "libre-devops/get-ip-address/external"
   version = "~> 4.0"
   count   = var.allow_runner_ip ? 1 : 0
 }
 
-# The Microsoft Sentinel workspace, with the custom table the Logic Apps write to. With the
-# perimeter on, a second workspace sits inside it and takes diagnostic settings only, so its
-# ingestion from the internet is off.
+# The Microsoft Sentinel workspace, with the custom table the Logic Apps write to. It is the only
+# workspace: every log and metric in the estate goes to it.
 module "log_analytics" {
   source  = "libre-devops/log-analytics-workspace/azurerm"
   version = "~> 5.3"
@@ -56,36 +51,27 @@ module "log_analytics" {
   location          = var.location
   tags              = module.tags.tags
 
-  log_analytics_workspaces = merge(
-    {
-      (local.workspace_name) = {
-        retention_in_days = var.workspace_retention_days
-        daily_quota_gb    = var.workspace_daily_quota_gb
+  log_analytics_workspaces = {
+    (local.workspace_name) = {
+      retention_in_days = var.workspace_retention_days
+      daily_quota_gb    = var.workspace_daily_quota_gb
 
-        custom_tables = [
-          {
-            name        = local.incident_table
-            description = "One row per step in an incident's journey from Microsoft Sentinel to a ticket, keyed by CorrelationId."
+      custom_tables = [
+        {
+          name        = local.incident_table
+          description = "One row per step in an incident's journey from Microsoft Sentinel to a ticket, keyed by CorrelationId."
 
-            # A workspace table spells the type dateTime; a data collection rule stream spells it
-            # datetime. The column list is held once, in the stream's spelling.
-            columns = [for c in local.incident_columns : {
-              name        = c.name
-              type        = c.type == "datetime" ? "dateTime" : c.type
-              description = c.description
-            }]
-          }
-        ]
-      }
-    },
-    var.network_security_perimeter ? {
-      (local.nsp_law_name) = {
-        retention_in_days              = var.perimeter_log_retention_days
-        internet_ingestion_access_type = "Disabled"
-        internet_query_access_type     = "Enabled"
-      }
-    } : {},
-  )
+          # A workspace table spells the type dateTime; a data collection rule stream spells it
+          # datetime. The column list is held once, in the stream's spelling.
+          columns = [for c in local.incident_columns : {
+            name        = c.name
+            type        = c.type == "datetime" ? "dateTime" : c.type
+            description = c.description
+          }]
+        }
+      ]
+    }
+  }
 }
 
 # Microsoft Sentinel on the first workspace. Its onboarding_id carries the onboarding (and a short
@@ -175,9 +161,6 @@ module "data_collection" {
 # resource instance rule, and the people let through below. It names no trusted services. The table
 # is created through the management plane, so whatever runs Terraform needs no network path to the
 # account.
-#
-# With the perimeter on, the account is SecuredByPerimeter: in Enforced mode the perimeter's rules
-# replace this firewall, and in Learning mode a caller the perimeter does not admit falls back to it.
 module "ledger_storage" {
   source  = "libre-devops/storage-account/azurerm"
   version = "~> 5.4"
@@ -188,8 +171,6 @@ module "ledger_storage" {
 
   storage_accounts = {
     (local.ledger_sa_name) = {
-      secured_by_perimeter = var.network_security_perimeter
-
       network_rules = {
         default_action = "Deny"
         bypass         = ["None"]
@@ -224,74 +205,16 @@ locals {
     var.ledger_allowed_address_prefixes,
   )
   ledger_ip_rules = [for p in local.people_prefixes : trimsuffix(p, "/32")]
-
-  perimeter_people_rules = length(local.people_prefixes) > 0 ? {
-    "allow-people-inbound" = {
-      direction        = "Inbound"
-      address_prefixes = [for p in local.people_prefixes : strcontains(p, "/") ? p : "${p}/32"]
-    }
-  } : {}
-}
-
-# Optional (network_security_perimeter): the perimeter governs the public endpoints of the ledger
-# account and of a workspace inside it. In Enforced mode it replaces each resource's own firewall.
-#
-# Two profiles, because the two members need different callers. The ledger admits managed
-# identities from this subscription: a caller still needs a data role on the account, so the rule
-# decides which network identities may knock, and role assignments decide who gets in. The
-# workspace of access logs admits no workload at all, only the people and the runner named above.
-# Traffic between the two members needs no rule: it authenticates with their managed identities.
-module "nsp" {
-  source  = "libre-devops/network-security-perimeter/azurerm"
-  version = "~> 5.0"
-  count   = var.network_security_perimeter ? 1 : 0
-
-  resource_group_id = module.rg.ids[local.platform_rg_name]
-  location          = var.location
-  tags              = module.tags.tags
-
-  network_security_perimeters = {
-    (local.nsp_name) = {
-      profiles = {
-        "ledger" = {
-          access_rules = merge(local.perimeter_people_rules, {
-            "allow-subscription-inbound" = {
-              direction        = "Inbound"
-              subscription_ids = ["/subscriptions/${data.azurerm_client_config.current.subscription_id}"]
-            }
-          })
-          associations = {
-            "ledger" = { resource_id = module.ledger_storage.ids[local.ledger_sa_name], access_mode = var.nsp_access_mode }
-          }
-        }
-
-        "logs" = {
-          access_rules = local.perimeter_people_rules
-          associations = {
-            "workspace" = { resource_id = module.log_analytics.workspace_ids[local.nsp_law_name], access_mode = var.nsp_access_mode }
-          }
-        }
-      }
-    }
-  }
 }
 
 # Diagnostics. Everything goes to the Sentinel workspace, the ledger's request logs included, so
 # the ledger's traffic can be queried beside the incidents. Firewalls and private endpoints do not
 # stop a diagnostic setting: Azure Monitor delivers it over its own channel.
 #
-# With the perimeter on, a member's resource logs reach only a destination in the same perimeter,
-# so the workspace inside it takes the perimeter's access logs, the ledger's table logs and its own
-# audit logs, and the Sentinel workspace still takes every metric (storage metrics are not
-# delivered to a workspace inside a perimeter). The ledger's logs and metrics are separate settings
-# either way, so turning the perimeter on or off changes one setting's destination and moves no
-# category between settings.
-#
 # A storage account exposes Capacity and Transaction, not AllMetrics, and keeps its resource logs
 # on each service, so the table service is named and its categories are listed.
 locals {
   sentinel_law_id  = module.log_analytics.workspace_ids[local.workspace_name]
-  nsp_law_id       = var.network_security_perimeter ? module.log_analytics.workspace_ids[local.nsp_law_name] : null
   ledger_sa_id     = module.ledger_storage.ids[local.ledger_sa_name]
   ledger_table_svc = "${local.ledger_sa_id}/tableServices/default"
 
@@ -306,54 +229,26 @@ module "diagnostics" {
   # The default destination is the Sentinel workspace.
   log_analytics_workspace_id = local.sentinel_law_id
 
-  diagnostic_settings = merge(
-    {
-      "ledger-table-logs" = {
-        name                       = "diag-table-logs"
-        target_resource_id         = local.ledger_table_svc
-        log_analytics_workspace_id = var.network_security_perimeter ? local.nsp_law_id : local.sentinel_law_id
-        enable_all_logs            = false
-        enabled_logs               = local.storage_log_categories
-        enable_all_metrics         = false
-      }
-      "ledger" = {
-        target_resource_id = local.ledger_sa_id
-        enable_all_logs    = false
-        enable_all_metrics = false
-        enabled_metrics    = local.storage_metrics
-      }
-      "ledger-table-metrics" = {
-        name               = "diag-table"
-        target_resource_id = local.ledger_table_svc
-        enable_all_logs    = false
-        enable_all_metrics = false
-        enabled_metrics    = local.storage_metrics
-      }
-      "workspace" = {
-        target_resource_id = local.sentinel_law_id
-      }
-      "dcr" = {
-        target_resource_id = module.data_collection.data_collection_rule_ids[local.dcr_name]
-      }
-    },
-
-    # Only with the perimeter on.
-    var.network_security_perimeter ? {
-      "nsp" = {
-        target_resource_id         = module.nsp[0].ids[local.nsp_name]
-        log_analytics_workspace_id = local.nsp_law_id
-        enable_all_metrics         = false
-      }
-      "perimeter-workspace" = {
-        target_resource_id         = local.nsp_law_id
-        log_analytics_workspace_id = local.nsp_law_id
-        enable_all_metrics         = false
-      }
-      "perimeter-workspace-metrics" = {
-        name               = "diag-${local.nsp_law_name}-metrics"
-        target_resource_id = local.nsp_law_id
-        enable_all_logs    = false
-      }
-    } : {},
-  )
+  diagnostic_settings = {
+    "ledger" = {
+      target_resource_id = local.ledger_sa_id
+      enable_all_logs    = false
+      enable_all_metrics = false
+      enabled_metrics    = local.storage_metrics
+    }
+    "ledger-table" = {
+      name               = "diag-table"
+      target_resource_id = local.ledger_table_svc
+      enable_all_logs    = false
+      enabled_logs       = local.storage_log_categories
+      enable_all_metrics = false
+      enabled_metrics    = local.storage_metrics
+    }
+    "workspace" = {
+      target_resource_id = local.sentinel_law_id
+    }
+    "dcr" = {
+      target_resource_id = module.data_collection.data_collection_rule_ids[local.dcr_name]
+    }
+  }
 }

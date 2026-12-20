@@ -1,7 +1,6 @@
 # Plans the platform with every provider mocked: no Azure sign-in and nothing created. It proves the
-# stack plans from nothing in both its shapes, the ledger behind its own firewall (the default) and
-# the ledger in a network security perimeter, and that an address a storage firewall would refuse
-# is refused before anything is created.
+# stack plans from nothing, with the ledger behind its own firewall and one workspace, and that an
+# address a storage firewall would refuse is refused before anything is created.
 
 mock_provider "azurerm" {}
 mock_provider "azapi" {}
@@ -49,41 +48,13 @@ run "the_ledger_firewall_by_default" {
   }
 
   assert {
-    condition     = length(module.nsp) == 0 && output.network_security_perimeter_id == null && output.perimeter_workspace_id == null
-    error_message = "No network security perimeter, and no workspace for one, unless network_security_perimeter is on."
-  }
-
-  assert {
     condition     = toset(keys(module.log_analytics.workspace_ids)) == toset(["log-ldo-uks-default-001"])
     error_message = "One workspace, the Sentinel one."
   }
 
   assert {
-    condition     = toset(keys(module.diagnostics.diagnostic_setting_names)) == toset(["dcr", "ledger", "ledger-table-logs", "ledger-table-metrics", "workspace"])
-    error_message = "The ledger, the workspace and the data collection rule each send their logs and metrics to the Sentinel workspace, and nothing else is planned."
-  }
-}
-
-run "the_perimeter_when_asked" {
-  command = plan
-
-  variables {
-    network_security_perimeter = true
-  }
-
-  assert {
-    condition     = toset(module.nsp[0].names) == toset(["nsp-ldo-uks-default-001"])
-    error_message = "network_security_perimeter puts one perimeter around the ledger."
-  }
-
-  assert {
-    condition     = toset(keys(module.log_analytics.workspace_ids)) == toset(["log-ldo-uks-default-001", "log-ldo-uks-default-002"])
-    error_message = "The perimeter brings a second workspace, inside it, for the logs that cannot leave it."
-  }
-
-  assert {
-    condition     = toset(keys(module.diagnostics.diagnostic_setting_names)) == toset(["dcr", "ledger", "ledger-table-logs", "ledger-table-metrics", "workspace", "nsp", "perimeter-workspace", "perimeter-workspace-metrics"])
-    error_message = "With the perimeter on, its access logs and the workspace inside it are sent somewhere too, and the ledger keeps the same settings."
+    condition     = toset(keys(module.diagnostics.diagnostic_setting_names)) == toset(["dcr", "ledger", "ledger-table", "workspace"])
+    error_message = "The ledger, its table, the workspace and the data collection rule each send their logs and metrics to the Sentinel workspace, and nothing else is planned."
   }
 }
 
@@ -97,11 +68,6 @@ run "people_let_through" {
   assert {
     condition     = tolist(local.ledger_ip_rules) == tolist(["203.0.113.0/24", "198.51.100.7", "198.51.100.8"])
     error_message = "A storage firewall takes a single address without /32."
-  }
-
-  assert {
-    condition     = tolist(local.perimeter_people_rules["allow-people-inbound"].address_prefixes) == tolist(["203.0.113.0/24", "198.51.100.7/32", "198.51.100.8/32"])
-    error_message = "A perimeter rule takes every address as a prefix."
   }
 }
 

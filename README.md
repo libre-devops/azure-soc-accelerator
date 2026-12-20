@@ -73,7 +73,7 @@ An environment has the three numbered stacks and one SOAR stack.
 
 | Stack | What it deploys |
 | --- | --- |
-| `stacks/01-platform` | Resource group, the Microsoft Sentinel workspace with the `SocIncidents_CL` table, data collection endpoint and rule, the ledger storage account and table behind its firewall, and the diagnostic settings that send every log to the Sentinel workspace. Optional: a network security perimeter around the ledger |
+| `stacks/01-platform` | Resource group, the Microsoft Sentinel workspace with the `SocIncidents_CL` table, data collection endpoint and rule, the ledger storage account and table behind its firewall, and the diagnostic settings that send every log to the Sentinel workspace |
 | `stacks/02-content` | Content Hub solutions, workbooks, data connectors, analytics rules and watchlists |
 | `stacks/03-observability` | A portal dashboard and Azure Monitor alerts over `SocIncidents_CL`, the Logic App run logs and `SentinelHealth` |
 | `stacks/soar-servicenow-oidc` | The whole SOAR, raising its tickets in ServiceNow and signing in to it with a managed identity |
@@ -123,13 +123,10 @@ shrink what can be attacked without costing a working estate anything:
   Logic App runs on;
 - every log and metric goes to the one Sentinel workspace.
 
-Two options are off by default, in either tier, because an estate that does not use them already
-cannot simply turn them on:
-
-- `network_security_perimeter` puts the ledger in a network security perimeter: see below.
-- An Azure Monitor private link scope, for the enterprise tier, is to come. It changes how every
-  network that shares its DNS reaches Azure Monitor, so it joins a scope the estate already has, or
-  stays off.
+An Azure Monitor private link scope, for the enterprise tier, is to come, and will be off by default,
+because an estate that does not use one already cannot simply turn it on. It changes how every
+network that shares its DNS reaches Azure Monitor, so it joins a scope the estate already has, or
+stays off.
 
 ## The network boundary
 
@@ -140,15 +137,28 @@ by their own managed identities, through a resource instance rule over the SOAR'
 caller still needs a data role on the table. Every log goes to the one Sentinel workspace, the
 ledger's own storage logs included.
 
-`network_security_perimeter = true` puts the ledger in a network security perimeter instead, in
-Enforced mode, which lets in managed identities from this subscription. It comes with a cost. A
-workspace onboarded to Microsoft Sentinel cannot join a perimeter, and a member's logs reach only
-a destination in the same perimeter, so the perimeter brings a second workspace, inside it, for its
-access logs and the ledger's own logs. An analytics rule cannot query that workspace: Sentinel
-refuses the rule when it is saved. It is there for an estate that already runs its storage inside
-perimeters.
+There is no network security perimeter. A workspace onboarded to Microsoft Sentinel cannot join
+one, and a perimeter keeps its members' logs inside it, so the ledger's own logs could not reach
+Sentinel.
 
 ![Libre DevOps - SOC Network Boundary Diagram](docs/diagrams/export/soc-accelerator-Network-boundary.svg)
+
+### The enterprise tier (design, not built yet)
+
+On an App Service Environment the network is a boundary as well as identity. Coming in, the ASE
+subnet's network security group admits HTTPS only from Microsoft Sentinel's service tag, and the SOAR
+app's access restriction admits only that tag. Both apps' scm sites and the ticket app's own site
+take nothing from outside: the SOAR app calls the ticket app through the ticket app's private
+endpoint. The ledger and the Logic Apps' own storage have public access off and are reached through
+private endpoints. Going out, the network security group allows, in order, the private endpoints,
+Microsoft Entra ID, Azure Resource Manager, the region's managed connectors and Azure Monitor, and
+refuses everything else. Two points are not settled yet: whether the ticket systems are reached
+through a rule for their published addresses or through your own firewall, and where the Defender
+portal's automation calls from.
+
+![Libre DevOps - SOC Enterprise Ingress Diagram](docs/diagrams/export/soc-accelerator-Enterprise-ingress.svg)
+
+![Libre DevOps - SOC Enterprise Egress Diagram](docs/diagrams/export/soc-accelerator-Enterprise-egress.svg)
 
 ## Quick start
 
@@ -332,15 +342,16 @@ with the diagram embedded, which GitHub shows and draw.io still opens.
 | --- | --- |
 | [SOC Accelerator](docs/diagrams/export/soc-accelerator-SOC-Accelerator.svg) | What each stack builds, where it sits, and the paths between them. |
 | [Incident to ticket](docs/diagrams/export/soc-accelerator-Incident-to-ticket.svg) | What happens to one incident, in order, and what the dispatcher decides. |
-| [Network boundary](docs/diagrams/export/soc-accelerator-Network-boundary.svg) | What reaches the platform by default, and what is refused. |
-| [Perimeter option](docs/diagrams/export/soc-accelerator-Perimeter-option.svg) | The ledger in a network security perimeter, when it is turned on, and the second workspace it brings. |
-| [Ticket sign-in](docs/diagrams/export/soc-accelerator-Ticket-sign-in.svg) | How a ticket Logic App signs in with no secret, and what keeps its identity in place. |
-| [Stacks](docs/diagrams/export/soc-accelerator-Stacks.svg) | The stacks of one environment, the order they run in, and the SOAR stacks to choose from. |
+| [Network boundary](docs/diagrams/export/soc-accelerator-Network-boundary.svg) | What reaches the get-started tier, and what is refused. |
+| [Enterprise ingress](docs/diagrams/export/soc-accelerator-Enterprise-ingress.svg) | What can reach the SOAR on an App Service Environment, and where everything else is refused. Design, not built yet. |
+| [Enterprise egress](docs/diagrams/export/soc-accelerator-Enterprise-egress.svg) | What the SOAR on an App Service Environment reaches going out, rule by rule. Design, not built yet. |
+| [Ticket sign-in](docs/diagrams/export/soc-accelerator-Ticket-sign-in.svg) | How a ticket Logic App signs in with no secret, what keeps its identity in place, and why it can touch nothing in Azure. |
+| [Stacks](docs/diagrams/export/soc-accelerator-Stacks.svg) | The stacks of one environment, the order they run in, the SOAR stacks to choose from, and the two tiers. |
 
 ## Layout
 
 ```text
-stacks/01-platform/           the Sentinel workspace, data collection, the ledger, the optional perimeter
+stacks/01-platform/           the Sentinel workspace, data collection, the ledger and its firewall
 stacks/02-content/            what raises incidents: solutions, rules, connectors, watchlists, workbooks
 stacks/03-observability/      the dashboard and the alerts
 stacks/soar-servicenow-oidc/  the SOAR for ServiceNow, signed in to with a managed identity

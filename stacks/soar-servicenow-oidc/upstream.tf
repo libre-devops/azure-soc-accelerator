@@ -20,8 +20,7 @@ data "azurerm_monitor_data_collection_rule" "soc" {
 }
 
 # The ledger's storage account is read through Azure Resource Manager. Its own endpoints sit behind
-# its firewall (or the network security perimeter, when 01-platform has it on), and nothing here
-# needs to pass either.
+# its firewall, and nothing here needs to pass it.
 data "azapi_resource" "ledger" {
   type      = "Microsoft.Storage/storageAccounts@${var.storage_arm_api_version}"
   name      = local.ledger_sa_name

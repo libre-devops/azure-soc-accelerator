@@ -3,11 +3,9 @@ locals {
 
   platform_rg_name = "rg-${var.short}-${var.loc}-${local.env}-001"
   workspace_name   = "log-${var.short}-${var.loc}-${local.env}-001"
-  nsp_law_name     = "log-${var.short}-${var.loc}-${local.env}-002"
   dce_name         = "dce-${var.short}-${var.loc}-${local.env}-001"
   dcr_name         = "dcr-${var.short}-${var.loc}-${local.env}-001"
   ledger_sa_name   = "sa${var.short}${var.loc}${local.env}001"
-  nsp_name         = "nsp-${var.short}-${var.loc}-${local.env}-001"
 
   # The SOAR stack's resource group, named by the same convention the SOAR stacks use. The ledger's
   # firewall admits the Logic Apps in it before they exist, so it is named here, not looked up.
