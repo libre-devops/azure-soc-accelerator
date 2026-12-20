@@ -125,22 +125,41 @@ try {
     }
 
     # The state account refuses every address but the ones it is told. This adds this machine's for
-    # the run, and the finally block takes it away again whatever happens.
+    # the run, and the finally block takes it away again whatever happens. A new rule takes up to a
+    # minute to apply, and until then the account answers 403 AuthorizationFailure, so wait before
+    # the first init and let each init try again.
     Add-LdoStorageCurrentIpRule -ResourceGroup $resourceGroup -StorageAccountName $storageAccount
     $firewallOpened = $true
+    Write-LdoLog -Level INFO -Message 'Waiting 30 seconds for the state account to apply the new rule.'
+    Start-Sleep -Seconds 30
 
     foreach ($path in $folders) {
         Write-LdoLog -Level INFO -Message "Stack: $(Split-Path $path -Leaf)"
+
+        # A plan an earlier run left here would be scanned by trivy as if it were the code, past the
+        # waivers, which are scoped to the code's paths. Each stack starts without one, as the
+        # action's fresh checkout does.
+        Get-ChildItem -LiteralPath $path -File -Filter 'tfplan*' | Remove-Item -Force
         Invoke-LdoTerraformFmtCheck -CodePath $path
 
         # No -upgrade, so init keeps to the stack's committed lock file. The key is worked out from
         # the prefix and the folder, as the action works it out.
-        Invoke-LdoTerraformInit -CodePath $path -CreateBackendKey -BackendKeyPrefix $StateKeyPrefix -InitArgs @(
-            '-reconfigure',
-            "-backend-config=resource_group_name=$resourceGroup",
-            "-backend-config=storage_account_name=$storageAccount",
-            "-backend-config=container_name=$container"
-        )
+        foreach ($attempt in 1..4) {
+            try {
+                Invoke-LdoTerraformInit -CodePath $path -CreateBackendKey -BackendKeyPrefix $StateKeyPrefix -InitArgs @(
+                    '-reconfigure',
+                    "-backend-config=resource_group_name=$resourceGroup",
+                    "-backend-config=storage_account_name=$storageAccount",
+                    "-backend-config=container_name=$container"
+                )
+                break
+            }
+            catch {
+                if ($attempt -eq 4) { throw }
+                Write-LdoLog -Level WARN -Message "terraform init failed (attempt $attempt of 4): the state account may not have applied the rule yet. Trying again in 30 seconds."
+                Start-Sleep -Seconds 30
+            }
+        }
         Invoke-LdoTerraformWorkspaceSelect -CodePath $path -WorkspaceName $Workspace
         Invoke-LdoTerraformValidate -CodePath $path
 
@@ -168,6 +187,16 @@ try {
 finally {
     if ($firewallOpened) {
         Remove-LdoStorageCurrentIpRule -ResourceGroup $resourceGroup -StorageAccountName $storageAccount
+    }
+    # Each stack folder is left as the offline checks expect it. No plan: a plan's JSON can hold
+    # sensitive values in plain text, `just scan` would read it as code, and the output above has
+    # shown it. No remote backend settings or selected workspace: `just check` would try to reach the
+    # state through the firewall shut above. The state itself is remote, and untouched.
+    foreach ($path in $folders) {
+        Get-ChildItem -LiteralPath $path -File -Filter 'tfplan*' -ErrorAction SilentlyContinue | Remove-Item -Force
+        foreach ($cached in 'terraform.tfstate', 'environment') {
+            Remove-Item -LiteralPath (Join-Path $path ".terraform/$cached") -Force -ErrorAction SilentlyContinue
+        }
     }
     if ($policiesClone -and (Test-Path $policiesClone)) {
         Remove-Item -LiteralPath $policiesClone -Recurse -Force -ErrorAction SilentlyContinue

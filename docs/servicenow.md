@@ -39,6 +39,13 @@ The app registration has no secret, no redirect address and no permissions. It e
 token can be issued for it.
 
 ```sh
+just servicenow-audience          # or: just workspace=tst servicenow-audience
+```
+
+It is named `ServiceNow inbound (<environment>)`, one per environment, and running it again finds
+the one there and puts its settings back. It prints the value step 2 needs. By hand, it is:
+
+```sh
 app_id=$(az ad app create --display-name "ServiceNow inbound (dev)" \
   --sign-in-audience AzureADMyOrg --query appId --output tsv)
 
@@ -85,6 +92,15 @@ echo "$object_id"
 ## 3. Set ServiceNow up
 
 ```sh
+export SERVICENOW_INSTANCE_URL="https://example.service-now.com"
+just servicenow-setup --dry-run   # what it would write, calling nothing
+just servicenow-setup
+```
+
+The recipe finds the tenant, the audience from step 1 and the ticket identity from step 2 in Azure,
+then runs `scripts/servicenow_setup.py` with them. By hand, it is:
+
+```sh
 python3 scripts/servicenow_setup.py \
   --instance-url "https://example.service-now.com" \
   --tenant-id "$(az account show --query tenantId --output tsv)" \
@@ -92,11 +108,15 @@ python3 scripts/servicenow_setup.py \
   --identity-object-id "$object_id"
 ```
 
-It signs in as `admin` (or `--username`, or `SERVICENOW_USERNAME`) and asks for the password without
-showing it, unless `SERVICENOW_PASSWORD` holds it. The password goes to the instance over HTTPS and
-nowhere else: the script refuses an address that is not HTTPS, and refuses to follow a redirect.
-`--dry-run` prints what it would write and calls nothing. It can be run again at any time: each
-record is looked up first and updated in place.
+The instance is `--instance-url`, else `SERVICENOW_INSTANCE_URL`, else ldo's `SNOW_INSTANCE_URL`; an
+instance's name alone, such as `dev12345`, means `https://dev12345.service-now.com`. It signs in as
+`admin` (or `--username`, or `SERVICENOW_USERNAME`) with the password in `SERVICENOW_PASSWORD`. If
+you already use ldo's ServiceNow commands, its `SNOW_INSTANCE_USERNAME` and `SNOW_INSTANCE_PASSWORD`
+are used instead, but only for the instance its `SNOW_INSTANCE_URL` names, so a password kept for
+one instance is never sent to another. Failing those, it asks for the password without showing it.
+The password goes to the instance over HTTPS and nowhere else: the script refuses an address that
+is not HTTPS, and refuses to follow a redirect. It can be run again at any time: each record is
+looked up first and updated in place.
 
 What it writes, should you prefer to make the records by hand:
 
@@ -134,8 +154,10 @@ The numbers behind a state or a severity belong to the instance, not to ServiceN
 before the first ticket:
 
 ```sh
-python3 scripts/servicenow_setup.py --instance-url "https://example.service-now.com" --show-choices
+just servicenow-choices           # or: just servicenow-choices incident
 ```
+
+It reads the instance and changes nothing.
 
 | Variable | Default | What it is |
 | --- | --- | --- |

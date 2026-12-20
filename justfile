@@ -199,6 +199,28 @@ update-ldo-pwsh:
 defender-unified-actions:
     bash scripts/defender_unified_actions.sh
 
+# Run once per environment, before the SOAR stack is applied, by someone signed in to the Azure CLI
+# who may create an app registration. Safe to run again. docs/servicenow.md, step 1.
+[doc('Create the app registration ServiceNow accepts tokens for, and print servicenow_audience')]
+[group('servicenow')]
+servicenow-audience:
+    bash scripts/servicenow.sh audience "{{ workspace }}"
+
+# Run after the SOAR stack is applied. It looks the tenant, the audience and the ticket identity up in
+# Azure, signs in to the instance as an administrator, and writes the trust, the identity's user and
+# its role. Other arguments go to scripts/servicenow_setup.py. docs/servicenow.md, step 3.
+[doc('Set the ServiceNow instance up to accept the ticket identity. Example: just servicenow-setup --dry-run')]
+[group('servicenow')]
+[positional-arguments]
+servicenow-setup *args:
+    bash scripts/servicenow.sh setup "{{ workspace }}" "$@"
+
+# Reads the instance and changes nothing. docs/servicenow.md, step 4.
+[doc('List the state and severity values the ServiceNow table takes. Example: just servicenow-choices incident')]
+[group('servicenow')]
+servicenow-choices table="sn_si_incident":
+    python3 scripts/servicenow_setup.py --show-choices --table "{{ table }}"
+
 # stack is all, platform, content, observability or soar (the SOAR `soar` names). Changes nothing
 # in the estate: it opens the state account's firewall to this machine for the run, and shuts it.
 [doc('Plan a stack, or all of them in order, against the remote state. Example: just plan platform')]

@@ -169,10 +169,12 @@ module "sentinel_alert_rule" {
         RoleDefinitionId = "RoleDefinitionId"
       }
 
+      # Sentinel refuses a format with more than three parameters. The caller is in the name, and the
+      # principal's type is a custom detail above.
       alert_details_override = [
         {
           display_name_format = "Role assigned by {{Caller}}, who is not an approved deployer"
-          description_format  = "{{Caller}} assigned role {{RoleDefinitionId}} to {{PrincipalType}} {{PrincipalId}} in resource group {{ResourceGroup}}."
+          description_format  = "Role {{RoleDefinitionId}} was assigned to {{PrincipalId}} in resource group {{ResourceGroup}}."
         },
       ]
 

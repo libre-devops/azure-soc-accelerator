@@ -95,7 +95,7 @@ module "sentinel_health" {
 
   diagnostic_settings = {
     "sentinel-health" = {
-      name               = "sentinel-health"
+      name               = "diag-sentinel-health"
       target_resource_id = "${regex("(?i)^(.*)/providers/Microsoft\\.SecurityInsights/onboardingStates/[^/]+$", module.sentinel.onboarding_id)[0]}/providers/Microsoft.SecurityInsights/settings/SentinelHealth"
       enable_all_metrics = false
     }

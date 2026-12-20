@@ -15,13 +15,18 @@ this script creates through the Table API, signed in as an administrator of the 
 It can be run again at any time: each record is looked up first and updated in place, so nothing is
 made twice. docs/servicenow.md explains each setting and what a wrong one looks like.
 
-The administrator's password is read from SERVICENOW_PASSWORD, or asked for without echo. It is
-sent only to the instance, over HTTPS, and never printed.
+The instance is --instance-url, else SERVICENOW_INSTANCE_URL, else ldo's SNOW_INSTANCE_URL. The
+administrator's password is read from SERVICENOW_PASSWORD; else from ldo's SNOW_INSTANCE_PASSWORD,
+but only when the instance is the one ldo's SNOW_INSTANCE_URL names, so a password kept for one
+instance is never sent to another; else it is asked for without echo. It is sent only to the
+instance, over HTTPS, and never printed.
 
 Usage:
-  servicenow_setup.py --instance-url URL --tenant-id ID --audience-client-id ID \\
+  servicenow_setup.py [--instance-url URL] --tenant-id ID --audience-client-id ID \\
       --identity-object-id ID [--role NAME ...] [--username NAME] [--dry-run]
-  servicenow_setup.py --instance-url URL --show-choices [--table NAME] [--username NAME]
+  servicenow_setup.py [--instance-url URL] --show-choices [--table NAME] [--username NAME]
+
+`just servicenow-setup` and `just servicenow-choices` run it with the ids looked up for you.
 """
 
 import argparse
@@ -37,6 +42,8 @@ import urllib.request
 
 GUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 TABLE_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
+# An instance's name alone, such as dev12345, means https://dev12345.service-now.com, as ldo reads it.
+INSTANCE_NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 
@@ -213,9 +220,48 @@ def show_choices(instance, table):
             print(f"  {choice.get('value', ''):>6}  {choice.get('label', '')}")
 
 
+def instance_address(value):
+    """The instance's address: a name alone becomes https://<name>.service-now.com."""
+    value = (value or "").strip()
+    return f"https://{value}.service-now.com" if INSTANCE_NAME.match(value) else value
+
+
+def same_instance(first, second):
+    """Whether two addresses name the same instance."""
+    hosts = {urllib.parse.urlsplit(instance_address(value).lower()).netloc for value in (first, second)}
+    return len(hosts) == 1 and "" not in hosts
+
+
+def sign_in(arguments, environ=None, ask=None):
+    """The administrator's user name and password, and where they were found.
+
+    SERVICENOW_USERNAME and SERVICENOW_PASSWORD come first. ldo's SNOW_INSTANCE_USERNAME and
+    SNOW_INSTANCE_PASSWORD come next, and only for the instance ldo's SNOW_INSTANCE_URL names, signed in
+    as ldo's user. Anything else is asked for.
+    """
+    environ = os.environ if environ is None else environ
+    ask = ask or getpass.getpass
+    if environ.get("SERVICENOW_PASSWORD"):
+        username = arguments.username or environ.get("SERVICENOW_USERNAME") or "admin"
+        return username, environ["SERVICENOW_PASSWORD"], "SERVICENOW_PASSWORD"
+    ldo_username = environ.get("SNOW_INSTANCE_USERNAME") or "admin"
+    if (
+        environ.get("SNOW_INSTANCE_PASSWORD")
+        and same_instance(environ.get("SNOW_INSTANCE_URL", ""), arguments.instance_url)
+        and arguments.username in (None, ldo_username)
+    ):
+        return ldo_username, environ["SNOW_INSTANCE_PASSWORD"], "ldo's SNOW_INSTANCE_PASSWORD"
+    username = arguments.username or environ.get("SERVICENOW_USERNAME") or "admin"
+    return username, ask(f"Password for {username}: "), "the prompt"
+
+
 def parse(argv):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--instance-url", required=True, help="the instance, such as https://example.service-now.com")
+    parser.add_argument(
+        "--instance-url",
+        default=os.environ.get("SERVICENOW_INSTANCE_URL") or os.environ.get("SNOW_INSTANCE_URL"),
+        help="the instance, such as https://example.service-now.com, or its name alone (default: SERVICENOW_INSTANCE_URL, else ldo's SNOW_INSTANCE_URL)",
+    )
     parser.add_argument("--tenant-id", help="the Microsoft Entra tenant id")
     parser.add_argument("--audience-client-id", help="application id of the app registration that stands for the instance")
     parser.add_argument("--identity-object-id", help="object id of ServiceNow's ticket identity: the output ticket_identity_principal_id of stacks/soar-servicenow-oidc")
@@ -224,11 +270,14 @@ def parse(argv):
     parser.add_argument("--user-label", default="Microsoft Sentinel ticket automation", help="the user's display name")
     parser.add_argument("--provider-name", default="Microsoft Entra ID (ticket automation)", help="name of the OIDC provider configuration")
     parser.add_argument("--entity-name", default="Microsoft Sentinel ticket automation", help="name of the OIDC entity")
-    parser.add_argument("--username", default=os.environ.get("SERVICENOW_USERNAME", "admin"), help="the administrator to sign in as (default: SERVICENOW_USERNAME, else admin)")
+    parser.add_argument("--username", help="the administrator to sign in as (default: SERVICENOW_USERNAME, else ldo's SNOW_INSTANCE_USERNAME on ldo's instance, else admin)")
     parser.add_argument("--show-choices", action="store_true", help="list the table's state and severity values, and change nothing")
     parser.add_argument("--dry-run", action="store_true", help="print the records that would be written, and call nothing")
     arguments = parser.parse_args(argv)
 
+    if not arguments.instance_url:
+        parser.error("--instance-url is needed, or SERVICENOW_INSTANCE_URL, or ldo's SNOW_INSTANCE_URL")
+    arguments.instance_url = instance_address(arguments.instance_url)
     url = urllib.parse.urlsplit(arguments.instance_url)
     if url.scheme != "https" and not (url.scheme == "http" and url.hostname in LOCAL_HOSTS):
         parser.error("--instance-url must be an https address: the sign-in is sent to it")
@@ -255,8 +304,9 @@ def main(argv=None):
         print(f"Roles granted to the user: {', '.join(arguments.role)}")
         return 0
 
-    password = os.environ.get("SERVICENOW_PASSWORD") or getpass.getpass(f"Password for {arguments.username}: ")
-    instance = Instance(arguments.instance_url, arguments.username, password)
+    username, password, source = sign_in(arguments)
+    print(f"Signing in to {arguments.instance_url.rstrip('/')} as {username}, with the password from {source}.")
+    instance = Instance(arguments.instance_url, username, password)
     try:
         if arguments.show_choices:
             show_choices(instance, arguments.table)

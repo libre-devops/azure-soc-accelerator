@@ -202,6 +202,9 @@ just check     # every stack and module formatted, initialised without its backe
 | `just clean` | Removes what Terraform and the recipes leave behind: `.terraform` folders, plan files, rendered definitions |
 | `just update-ldo-pwsh` | Installs LibreDevOpsHelpers, or updates it to the newest |
 | `just defender-unified-actions` | Adds Microsoft's UnifiedActions service principal to the signed-in tenant if it is missing, once per tenant: see [docs/defender.md](docs/defender.md) |
+| `just servicenow-audience` | Creates the app registration ServiceNow accepts the ticket identity's tokens for, and prints `servicenow_audience`: see [docs/servicenow.md](docs/servicenow.md) |
+| `just servicenow-setup` | Sets the ServiceNow instance up to accept the ticket identity, with the ids looked up in Azure; `--dry-run` shows what it would write |
+| `just servicenow-choices` | Lists the state and severity values the instance's table takes, and changes nothing |
 | `just plan`, `just apply`, `just destroy` | Plans, applies or destroys a stack, or all of them in order: see below |
 
 The checks walk `stacks/*/` and `modules/*/`, so a new stack or module needs no change to the
@@ -215,7 +218,9 @@ PowerShell module the deploy workflow's action is built on, with `scripts/Invoke
 stack gets what the workflow gives it: the format check, init against the remote state under the
 same key, the workspace, validate, tflint, trivy, the plan, the Conftest policies against the plan,
 then the apply. The state account's firewall is opened to your address for the run and shut again
-afterwards, whatever happens.
+afterwards, whatever happens; a new rule takes up to a minute to apply, so the first init waits for
+it. State is read and written with your Microsoft Entra ID sign-in, never a storage key, so the
+state account can keep shared keys off; you need Storage Blob Data Contributor on it.
 
 ```sh
 az login

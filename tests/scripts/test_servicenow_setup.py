@@ -19,6 +19,7 @@ import sys
 import threading
 import unittest
 import urllib.parse
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent / "scripts"))
 
@@ -107,12 +108,18 @@ class SetupTests(unittest.TestCase):
         self.addCleanup(self.server.shutdown)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
         self.tables = self.server.state["tables"]
+        # The environment is put back after each test. A real sign-in held in the shell, such as ldo's
+        # SNOW_* settings, is taken out first, so a test can never send it, even to the stand-in.
+        environment = mock.patch.dict(os.environ)
+        environment.start()
+        self.addCleanup(environment.stop)
+        for name in ("SERVICENOW_INSTANCE_URL", "SERVICENOW_USERNAME", "SNOW_INSTANCE_URL", "SNOW_INSTANCE_USERNAME", "SNOW_INSTANCE_PASSWORD"):
+            os.environ.pop(name, None)
         os.environ["SERVICENOW_PASSWORD"] = "made-up-password"
-        self.addCleanup(os.environ.pop, "SERVICENOW_PASSWORD", None)
 
-    def run_script(self, *extra, url=None):
+    def run_script(self, *extra, url=None, with_url=True):
         """Run the script and return (exit code, what it printed, what it printed as errors)."""
-        arguments = ["--instance-url", url or self.url, *extra]
+        arguments = [*(["--instance-url", url or self.url] if with_url else []), *extra]
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
@@ -121,10 +128,17 @@ class SetupTests(unittest.TestCase):
                 code = stopped.code
         return code, out.getvalue(), err.getvalue()
 
-    def set_up(self, *extra, url=None):
+    def set_up(self, *extra, url=None, with_url=True):
         return self.run_script(
-            "--tenant-id", TENANT, "--audience-client-id", AUDIENCE, "--identity-object-id", IDENTITY, *extra, url=url
+            "--tenant-id", TENANT, "--audience-client-id", AUDIENCE, "--identity-object-id", IDENTITY, *extra, url=url, with_url=with_url
         )
+
+    def use_ldo_sign_in(self, instance_url):
+        """Hold the sign-in as ldo's SNOW_* settings for instance_url, and nothing else."""
+        os.environ.pop("SERVICENOW_PASSWORD", None)
+        os.environ["SNOW_INSTANCE_URL"] = instance_url
+        os.environ["SNOW_INSTANCE_USERNAME"] = "admin"
+        os.environ["SNOW_INSTANCE_PASSWORD"] = "made-up-password"
 
     def test_the_first_run_writes_the_trust_the_user_and_the_role(self):
         code, out, err = self.set_up()
@@ -225,6 +239,45 @@ class SetupTests(unittest.TestCase):
         self.assertIn("none defined on this table", out)
         self.assertEqual(self.server.state["made"], 0)
         self.assertTrue(all(method == "GET" for method, _ in self.server.state["calls"]))
+
+    def test_the_instance_can_come_from_the_environment(self):
+        os.environ["SERVICENOW_INSTANCE_URL"] = self.url
+        code, _, err = self.set_up(with_url=False)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(len(self.tables["sys_user"]), 1)
+
+    def test_without_an_instance_the_run_stops(self):
+        code, _, err = self.set_up(with_url=False)
+        self.assertEqual(code, 2)
+        self.assertIn("--instance-url is needed", err)
+
+    def test_an_instance_name_alone_means_its_service_now_address(self):
+        arguments = servicenow_setup.parse(["--instance-url", "dev12345", "--show-choices"])
+        self.assertEqual(arguments.instance_url, "https://dev12345.service-now.com")
+
+    def test_ldo_settings_sign_in_to_ldo_instance(self):
+        self.use_ldo_sign_in(self.url)
+        with mock.patch.object(servicenow_setup.getpass, "getpass") as asked:
+            code, out, err = self.set_up(with_url=False)
+        self.assertEqual((code, err), (0, ""))
+        asked.assert_not_called()
+        self.assertIn("password from ldo's SNOW_INSTANCE_PASSWORD", out)
+        self.assertNotIn("made-up-password", out)
+
+    def test_ldo_password_is_never_sent_to_another_instance(self):
+        self.use_ldo_sign_in("https://elsewhere.service-now.com")
+        with mock.patch.object(servicenow_setup.getpass, "getpass", return_value="typed-password") as asked:
+            code, _, err = self.set_up()
+        asked.assert_called_once()
+        # The stand-in accepts only made-up-password, so the typed one is refused: ldo's was not sent.
+        self.assertEqual(code, 1)
+        self.assertIn("HTTP 401", err)
+
+    def test_ldo_password_is_not_used_for_another_user(self):
+        self.use_ldo_sign_in(self.url)
+        with mock.patch.object(servicenow_setup.getpass, "getpass", return_value="typed-password") as asked:
+            self.set_up("--username", "someone.else")
+        asked.assert_called_once()
 
 
 if __name__ == "__main__":
