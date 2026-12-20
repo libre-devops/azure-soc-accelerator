@@ -333,10 +333,15 @@ It takes two shapes of request, told apart by `schemaId`, which only an alert ca
   could not take, or a 502 and what the ticket system said. Anything but the ticket or a 400 fails
   intake's run. The caller keeps its correlation id (up to 100 characters, which is what
   ServiceNow's field holds) and the ticket id it is given, to note, close or reopen the ticket
-  later. The trigger refuses a correlation id shaped like a Microsoft Sentinel incident's, a GUID,
-  and one starting `alert-`: those tickets are sync's and intake's own alerts', so no caller
-  holding intake's address can open, note, close or reopen them. The caller is waiting, so intake does not ask again by itself: a caller given a 502
-  decides whether to ask again, and with Jira, not straight away (see [Asking twice](#asking-twice)).
+  later. It must start with a letter or a digit and hold only letters, digits, full stops,
+  underscores, colons and hyphens. Intake refuses one shaped like a Microsoft Sentinel incident's,
+  a GUID, and one starting `alert-`: those tickets are sync's and intake's own alerts', so no
+  caller holding intake's address can open, note, close or reopen them. Azure refuses patterns in
+  a trigger's schema, so the run makes these checks, not the trigger: a refused id is answered
+  400, `CorrelationIdRefused`, before anything is called, and the run still ends Succeeded, so a
+  caller cannot set off the failure alerts. The caller is waiting, so intake does not ask again by
+  itself: a caller given a 502 decides whether to ask again, and with Jira, not straight away (see
+  [Asking twice](#asking-twice)).
 - **An Azure Monitor alert** comes from an action group, which must send the common alert schema:
   anything else is refused at the trigger before a run starts, and nothing reports it. Intake
   answers 202 at once, then raises a ticket titled by the alert rule, with the alert's severity
@@ -659,7 +664,7 @@ one is where each will be confirmed or corrected:
 - the ticket identity's regional isolation and assignment restriction on a Logic App, and Azure
   refusing it on another kind of resource;
 - intake's trigger telling a ticket request from an alert (its schema's `anyOf`), and refusing a
-  request that is neither;
+  request that is neither (Azure's validation accepts the schema; the refusal itself is untested);
 - an action group's call reaching intake in the common alert schema, with the alert rule's
   `destination` custom property in it;
 - the portal link intake builds for an alert that gives no link of its own;

@@ -1217,9 +1217,38 @@ scenario("a ticket request naming a destination: a note sent to the ticket Logic
 
 scenario("a ticket request naming a destination this deployment does not have: refused with a 400 before anything is called, and the run ends as a check that worked", "intake",
     {**REQUEST, "destination": "nowhere"}, {}, "Succeeded", [
-    ("refused", lambda run: same((run.sent("Response_-_Unknown_destination")["statusCode"], run.body("Response_-_Unknown_destination")["error"]["code"]), (400, "UnknownDestination"))),
+    ("refused", lambda run: same((run.sent("Response_-_Refused")["statusCode"], run.body("Response_-_Refused")["error"]["code"]), (400, "UnknownDestination"))),
     ("nothing called", lambda run: same(called(run), [])),
 ])
+
+# Azure refuses patterns in a trigger schema, so the run, not the trigger, refuses a correlation id
+# the caller may not use: one shaped like an incident's GUID or an alert's, or one a ticket system
+# cannot take as an id.
+for refused_id, held in [
+    ("0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0", "shaped like a Microsoft Sentinel incident's, a GUID"),
+    (f"Alert-{ALERT_GUID}", "starting alert-, in any case"),
+    ("change 4471", "holding a space"),
+    ("-change-4471", "starting with a hyphen"),
+]:
+    scenario(f"a ticket request with a correlation id {held}: refused with a 400 before anything is called, and the run ends as a check that worked", "intake",
+        {"operation": "close", "correlationId": refused_id, "ticketId": "9f3c"}, {}, "Succeeded", [
+        ("refused", lambda run: same((run.sent("Response_-_Refused")["statusCode"], run.body("Response_-_Refused")["error"]["code"]), (400, "CorrelationIdRefused"))),
+        ("nothing called", lambda run: same(called(run), [])),
+    ])
+
+scenario("a ticket request whose correlation id holds every character allowed besides letters and digits: passed on", "intake",
+    {"operation": "note", "correlationId": "chg_4471:db01.v2-a", "ticketId": "9f3c", "note": "The disk was cleared."},
+    {"Workflow_-_Ticket_servicenow": ok(200, FOUND)}, "Succeeded", [
+    ("passed on", lambda run: same(called(run), ["Workflow_-_Ticket_servicenow"])),
+    ("not refused", lambda run: idle(run, "Response_-_Refused")),
+])
+
+scenario("an alert whose id has no last part: answered, nothing is called, and the run fails, so the failure is heard of", "intake",
+    alert(alertId="/subscriptions/00000000-0000-0000-0000-000000000000/providers/Microsoft.AlertsManagement/alerts/"), {}, "Failed", [
+    ("answered", lambda run: same(run.sent("Response_-_Accepted")["statusCode"], 202)),
+    ("nothing called", lambda run: same(called(run), [])),
+    ("what failed", lambda run: same(run.gave("Compose_-_Failure_detail"), "The alert carries no alert id to name its ticket by, so no ticket was raised")),
+], exit=True)
 
 scenario("the ticket Logic App turns a ticket request away as one it cannot take (400): the caller is told, and the run ends as a check that worked", "intake",
     {"operation": "close", "correlationId": "change-4471", "ticketId": "9f3c", "resolution": 42},

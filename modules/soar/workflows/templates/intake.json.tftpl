@@ -16,7 +16,7 @@
     "When_called": {
       "type": "Request",
       "kind": "Http",
-      "description": "The way in for tickets that do not come from a Microsoft Sentinel incident. It takes two kinds of request, told apart by schemaId: an Azure Monitor alert in the common alert schema, as an action group sends it, and a ticket request in the contract every ticket Logic App answers, naming a destination when the ticket belongs somewhere other than the default. The body is checked against the schema before a run starts, so anything else gets a 400 and no run: an alert must fire or resolve, a correlation id must fit ServiceNow's 100 characters and Jira's characters, an open needs a title, and a note, close or reopen must name its ticket. A ticket request may not use a GUID or an alert- correlation id: those tickets belong to sync and to intake's own alerts. The client tracking id is the correlation id: alert- and the alert's own id for an alert, the caller's for a request.",
+      "description": "The way in for tickets that do not come from a Microsoft Sentinel incident. It takes two kinds of request, told apart by schemaId: an Azure Monitor alert in the common alert schema, as an action group sends it, and a ticket request in the contract every ticket Logic App answers, naming a destination when the ticket belongs somewhere other than the default. The body is checked against the schema before a run starts, so anything else gets a 400 and no run: an alert must fire or resolve, a correlation id must fit ServiceNow's 100 characters, an open needs a title, and a note, close or reopen must name its ticket. Azure refuses patterns in a trigger schema, so the run checks the rest of a correlation id and answers 400 itself. The client tracking id is the correlation id: alert- and the alert's own id for an alert, the caller's for a request.",
       "inputs": {
         "schema": {
           "type": "object",
@@ -43,11 +43,7 @@
                 "correlationId": {
                   "type": "string",
                   "minLength": 1,
-                  "maxLength": 100,
-                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
-                  "not": {
-                    "pattern": "^([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}|[Aa][Ll][Ee][Rr][Tt]-.*)$"
-                  }
+                  "maxLength": 100
                 },
                 "destination": {
                   "type": "string",
@@ -91,11 +87,7 @@
                 "correlationId": {
                   "type": "string",
                   "minLength": 1,
-                  "maxLength": 100,
-                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
-                  "not": {
-                    "pattern": "^([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}|[Aa][Ll][Ee][Rr][Tt]-.*)$"
-                  }
+                  "maxLength": 100
                 },
                 "destination": {
                   "type": "string",
@@ -141,7 +133,7 @@
                       "properties": {
                         "alertId": {
                           "type": "string",
-                          "pattern": "/[^/]+$"
+                          "minLength": 1
                         },
                         "monitorCondition": {
                           "type": "string",
@@ -278,18 +270,39 @@
             ]
           }
         },
-        "Condition_-_Destination_known": {
+        "Filter_-_Characters_not_allowed": {
+          "type": "Query",
+          "description": "The characters of a ticket request's correlation id that are not letters, digits, full stops, underscores, colons or hyphens, the characters every ticket system takes in an id. The trigger's schema cannot say this, because Azure refuses patterns in a trigger schema, so each character is looked at here. An empty id is looked at as one space, so it is refused too. An alert's id is made by intake itself, so it is not looked at.",
+          "inputs": {
+            "from": "@if(equals(outputs('Compose_-_Kind'), 'ticket'), range(0, max(length(outputs('Compose_-_Correlation_id')), 1)), json('[]'))",
+            "where": "@not(contains('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._:-', substring(concat(outputs('Compose_-_Correlation_id'), ' '), item(), 1)))"
+          },
+          "runAfter": {
+            "Compose_-_Ticket_system": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Compose_-_Refusal": {
+          "type": "Compose",
+          "description": "Why the request is refused, or empty when it is not. A destination this deployment does not have is refused for either kind. A ticket request's correlation id is refused when it holds another character, does not start with a letter or a digit, starts alert-, or is shaped like a GUID: alert- names one of intake's own alert tickets and a GUID a Microsoft Sentinel incident's, which belong to intake and to sync, so no caller may open, note, close or reopen them. An alert is refused when it carries no id to name its ticket by. Every check here reads only what came, and none can fail on a short or empty id.",
+          "inputs": "@{if(empty(outputs('Compose_-_Ticket_system')), 'UnknownDestination', if(equals(outputs('Compose_-_Kind'), 'alert'), if(equals(outputs('Compose_-_Correlation_id'), 'alert-'), 'AlertWithoutId', ''), if(or(greater(length(body('Filter_-_Characters_not_allowed')), 0), not(contains('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789', substring(concat(outputs('Compose_-_Correlation_id'), ' '), 0, 1))), startsWith(toLower(outputs('Compose_-_Correlation_id')), 'alert-'), and(equals(length(outputs('Compose_-_Correlation_id')), 36), equals(length(split(outputs('Compose_-_Correlation_id'), '-')), 5), equals(length(first(split(outputs('Compose_-_Correlation_id'), '-'))), 8), equals(length(last(split(outputs('Compose_-_Correlation_id'), '-'))), 12))), 'CorrelationIdRefused', '')))}",
+          "runAfter": {
+            "Filter_-_Characters_not_allowed": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Condition_-_Request_accepted": {
           "type": "If",
-          "description": "Nothing is called for a destination this deployment does not have: the name is refused before any ticket Logic App is asked.",
+          "description": "Nothing is called for a refused request: a destination this deployment does not have, a correlation id that is not the caller's to use, or an alert with no id. The refusal comes before any ticket Logic App is asked.",
           "expression": {
             "and": [
               {
-                "not": {
-                  "equals": [
-                    "@outputs('Compose_-_Ticket_system')",
-                    ""
-                  ]
-                }
+                "equals": [
+                  "@outputs('Compose_-_Refusal')",
+                  ""
+                ]
               }
             ]
           },
@@ -666,10 +679,10 @@
                   ]
                 },
                 "actions": {
-                  "Response_-_Unknown_destination": {
+                  "Response_-_Refused": {
                     "type": "Response",
                     "kind": "Http",
-                    "description": "Refuses the request: the destination it names is not one this deployment has.",
+                    "description": "Refuses the request, saying why: a destination this deployment does not have, or a correlation id the caller may not use.",
                     "inputs": {
                       "statusCode": 400,
                       "headers": {
@@ -677,21 +690,21 @@
                       },
                       "body": {
                         "error": {
-                          "code": "UnknownDestination",
-                          "message": "No destination called @{outputs('Compose_-_Destination')} is set up here. Name one this deployment has, or leave destination out for the default."
+                          "code": "@{outputs('Compose_-_Refusal')}",
+                          "message": "@{if(equals(outputs('Compose_-_Refusal'), 'UnknownDestination'), concat('No destination called ', outputs('Compose_-_Destination'), ' is set up here. Name one this deployment has, or leave destination out for the default.'), concat('The correlation id ', outputs('Compose_-_Correlation_id'), ' is refused. It must start with a letter or a digit and hold only letters, digits, full stops, underscores, colons and hyphens, and it may not be shaped like a GUID or start with alert-: those name the tickets of Microsoft Sentinel incidents and of alerts.'))}"
                         }
                       }
                     },
                     "runAfter": {}
                   },
-                  "Terminate_-_Unknown_destination": {
+                  "Terminate_-_Refused": {
                     "type": "Terminate",
                     "description": "Ends the run, which would otherwise go on to the work. It ends Succeeded: refusing a request the caller got wrong is the check working, and a failed run here would let anyone holding the address raise the failure alerts at will.",
                     "inputs": {
                       "runStatus": "Succeeded"
                     },
                     "runAfter": {
-                      "Response_-_Unknown_destination": [
+                      "Response_-_Refused": [
                         "Succeeded",
                         "Failed",
                         "TimedOut"
@@ -701,12 +714,12 @@
                 },
                 "else": {
                   "actions": {
-                    "Set_variable_-_Unknown_destination": {
+                    "Set_variable_-_Refused": {
                       "type": "SetVariable",
                       "description": "Hands the alert to the failure exit, which fails the run: an alert that cannot be ticketed is never dropped without a trace.",
                       "inputs": {
                         "name": "fault",
-                        "value": "@{concat('The alert names the destination ', outputs('Compose_-_Destination'), ', which this deployment does not have, so no ticket was raised')}"
+                        "value": "@{if(equals(outputs('Compose_-_Refusal'), 'UnknownDestination'), concat('The alert names the destination ', outputs('Compose_-_Destination'), ', which this deployment does not have, so no ticket was raised'), 'The alert carries no alert id to name its ticket by, so no ticket was raised')}"
                       },
                       "runAfter": {}
                     }
@@ -717,7 +730,7 @@
             }
           },
           "runAfter": {
-            "Compose_-_Ticket_system": [
+            "Compose_-_Refusal": [
               "Succeeded"
             ]
           }
