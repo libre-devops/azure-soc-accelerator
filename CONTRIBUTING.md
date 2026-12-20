@@ -21,12 +21,13 @@ The most effective way to propose a change is a pull request following the
    If a module is missing or lacks what you need, open an issue rather than adding the resource by
    hand.
 4. Keep each stack to itself: a value one stack takes from another is read in that stack's
-   `upstream.tf` and nowhere else.
+   `upstream.tf` and nowhere else. What every SOAR stack shares lives in `modules/soar`, and a SOAR
+   stack only finds the platform, names things and passes its ticket system's settings on.
 5. Run `just ci`, which runs everything CI does, and the tests: the format and validate checks on
-   every stack, tflint, trivy, the Logic App definition check
-   ([ldo-go](https://github.com/libre-devops/ldo-go-cli)), the Jira app's tests and the secret
-   scan.
-6. Commit each stack's `.terraform.lock.hcl` with any change to its providers.
+   every stack and module, tflint, trivy, the Logic App definition check
+   ([ldo-go](https://github.com/libre-devops/ldo-go-cli)), the Terraform tests, the scripts' and
+   the Jira app's tests, PSScriptAnalyzer and the secret scan.
+6. Commit each stack's and module's `.terraform.lock.hcl` with any change to its providers.
 
 ## Keep it secret free
 

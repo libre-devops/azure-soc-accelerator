@@ -13,8 +13,8 @@ provider "azurerm" {
   ]
 }
 
-# The Logic Apps and the connection are created through azapi, and the ledger's address is read
-# through it, from Azure Resource Manager and never from the storage account itself.
+# The Logic Apps, the connection and the ticket identity are created through azapi, and the ledger's
+# address is read through it, from Azure Resource Manager and never from the storage account itself.
 provider "azapi" {}
 
 # Reads one thing: the object id of Microsoft Sentinel's own service principal in this tenant, so it

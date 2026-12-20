@@ -1,10 +1,13 @@
 # A reference Security Operations Centre on Microsoft Sentinel, as Terraform stacks. Run `just` to
-# list the recipes.
+# list the recipes, and `just tools` to see which of the tools they need are on this machine.
 #
-# Needs bash, Python 3, Node.js 22 or later, Terraform (through tfenv or tenv, or the version
-# .terraform-version names on PATH), tflint, trivy, gitleaks and ldo-go. Nothing here signs in to
-# Azure: each stack is initialised without its backend, and nothing plans or applies. The recipes
-# that work stack by stack walk stacks/*/, so a new stack needs no change here.
+# The checks need bash, Python 3, Node.js 22 or later, Terraform (through tfenv or tenv, or the
+# version .terraform-version names on PATH), tflint, trivy, gitleaks and ldo-go. None of them signs
+# in to Azure: each stack is initialised without its backend, and nothing is planned or applied.
+# They walk stacks/*/ and modules/*/, so a new stack or module needs no change here.
+#
+# plan, apply and destroy are the only recipes that reach Azure. They need PowerShell 7, the
+# LibreDevOpsHelpers module (`just update-ldo-pwsh`) and the Azure CLI, signed in.
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
@@ -17,15 +20,58 @@ tflint_config := justfile_directory() / ".tflint.hcl"
 # The ldo-go the Logic App recipes run: the one on PATH, or another build with `just ldo_go=<path> gate`.
 ldo_go := "ldo-go"
 
+# The environment plan, apply and destroy work in, which is the Terraform workspace. TF_WORKSPACE
+# sets it, or `just workspace=tst plan`.
+workspace := env_var_or_default("TF_WORKSPACE", "dev")
+
+# The SOAR an environment has: a folder stacks/soar-<name>, named without its "soar-". SOC_SOAR sets
+# it, or `just soar=jira plan`.
+soar := env_var_or_default("SOC_SOAR", "servicenow-oidc")
+
+# What every state key starts with, the same as deploy.yml and destroy.yml give the action.
+state_key_prefix := "azure-soc-accelerator"
+
+alias validate := check
+alias brand := rebrand
+
 # List the recipes.
 default:
     @just --list --unsorted
 
-# Every stack formatted, initialised without its backend, and valid.
+# Which of the tools the recipes need are on this machine, and at what version.
+[group('start here')]
+tools:
+    @for tool in bash python3 node terraform tflint trivy gitleaks "{{ ldo_go }}" pwsh az jq; do \
+      if command -v "$tool" > /dev/null 2>&1; then \
+        case "$tool" in \
+          terraform) version="$(terraform version 2>&1 || true)" ;; \
+          gitleaks) version="$(gitleaks version 2>&1 || true)" ;; \
+          az) version="$(az version --query '"azure-cli"' --output tsv 2> /dev/null || echo present)" ;; \
+          *) version="$("$tool" --version 2>&1 || true)" ;; \
+        esac; \
+        printf '  %-10s %s\n' "$(basename "$tool")" "${version%%$'\n'*}"; \
+      else \
+        printf '  %-10s %s\n' "$(basename "$tool")" "NOT FOUND"; \
+      fi; \
+    done
+    @echo "Terraform ${TFENV_TERRAFORM_VERSION} is the version .terraform-version names."
+
+# The stacks, and the order `all` takes them in for a plan or an apply, and for a destroy.
+[group('start here')]
+stacks:
+    @echo "Numbered stacks, which every environment has, in order:"
+    @for d in stacks/[0-9]*/; do d="${d%/}"; d="${d#stacks/}"; printf '  %-28s stack=%s\n' "$d" "${d#*-}"; done
+    @echo "SOAR stacks, of which an environment has one (now soar={{ soar }}):"
+    @for d in stacks/soar-*/; do d="${d%/}"; d="${d#stacks/}"; printf '  %-28s soar=%s\n' "$d" "${d#soar-}"; done
+    @echo "all, for a plan or an apply: platform, content, observability, soar-{{ soar }}"
+    @echo "all, for a destroy:          soar-{{ soar }}, observability, content, platform"
+
+# Every stack and module formatted, initialised without its backend, and valid.
+[group('check')]
 check: _terraform-version
-    terraform fmt -check -recursive stacks
+    terraform fmt -check -recursive stacks modules
     failed=""; \
-    for d in stacks/*/; do \
+    for d in stacks/*/ modules/*/; do \
       compgen -G "${d}*.tf" > /dev/null || continue; \
       echo "== ${d%/}"; \
       { terraform -chdir="$d" init -backend=false -input=false > /dev/null \
@@ -33,25 +79,28 @@ check: _terraform-version
     done; \
     [ -z "$failed" ] || { echo "Failed:$failed" >&2; exit 1; }
 
-# Format every stack.
+# Format every stack and module.
+[group('check')]
 fmt: _terraform-version
-    terraform fmt -recursive stacks
+    terraform fmt -recursive stacks modules
 
-# Initialise every stack without its backend: the providers and modules the other recipes read.
+# Initialise every stack and module without its backend: the providers and modules the other recipes read.
+[group('check')]
 init: _terraform-version
     failed=""; \
-    for d in stacks/*/; do \
+    for d in stacks/*/ modules/*/; do \
       compgen -G "${d}*.tf" > /dev/null || continue; \
       echo "== ${d%/}"; \
       terraform -chdir="$d" init -backend=false -input=false > /dev/null || failed="$failed ${d%/}"; \
     done; \
     [ -z "$failed" ] || { echo "Failed:$failed" >&2; exit 1; }
 
-# tflint in every stack, with the azurerm ruleset and Terraform's recommended rules.
+# tflint in every stack and module, with the azurerm ruleset and Terraform's recommended rules.
+[group('check')]
 lint: init
     tflint --init --config "{{ tflint_config }}"
     failed=""; \
-    for d in stacks/*/; do \
+    for d in stacks/*/ modules/*/; do \
       compgen -G "${d}*.tf" > /dev/null || continue; \
       echo "== ${d%/}"; \
       tflint --chdir="$d" --config="{{ tflint_config }}" || failed="$failed ${d%/}"; \
@@ -59,23 +108,27 @@ lint: init
     [ -z "$failed" ] || { echo "Failed:$failed" >&2; exit 1; }
 
 # trivy's misconfiguration checks over the whole repository, then the Jira app's dependencies against known vulnerabilities: a HIGH or CRITICAL finding fails, bar those .trivyignore.yaml lists with a reason.
+[group('check')]
 scan: init
     trivy config --ignorefile .trivyignore.yaml --severity HIGH,CRITICAL --exit-code 1 .
     trivy fs --scanners vuln --severity HIGH,CRITICAL --exit-code 1 apps/jira
 
 # Render every Logic App definition from its template into build/definitions, with made-up values and no Azure sign-in.
+[group('check')]
 render: _terraform-version
     python3 scripts/render_definitions.py
 
 # The rendered definitions checked offline against what Azure rejects or what fails once it runs (a warning fails too), then run through the scenario tests.
+[group('check')]
 gate: _terraform-version
     python3 scripts/render_definitions.py --check --ldo-go "{{ ldo_go }}"
     python3 tests/definitions/scenarios.py --ldo-go "{{ ldo_go }}"
 
-# terraform test in every stack that has tests.
+# terraform test in every stack and module that has tests.
+[group('check')]
 test: init
     failed=""; \
-    for d in stacks/*/; do \
+    for d in stacks/*/ modules/*/; do \
       compgen -G "${d}tests/*.tftest.hcl" > /dev/null || compgen -G "${d}*.tftest.hcl" > /dev/null || continue; \
       echo "== ${d%/}"; \
       terraform -chdir="$d" test || failed="$failed ${d%/}"; \
@@ -83,21 +136,72 @@ test: init
     [ -z "$failed" ] || { echo "Failed:$failed" >&2; exit 1; }
 
 # The scripts' own tests, against a stand-in on this machine: no ServiceNow instance and no sign-in.
+[group('check')]
 test-scripts:
     python3 -m unittest discover -s tests/scripts
 
 # The Jira app's own tests, against stand-ins for Microsoft Entra ID's keys and for Jira: nothing to install and nothing reached.
+[group('check')]
 test-app:
     cd apps/jira && node --test "test/*.test.js"
 
+# PSScriptAnalyzer over the PowerShell scripts: an error or a warning fails.
+[group('check')]
+pwsh-analyze:
+    pwsh -NoProfile -Command "if (-not (Get-Module -ListAvailable PSScriptAnalyzer)) { Install-Module PSScriptAnalyzer -Scope CurrentUser -Force }; \$found = Get-ChildItem -Path scripts -Filter *.ps1 -File | ForEach-Object { Invoke-ScriptAnalyzer -Path \$_.FullName -Severity Error,Warning }; if (\$found) { \$found | Format-Table -AutoSize | Out-String | Write-Host; exit 1 }; 'PSScriptAnalyzer: clean'"
+
 # gitleaks over the working tree, uncommitted changes included. CI scans every commit as well.
+[group('check')]
 secrets:
     gitleaks dir --config .gitleaks.toml --redact --verbose .
 
 # Everything CI checks, and the tests.
-ci: check lint scan gate test test-scripts test-app secrets
+[group('check')]
+ci: check lint scan gate test test-scripts test-app pwsh-analyze secrets
+
+# Every name is a parameter; `just rebrand --help` lists them. Without --dry-run it rewrites the
+# code, the tests and the docs, and brand.toml with them. Run `just ci` afterwards.
+[doc('Rename the estate for another organisation, e.g. just rebrand --short cso --loc euw --location westeurope --dry-run')]
+[group('make it yours')]
+[positional-arguments]
+rebrand *args:
+    python3 scripts/rebrand.py "$@"
+
+# Remove what the recipes and Terraform leave behind: .terraform folders, plan files, rendered definitions and Python caches. State and lock files are kept.
+[group('make it yours')]
+clean:
+    find . -path ./.git -prune -o -type d \( -name .terraform -o -name __pycache__ \) -prune -exec rm -rf {} +
+    find . -path ./.git -prune -o -type f \( -name 'tfplan*' -o -name '*.tfplan' \) -exec rm -f {} +
+    rm -rf build
+
+# Install LibreDevOpsHelpers, the PowerShell module plan, apply and destroy run, or update it to the newest on the PowerShell Gallery.
+[group('deploy')]
+update-ldo-pwsh:
+    pwsh -NoProfile -Command "if (Get-Module -ListAvailable LibreDevOpsHelpers) { Update-Module LibreDevOpsHelpers -Force } else { Install-Module LibreDevOpsHelpers -Scope CurrentUser -Force -AllowClobber }; (Get-Module -ListAvailable LibreDevOpsHelpers | Sort-Object Version -Descending | Select-Object -First 1).Version.ToString()"
+
+# stack is all, platform, content, observability or soar (the SOAR `soar` names). Changes nothing
+# in the estate: it opens the state account's firewall to this machine for the run, and shuts it.
+[doc('Plan a stack, or all of them in order, against the remote state. Example: just plan platform')]
+[group('deploy')]
+plan stack="all": (_stack "plan" stack)
+
+# The plan is shown, then applied without a second question.
+[doc('Plan and apply a stack, or all of them in order. Example: just soar=jira apply soar')]
+[group('deploy')]
+apply stack="all": (_stack "apply" stack)
+
+# The plan is shown, then applied without a second question. `all` takes the SOAR first and the platform last.
+[doc('Plan and destroy a stack, or all of them in reverse. Example: just workspace=tst destroy all')]
+[group('deploy')]
+destroy stack="all": (_stack "destroy" stack)
 
 # Stop when the Terraform on PATH is not the one .terraform-version names.
 _terraform-version:
     @terraform version -json | grep "\"terraform_version\": \"${TFENV_TERRAFORM_VERSION}\"" > /dev/null \
       || { echo "Terraform ${TFENV_TERRAFORM_VERSION} is needed (.terraform-version): install it, or use tfenv or tenv." >&2; exit 1; }
+
+# One Terraform operation over one stack or all of them, through LibreDevOpsHelpers, as the
+# libre-devops/terraform-azure action does it in deploy.yml: the same checks, the same state keys.
+# SOC_PRINT_ONLY=1 prints the stacks in the order they would be taken, and stops there.
+_stack operation stack:
+    pwsh -NoProfile -File scripts/Invoke-SocStack.ps1 -Operation "{{ operation }}" -Stack "{{ stack }}" -Workspace "{{ workspace }}" -Soar "{{ soar }}" -StateKeyPrefix "{{ state_key_prefix }}" ${SOC_PRINT_ONLY:+-PrintOnly}

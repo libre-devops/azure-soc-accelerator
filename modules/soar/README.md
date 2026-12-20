@@ -1,23 +1,26 @@
-# 03-soar
+# modules/soar
 
 The automation that turns a Microsoft Sentinel incident into a ticket and keeps the two in step.
 It is a handful of small Logic Apps, each with one job and its own managed identity, and it stores
 no secret.
 
-It runs after `01-platform`, whose Sentinel workspace, data collection rule and ledger table it
-finds by name, and it puts everything it creates in a resource group of its own.
+A SOAR stack calls it once: [soar-servicenow-oidc](../../stacks/soar-servicenow-oidc/README.md) and
+[soar-jira](../../stacks/soar-jira/README.md). The stack finds what `01-platform` made (the Sentinel
+workspace, the data collection rule and the ledger table) and hands it over as `platform`, with the
+names and the settings of its ticket system. The module puts everything it creates in a resource
+group of its own.
 
 ## What it deploys
 
 | Resource | Name | What it is for |
 | --- | --- | --- |
-| Resource group | `rg-<short>-<loc>-<env>-002` | Holds everything below. Microsoft Sentinel is given the right to run playbooks in it and nowhere else. |
+| Resource group | `resource_group_name`; the stacks name it `rg-<short>-<loc>-<env>-002` | Holds everything below. Microsoft Sentinel is given the right to run playbooks in it and nowhere else. |
 | Logic App | `logic-<short>-<loc>-<env>-dispatcher` | The one way in. Sentinel runs it for every incident it creates or changes. |
 | Logic Apps | `logic-<short>-<loc>-<env>-responder-<key>` | One for each product. Builds the ticket for an incident that product raised. |
-| Logic Apps | `logic-<short>-<loc>-<env>-ticket-<system>` | One for each ticket system that is configured: `ticket-servicenow`, `ticket-jira`. The only ones that know a ticket system. |
+| Logic Apps | `logic-<short>-<loc>-<env>-ticket-<system>` | One for each ticket system given settings: `ticket-servicenow`, `ticket-jira`. The only ones that know a ticket system. |
 | Logic App | `logic-<short>-<loc>-<env>-sync` | Tells the ticket what changed on the incident, and closes or reopens it. |
 | Logic App | `logic-<short>-<loc>-<env>-sweep` | A timer. Finds incidents whose ticket is missing or out of step and sends them through the dispatcher again. |
-| Managed identities | `id-<short>-<loc>-<env>-001`, `-002` | One for each ticket system that is configured: what `ticket-servicenow` (001) and `ticket-jira` (002) sign in to their ticket system as. They hold no Azure role. |
+| Managed identities | the `identity_name` in each ticket system's settings; the stacks name it `id-<short>-<loc>-<env>-001` | One for each ticket system given settings: what its ticket Logic App signs in to the ticket system as. It holds no Azure role, and can be assigned only in its own region and only to a Logic App. |
 | API connection | `azuresentinel` | The dispatcher's trigger. It signs in with the dispatcher's own identity. |
 | Automation rules | three | Run the dispatcher when an incident is created, and when its status or its severity changes. |
 | Role assignments | | Each Logic App's own identity is given what that Logic App does, at the narrowest scope that holds it. |
@@ -78,7 +81,7 @@ It is:
 - `CorrelationId` on every row in `SocIncidents_CL`;
 - the client tracking id of every Logic App run, so the run logs can be searched by it.
 
-Given one id, `04-observability` shows everything that happened to an incident, in order.
+Given one id, `03-observability` shows everything that happened to an incident, in order.
 
 ## What is recorded
 
@@ -142,10 +145,14 @@ belongs to one product, and the others are untouched.
 
 ## Ticket systems
 
-Two come with the stack, ServiceNow and Jira, and a ticket system is part of a deployment when its
-address is given: `servicenow_instance_url`, `jira_web_trigger_url`, or both. Each one configured
-gets a ticket Logic App and an identity of its own. `ticket_system` says where new tickets are
-raised; left empty, it is the one that is configured, and with both it must be set.
+Two come with the module, ServiceNow and Jira, and a ticket system is part of the SOAR when it is
+given settings: `servicenow`, `jira`, or both. Each one given settings gets a ticket Logic App and
+an identity of its own. `ticket_system` says where new tickets are raised; left unset, it is the one
+that has settings, and with both it must be set.
+
+Each SOAR stack gives the module one ticket system. The module takes both at once so that an
+environment could move from one to the other without stranding the tickets already open; no stack
+here does that yet.
 
 Responders and `sync` know one contract and no ticket system. A ticket Logic App takes:
 
@@ -173,8 +180,8 @@ holds each ticket. So a ticket goes on being told through the system it was rais
 `ticket_system` changes, and moving new tickets from one system to the other strands none.
 
 Another ticket system is one more Logic App that keeps this contract: a template,
-`workflows/templates/ticket-<system>.json.tftpl`, its settings, and its entry in
-`workflows/main.tf`.
+`workflows/templates/ticket-<system>.json.tftpl`, its settings, its entry in `workflows/main.tf`,
+and a stack, `stacks/soar-<name>`, that calls the module with them.
 
 ### Asking twice
 
@@ -249,6 +256,16 @@ Microsoft's pages: [cases in the Defender portal](https://learn.microsoft.com/de
 | Microsoft Sentinel's own service principal | Microsoft Sentinel Automation Contributor | this stack's resource group | Run the dispatcher when an automation rule fires. |
 | the ticket identities | none | | Each signs in to its own ticket system and to nothing in Azure. |
 
+A ticket system trusts whatever holds its ticket identity, so the identity is fenced in two ways.
+Its isolation scope is `Regional`, so it can be assigned only to resources in its own region (and
+global ones), and an assignment restriction lets it be assigned only to `Microsoft.Logic/workflows`.
+Someone who may assign identities in the subscription then cannot put it on, say, a virtual machine
+to borrow its access to the ticket system. The restriction is by resource type, not by resource: it
+does not tell one Logic App from another. Assignment restrictions are an Azure preview feature, set
+with API version `2025-05-31-preview` through `libre-devops/user-assigned-managed-identity/azapi`,
+since the azurerm provider has no such property. `ticket_identity_isolation_scope`,
+`ticket_identity_assignment_restrictions` and `ticket_identity_api_version` change or lift either.
+
 Responders, `sync` and the ticket Logic Apps take calls from other Logic Apps only. The dispatcher's
 trigger is open to any address by default, with the signed address Sentinel holds as the gate,
 because the addresses Sentinel calls from are a long list that changes;
@@ -260,17 +277,14 @@ through the perimeter's rule for the subscription.
 
 ## Variables
 
-Every variable has a default, but a ticket system has to be configured, and giving its address is
-what configures it:
+What a caller has to give:
 
 | Variable | What it is |
 | --- | --- |
-| `servicenow_instance_url` | The instance, such as `https://example.service-now.com`. Setting it deploys `ticket-servicenow`. |
-| `servicenow_audience` | The audience ServiceNow's ticket identity asks for a token for: `api://<application id>` of the app registration that stands for the instance. |
-| `jira_web_trigger_url` | The web trigger of the Forge app, as `forge webtrigger create` prints it. Setting it deploys `ticket-jira`. |
-| `jira_audience` | The audience Jira's ticket identity asks for a token for: `api://<application id>` of the app registration that stands for the app. |
-| `jira_project` | The key of the project issues are raised in. |
-| `ticket_system` | Where new tickets are raised, `servicenow` or `jira`. Needed only when both are configured. |
+| `resource_group_name`, `location` | The resource group the module creates, and the region for everything in it. |
+| `name_prefix` | What every Logic App name starts with, such as `logic-ldo-uks-dev`. |
+| `platform` | What the SOAR takes from `01-platform`: the workspace's resource id and its own id, the data collection rule, the ledger table's resource id and address, and the Logs Ingestion address. |
+| `servicenow`, `jira`, or both | A ticket system's settings: its address, the audience its identity asks for a token for, the identity's name, and the rest, each with a default. |
 
 The ones most often changed:
 
@@ -280,18 +294,27 @@ The ones most often changed:
 | `default_responder` | `default` | Where an incident goes when no responder names its product. |
 | `claim_stale_minutes` | `15` | How long a claim may sit with no ticket before another run takes it over. |
 | `sweep` | every 15 minutes, 7 days back, 20 minutes' grace, 20 a run | The sweep's timer and limits. `grace_minutes` must be longer than `claim_stale_minutes`. |
-| `servicenow_table` | `sn_si_incident` | The table tickets are raised in. |
-| `servicenow_field_defaults` | `{}` | Fields set on every new ticket, such as the assignment group. |
-| `servicenow_severity_map`, `servicenow_close_fields`, `servicenow_reopen_fields` | stock values | The instance's own values for severity and state. |
-| `jira_issue_type` | `Task` | The type of issue raised. |
-| `jira_priority_map` | High, Medium, Low, Lowest | The priority an issue takes for each severity. |
-| `jira_labels` | `["sentinel-incident"]` | Labels put on every issue. |
-| `jira_close_status`, `jira_reopen_status`, `jira_close_resolution` | empty | A status to close or reopen into, and a resolution to close with, when the workflow's own are not wanted. |
+| `servicenow.table` | `sn_si_incident` | The table tickets are raised in. |
+| `servicenow.field_defaults` | `{}` | Fields set on every new ticket, such as the assignment group. |
+| `servicenow.severity_map`, `.close_fields`, `.reopen_fields` | stock values | The instance's own values for severity and state. |
+| `jira.issue_type` | `Task` | The type of issue raised. |
+| `jira.priority_map` | High, Medium, Low, Lowest | The priority an issue takes for each severity. |
+| `jira.labels` | `["sentinel-incident"]` | Labels put on every issue. |
+| `jira.close_status`, `.reopen_status`, `.close_resolution` | empty | A status to close or reopen into, and a resolution to close with, when the workflow's own are not wanted. |
+| `ticket_system` | the one given settings | Where new tickets are raised when both are given. |
+| `ticket_identity_isolation_scope` | `Regional` | Where a ticket identity can be assigned. |
+| `ticket_identity_assignment_restrictions` | `["Microsoft.Logic/workflows"]` | The resource types a ticket identity can be assigned to. Empty lifts the restriction. |
 | `dispatcher_allowed_caller_ips` | `[]` | Address ranges allowed to call the dispatcher. |
 | `sentinel_automation_principal_object_id` | looked up | Object id of Microsoft Sentinel's service principal, for a deploying identity that may not read Microsoft Entra ID. |
 | `automation_rule_order` | `100` | Where the three rules run among the workspace's automation rules. |
 
-`variables.tf` describes every one.
+`variables.tf` describes every one. The SOAR stacks take the same settings as flat variables
+(`servicenow_table`, `jira_labels`, and so on), and pass on only what is set, so a default lives in
+one place, here.
+
+The Logic Apps are deployed through `terraform-azapi-logic-app-workflow`, taken from its repository
+at a released tag (4.6.0) until it is published on the Terraform Registry. The other modules come
+from the Registry.
 
 ## Checking it without Azure
 
@@ -300,7 +323,7 @@ what is deployed.
 
 ```sh
 just gate        # render every definition, check each one, then run the scenarios
-just test        # plan the stack with every provider mocked
+just test        # plan every stack and module with every provider mocked
 just test-app    # the Jira app's own tests
 ```
 
@@ -309,8 +332,10 @@ just test-app    # the Jira app's own tests
 - `tests/definitions/scenarios.py` runs each rendered definition against a made-up incident with
   every call mocked, and asserts the path taken and what was sent: a claim that is refused, a
   responder that is overtaken, a ticket system that says no, a ledger that cannot be read.
-- `tests/plan.tftest.hcl` plans the stack from nothing and checks what it would create, with
-  ServiceNow, with Jira and with both.
+- `tests/plan.tftest.hcl` plans the module from nothing and checks what it would create, with
+  ServiceNow, with Jira and with both, and that settings which could not work are refused before
+  anything is created. Each SOAR stack has tests of its own, that it finds the platform by name and
+  hands the module what it was given.
 - `apps/jira/test` runs the Forge app against stand-ins for Microsoft Entra ID's signing keys and
   for Jira: tokens that must be refused, and each operation.
 
@@ -327,7 +352,9 @@ one is where each will be confirmed or corrected:
 - the Defender incident number and link arriving in the trigger's payload;
 - the ServiceNow sign-in and field values, against a real instance;
 - the Jira sign-in, the Forge app checking a managed identity's token, and the issue fields,
-  workflow transitions and search, against a real site.
+  workflow transitions and search, against a real site;
+- the ticket identity's regional isolation and assignment restriction on a Logic App, and Azure
+  refusing it on another kind of resource.
 
 ## Cost
 

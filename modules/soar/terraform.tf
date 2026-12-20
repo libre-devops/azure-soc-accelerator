@@ -3,8 +3,9 @@ terraform {
 
   required_providers {
     azapi = {
-      source  = "Azure/azapi"
-      version = ">= 2.11.0, < 3.0.0"
+      source = "Azure/azapi"
+      # 2.12.0 is the first the ticket identity module accepts.
+      version = ">= 2.12.0, < 3.0.0"
     }
     azuread = {
       source  = "hashicorp/azuread"

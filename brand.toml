@@ -1,0 +1,8 @@
+# The names this estate goes by. Change them with `just rebrand`, never by hand: the recipe rewrites
+# the code, the tests and the docs to match, then this file.
+display_name = "Azure SOC Accelerator"
+repository = "https://github.com/libre-devops/azure-soc-accelerator"
+short = "ldo"
+loc = "uks"
+location = "uksouth"
+owners = "@craigthackerx"

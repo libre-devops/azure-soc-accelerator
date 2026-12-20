@@ -35,8 +35,10 @@ Built and checked offline; not yet applied to Azure.
 - The checks below run on your own machine and in CI with no sign-in. Nothing in this repository
   has been deployed or tested against a real subscription, ServiceNow instance or Jira site yet,
   and the deploy and destroy workflows have not been run.
-- ServiceNow and Jira are the ticket systems so far, and one deployment can have either or both.
-  GitHub Issues is to come, as one more ticket system Logic App behind the same responders.
+- Each ticket system is a SOAR stack of its own, a whole SOAR built from one module:
+  `soar-servicenow-oidc` (ServiceNow, signed in to with a managed identity) and `soar-jira` (Jira
+  Cloud, through a small Forge app). ServiceNow signed in to with an OAuth client, and GitHub
+  Issues, are to come as two more stacks on the same module.
 - The Logic Apps are Consumption first, as the cheapest way to run them. Running the same
   definitions on Logic App Standard in an App Service Environment is to come.
 
@@ -57,7 +59,7 @@ Built and checked offline; not yet applied to Azure.
 5. A timer, the sweep, reads Sentinel's own record of its incidents and sends any whose ticket is
    missing or out of step through `dispatcher` again, so an incident a run failed on is not lost.
 
-[stacks/03-soar](stacks/03-soar/README.md) has the design in full.
+[modules/soar](modules/soar/README.md) has the design in full.
 [docs/servicenow.md](docs/servicenow.md) connects a ServiceNow instance, and
 [docs/jira.md](docs/jira.md) a Jira Cloud site.
 
@@ -67,18 +69,28 @@ Built and checked offline; not yet applied to Azure.
 
 ## The stacks
 
+An environment has the three numbered stacks and one SOAR stack.
+
 | Stack | What it deploys |
 | --- | --- |
 | `stacks/01-platform` | Resource group, the Microsoft Sentinel workspace with the `SocIncidents_CL` table, data collection endpoint and rule, the ledger storage account and table, a network security perimeter and its access log workspace |
 | `stacks/02-content` | Content Hub solutions, workbooks, data connectors, analytics rules and watchlists |
-| `stacks/03-soar` | The Logic Apps (the dispatcher, the product responders, a ticket Logic App for each ticket system, sync and the sweep), their identities and roles, the Sentinel connection and the automation rules |
-| `stacks/04-observability` | A portal dashboard and Azure Monitor alerts over `SocIncidents_CL`, the Logic App run logs and `SentinelHealth` |
+| `stacks/03-observability` | A portal dashboard and Azure Monitor alerts over `SocIncidents_CL`, the Logic App run logs and `SentinelHealth` |
+| `stacks/soar-servicenow-oidc` | The whole SOAR, raising its tickets in ServiceNow and signing in to it with a managed identity |
+| `stacks/soar-jira` | The whole SOAR, raising its tickets in Jira Cloud through the Forge app in `apps/jira` |
+
+A SOAR stack is the Logic Apps (the dispatcher, the product responders, the ticket Logic App, sync
+and the sweep), the ticket identity, the roles, the Sentinel connection and the automation rules.
+Each one is a short call to [modules/soar](modules/soar/README.md) with the settings of its ticket
+system, so the SOAR is the same whichever system holds the tickets. The SOAR stacks give their
+resources the same names, so an environment has one at a time.
 
 Beside the stacks, `apps/jira` holds the one piece that is not Terraform: a small Forge app that
 runs on a Jira Cloud site and lets the Jira ticket Logic App sign in with its managed identity.
 
-Each stack is a Terraform root configuration with its own state, applied in number order. A later
-stack finds what an earlier one made by its name, in its `upstream.tf` and nowhere else. The
+Each stack is a Terraform root configuration with its own state. The numbered stacks are applied
+in number order and the SOAR stack after them. A stack finds what another made by its name, in
+its `upstream.tf` and nowhere else. The
 environment is the Terraform workspace (`dev`, `tst`, `uat`, `ppd`, `prd`), and every name follows
 the [Libre DevOps naming convention](https://libredevops.org/docs/documents/azure-naming-convention/):
 in `dev`, the platform's resource group is `rg-ldo-uks-dev-001` and the Sentinel workspace
@@ -89,35 +101,74 @@ in `dev`, the platform's resource group is `rg-ldo-uks-dev-001` and the Sentinel
 You need bash, Python 3, Node.js 22 or later, [just](https://just.systems), Terraform 1.17.3 (with
 [tenv](https://github.com/tofuutils/tenv) or [tfenv](https://github.com/tfutils/tfenv), which read
 `.terraform-version`), [tflint](https://github.com/terraform-linters/tflint),
-[trivy](https://github.com/aquasecurity/trivy), [gitleaks](https://github.com/gitleaks/gitleaks),
-[ldo-go](https://github.com/libre-devops/ldo-go-cli) and, to plan or apply, the
-[Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli).
+[trivy](https://github.com/aquasecurity/trivy), [gitleaks](https://github.com/gitleaks/gitleaks)
+and [ldo-go](https://github.com/libre-devops/ldo-go-cli). To plan, apply or destroy from your own
+machine you also need [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/installing-powershell),
+the [LibreDevOpsHelpers](https://www.powershellgallery.com/packages/LibreDevOpsHelpers) module
+(`just update-ldo-pwsh` installs it), the
+[Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli) and, to check each plan against
+the same policies the deploy workflow does, [Conftest](https://www.conftest.dev). The recipes run in
+bash: on Windows, run them from Git Bash or WSL.
 
 ```sh
 git clone https://github.com/libre-devops/azure-soc-accelerator.git
 cd azure-soc-accelerator
-az login       # for a plan or an apply: the checks need no sign-in
-just check     # every stack formatted, initialised without its backend, and valid
+just tools     # which of the tools are on this machine
+just check     # every stack and module formatted, initialised without its backend, and valid
 ```
 
 | Recipe | What it does |
 | --- | --- |
-| `just check` | Checks every stack is formatted, initialises it without its backend, and validates it |
-| `just fmt` | Formats every stack |
-| `just lint` | Runs tflint in every stack, with the azurerm ruleset and Terraform's recommended rules |
+| `just tools` | Lists the tools the recipes need, and the version of each one found |
+| `just stacks` | Lists the stacks, and the order `all` takes them in for an apply and for a destroy |
+| `just check` (or `just validate`) | Checks every stack and module is formatted, initialises it without its backend, and validates it |
+| `just fmt` | Formats every stack and module |
+| `just lint` | Runs tflint in every stack and module, with the azurerm ruleset and Terraform's recommended rules |
 | `just scan` | Runs trivy's misconfiguration checks, and checks the Jira app's dependencies for known vulnerabilities; a HIGH or CRITICAL finding fails |
 | `just render` | Renders every Logic App definition from its template into `build/definitions` |
 | `just gate` | Renders the definitions, checks each with `ldo-go logicapp check --strict --schema`, then runs the scenario tests |
-| `just test` | Runs `terraform test` in every stack that has tests |
-| `just test-scripts` | Runs the scripts' own tests, against a stand-in on your machine |
+| `just test` | Runs `terraform test` in every stack and module that has tests |
+| `just test-scripts` | Runs the scripts' own tests, against a stand-in on your machine, and the rename on a copy of the repository |
 | `just test-app` | Runs the Jira app's tests, against stand-ins for Microsoft Entra ID's signing keys and for Jira |
+| `just pwsh-analyze` | Runs PSScriptAnalyzer over the PowerShell scripts |
 | `just secrets` | Scans the working tree for secrets with gitleaks |
-| `just ci` | All of the above but `fmt` and `render` |
+| `just ci` | All of the checks: everything CI runs, and the tests |
+| `just rebrand` (or `just brand`) | Renames the estate for your organisation: see [Making it yours](#making-it-yours) |
+| `just clean` | Removes what Terraform and the recipes leave behind: `.terraform` folders, plan files, rendered definitions |
+| `just update-ldo-pwsh` | Installs LibreDevOpsHelpers, or updates it to the newest |
+| `just plan`, `just apply`, `just destroy` | Plans, applies or destroys a stack, or all of them in order: see below |
 
-The recipes walk `stacks/*/`, so a new stack needs no change to the justfile, and every Terraform
-call runs the version in `.terraform-version`.
+The checks walk `stacks/*/` and `modules/*/`, so a new stack or module needs no change to the
+justfile, and every Terraform call runs the version in `.terraform-version`. None of them signs in
+to Azure.
 
-### A plan from your own machine
+### Deploying from your own machine
+
+`just plan`, `just apply` and `just destroy` run the stacks through LibreDevOpsHelpers, the
+PowerShell module the deploy workflow's action is built on, with `scripts/Invoke-SocStack.ps1`. Each
+stack gets what the workflow gives it: the format check, init against the remote state under the
+same key, the workspace, validate, tflint, trivy, the plan, the Conftest policies against the plan,
+then the apply. The state account's firewall is opened to your address for the run and shut again
+afterwards, whatever happens.
+
+```sh
+az login
+export TFSTATE_RESOURCE_GROUP=<resource group> TFSTATE_STORAGE_ACCOUNT=<account> TFSTATE_BLOB_CONTAINER=<container>
+export TF_VAR_servicenow_instance_url=https://example.service-now.com TF_VAR_servicenow_audience=api://<application id>
+
+just plan                       # all the stacks in dev, with the SOAR for ServiceNow
+just apply platform             # one stack
+just soar=jira apply soar       # the SOAR for Jira
+just workspace=tst destroy all  # everything in tst, the SOAR first and the platform last
+SOC_PRINT_ONLY=1 just destroy   # the stacks in the order a destroy would take them, and nothing else
+```
+
+`stack` is `all`, `platform`, `content`, `observability` or `soar`. `workspace` is the environment
+(`TF_WORKSPACE` sets it too), and `soar` names the SOAR stack without its `soar-` (`SOC_SOAR` sets it
+too). The script runs on its own as well:
+`pwsh scripts/Invoke-SocStack.ps1 -Operation plan -Stack all -Soar jira`.
+
+### With Terraform alone
 
 Each stack has a `backend_override.tf.example`, a local backend for a plan without the remote state.
 Git ignores the copy:
@@ -131,7 +182,8 @@ terraform -chdir=stacks/01-platform plan
 
 ## Deploying from GitHub
 
-`deploy.yml` and `destroy.yml` run only by hand, for one stack or all of them, in one environment.
+`deploy.yml` and `destroy.yml` run only by hand, for one stack or all of them, in one environment,
+with the SOAR stack the `soar` box names.
 They sign in through [libre-devops/terraform-azure](https://github.com/libre-devops/terraform-azure)
 with OIDC, so no secret is stored; the action also runs tflint and trivy on each stack, and Conftest
 policies on each plan. They read these variables, set on the repository or, to give an environment its own
@@ -145,12 +197,11 @@ subscription or state, on that GitHub environment:
 | `TFSTATE_RESOURCE_GROUP` | The resource group of the state storage account |
 | `TFSTATE_STORAGE_ACCOUNT` | The state storage account: the action opens its firewall to the runner for the run, and closes it after |
 | `TFSTATE_BLOB_CONTAINER` | The blob container that holds the state |
-| `SERVICENOW_INSTANCE_URL` | The ServiceNow instance `stacks/03-soar` raises tickets in, such as `https://example.service-now.com`. Setting it is what deploys the ServiceNow ticket Logic App |
-| `SERVICENOW_AUDIENCE` | The audience ServiceNow's ticket identity asks for a token for, `api://<application id>`: see [docs/servicenow.md](docs/servicenow.md) |
-| `JIRA_WEB_TRIGGER_URL` | The web trigger of the Forge app on your Jira site. Setting it is what deploys the Jira ticket Logic App: see [docs/jira.md](docs/jira.md) |
-| `JIRA_AUDIENCE` | The audience Jira's ticket identity asks for a token for, `api://<application id>` |
-| `JIRA_PROJECT` | The key of the Jira project issues are raised in |
-| `TICKET_SYSTEM` | Where new tickets are raised, `servicenow` or `jira`. Needed only when both are set up |
+| `SERVICENOW_INSTANCE_URL` | For `soar-servicenow-oidc`: the ServiceNow instance tickets are raised in, such as `https://example.service-now.com` |
+| `SERVICENOW_AUDIENCE` | For `soar-servicenow-oidc`: the audience the ticket identity asks for a token for, `api://<application id>`: see [docs/servicenow.md](docs/servicenow.md) |
+| `JIRA_WEB_TRIGGER_URL` | For `soar-jira`: the web trigger of the Forge app on your Jira site: see [docs/jira.md](docs/jira.md) |
+| `JIRA_AUDIENCE` | For `soar-jira`: the audience the ticket identity asks for a token for, `api://<application id>` |
+| `JIRA_PROJECT` | For `soar-jira`: the key of the Jira project issues are raised in |
 
 The ticket system values are addresses and names, not credentials. A run's log shows the plan, and
 so those values, to anyone who may read the log, which for a public repository is everyone. The
@@ -164,6 +215,33 @@ The identity needs the roles to create what the stacks create, role assignments 
 stack keeps its own state, under the key `azure-soc-accelerator-stacks-<folder>.tfstate`, in each
 workspace.
 
+## Making it yours
+
+`just rebrand` renames the estate for your organisation in one go. `brand.toml` holds the names it
+has now, so the rename can be run again later, and run back.
+
+```sh
+just rebrand --short cso --loc euw --location westeurope --dry-run    # what would change
+just rebrand --short cso --loc euw --location westeurope \
+  --repository https://github.com/contoso/contoso-soc \
+  --display-name "Contoso SOC" --owners "@contoso/soc-engineering"
+just ci
+```
+
+| Parameter | Renames |
+| --- | --- |
+| `--short`, `--loc` | The organisation and region codes in every resource name (`rg-cso-euw-dev-001`, `sacsoeuwdev001`), and the defaults of the `short` and `loc` variables |
+| `--location` | The Azure region: the `location` variables' defaults, and every place the tests name it |
+| `--repository` | Every link to the repository, and its name on its own: the state key prefix, the `deployed_repo` default and the `Application` tag |
+| `--display-name` | The title |
+| `--owners` | The code owners in `.github/CODEOWNERS` |
+
+A name left out keeps its current value. `LICENSE` is never changed, since the MIT licence requires
+its notice to stay with the code, and the modules, actions and tools the estate uses keep their own
+names. Rename before the first apply: a resource's name is part of what it is in Azure, so new
+names on an estate that exists replace every resource in it. Replace the Libre DevOps logo at the
+top of this page by hand, if you wish.
+
 ## What is checked
 
 | Check | What it catches | Run it with |
@@ -174,8 +252,9 @@ workspace.
 | trivy | a HIGH or CRITICAL misconfiguration | `just scan`, CI |
 | Logic App definitions | what Azure would reject in a rendered definition, or what would fail once it runs, given the parameters and connections the stack supplies; a warning fails too | `just gate`, CI |
 | Scenarios | a definition that takes the wrong path: each one is run offline against a made-up incident with every call mocked, and the path taken and what was sent are asserted | `just gate`, CI |
-| Tests | a stack that no longer plans from nothing, or plans the wrong things, with every provider mocked | `just test`, CI |
-| Script tests | a script that sends the wrong thing, or makes something twice | `just test-scripts`, CI |
+| Tests | a stack or module that no longer plans from nothing, plans the wrong things, or takes a setting it should refuse, with every provider mocked | `just test`, CI |
+| Script tests | a script that sends the wrong thing, or makes something twice; a rename that misses a name, touches what it should not, or cannot be run back | `just test-scripts`, CI |
+| PowerShell | a PSScriptAnalyzer error or warning in the deploy script | `just pwsh-analyze`, CI |
 | App tests | a token the Jira app should refuse and does not, or an operation that does the wrong thing in Jira | `just test-app`, CI |
 | App dependencies | an npm package the Jira app depends on with a known vulnerability | `just scan`, CI |
 | Secrets | a key, token or password in the working tree, or in any commit | `just secrets`, CI |
@@ -190,17 +269,20 @@ module, provider, action, tool or package, on Saturday mornings, three days afte
 ## Layout
 
 ```text
-stacks/01-platform/          the Sentinel workspace, data collection, the ledger and the perimeter
-stacks/02-content/           what raises incidents: solutions, rules, connectors, watchlists, workbooks
-stacks/03-soar/              the Logic Apps and how Sentinel runs them
-stacks/03-soar/workflows/    the Logic App definitions, as a module that creates nothing
-stacks/04-observability/     the dashboard and the alerts
-apps/jira/                   the Forge app that lets the Jira ticket Logic App sign in with its identity
-docs/                        connecting a ticket system
-scripts/                     rendering the definitions, and setting ServiceNow up
-tests/                       the scenario tests for the definitions, and the scripts' tests
-.github/workflows/           CI, CodeQL, dependency review, Scorecard, and the manual deploy and destroy
-justfile                     the checks, as just recipes
+stacks/01-platform/           the Sentinel workspace, data collection, the ledger and the perimeter
+stacks/02-content/            what raises incidents: solutions, rules, connectors, watchlists, workbooks
+stacks/03-observability/      the dashboard and the alerts
+stacks/soar-servicenow-oidc/  the SOAR for ServiceNow, signed in to with a managed identity
+stacks/soar-jira/             the SOAR for Jira Cloud
+modules/soar/                 the SOAR itself: the Logic Apps, the identities and how Sentinel runs them
+modules/soar/workflows/       the Logic App definitions, as a module that creates nothing
+apps/jira/                    the Forge app that lets the Jira ticket Logic App sign in with its identity
+docs/                         connecting a ticket system
+scripts/                      rendering the definitions, deploying, renaming, and setting ServiceNow up
+tests/                        the scenario tests for the definitions, and the scripts' tests
+.github/workflows/            CI, CodeQL, dependency review, Scorecard, and the manual deploy and destroy
+brand.toml                    the names the estate goes by, which just rebrand changes
+justfile                      the checks, the rename and the deploy, as just recipes
 ```
 
 ## Contributing

@@ -1,8 +1,8 @@
-# tflint for every stack. `tflint --init` installs the two rulesets at the versions pinned here, and
-# Renovate moves them. The justfile and CI pass this file by its absolute path, so the same rules
-# apply inside each stack.
+# tflint for every stack and module. `tflint --init` installs the two rulesets at the versions pinned
+# here, and Renovate moves them. The justfile and CI pass this file by its absolute path, so the same
+# rules apply inside each folder.
 config {
-  # The stacks are made of module calls, so the resources those calls create are linted too. A stack
+  # The stacks are made of module calls, so the resources those calls create are linted too. A folder
   # must be initialised first (terraform init -backend=false is enough) for its modules to be read.
   call_module_type = "all"
 }

@@ -47,7 +47,6 @@ once a minute.
 - Node.js and the Forge CLI (`npm install --global @forge/cli`). The CLI needs Node.js 22.23.4 or
   later on 22, 24.22.1 or later on 24, or 26.12.1 or later.
 - The Azure CLI, signed in as someone who may create an app registration.
-- `jq`, to read one value out of a Terraform output.
 
 The steps come in this order for a reason. The app needs the identity's object id, which exists only
 once the stack is applied, and the stack needs the web trigger's URL, which exists only once the app
@@ -130,7 +129,8 @@ That is step 4.
 
 ## 3. Apply the SOAR stack
 
-`stacks/03-soar` needs three values from you:
+`stacks/soar-jira` needs three values from you, in a `.tfvars` file (git ignores those) or as
+`TF_VAR_` environment variables:
 
 ```hcl
 jira_web_trigger_url = "<the web trigger's URL>"
@@ -138,25 +138,19 @@ jira_audience        = "api://<application id>"
 jira_project         = "SOC"
 ```
 
-Setting `jira_web_trigger_url` is what turns `ticket-jira` on. A ticket system is configured when
-its address is set: `jira_web_trigger_url` for Jira, `servicenow_instance_url` for ServiceNow. Both
-may be configured at once, and then `ticket_system` must say which one new tickets are raised in
-(`servicenow` or `jira`). Left empty, it means the one that is configured. Tickets that are already
-open stay where they are: sync reads each incident's ticket system from the ledger, so a ticket
-raised in one system is still noted and closed there after new tickets have moved to the other.
-
-Applying the stack creates the Jira ticket identity. Its object id is the value the app is told to
-answer:
+Apply it after the numbered stacks, with `just soar=jira apply soar` or the deploy workflow with
+`soar` set to `jira`. An environment has one SOAR stack at a time: the SOAR stacks give their
+resources the same names. Applying it creates the Jira ticket identity. Its object id is the value
+the app is told to answer:
 
 ```sh
-terraform -chdir=stacks/03-soar output -json ticket_identity_principal_ids | jq -r .jira
+terraform -chdir=stacks/soar-jira output -raw ticket_identity_principal_id
 ```
 
 ## 4. Tell the app who may call
 
 ```sh
-object_id=$(terraform -chdir=stacks/03-soar output -json ticket_identity_principal_ids \
-  | jq -r .jira)
+object_id=$(terraform -chdir=stacks/soar-jira output -raw ticket_identity_principal_id)
 
 cd apps/jira
 forge variables set -e production ENTRA_ALLOWED_OBJECT_IDS "$object_id"
@@ -222,20 +216,19 @@ says so: its detail begins "The ticket already existed for this correlation id".
 
 ## Settings
 
-In `stacks/03-soar`:
+In `stacks/soar-jira`:
 
 | Variable | Default | What it is |
 | --- | --- | --- |
-| `jira_web_trigger_url` | `""` | The web trigger's URL. Setting it turns `ticket-jira` on. |
-| `jira_audience` | `""` | What `ticket-jira` asks Microsoft Entra ID for a token for: `api://<application id>`. |
-| `jira_project` | `""` | The key of the project issues are raised in. |
+| `jira_web_trigger_url` | none: it must be given | The web trigger's URL. |
+| `jira_audience` | none: it must be given | What `ticket-jira` asks Microsoft Entra ID for a token for: `api://<application id>`. |
+| `jira_project` | none: it must be given | The key of the project issues are raised in. |
 | `jira_issue_type` | `Task` | The issue type, by name. |
 | `jira_priority_map` | High `High`, Medium `Medium`, Low `Low`, Informational `Lowest` | The priority, by name, for each Microsoft Sentinel severity. A severity that is not listed sets none, and Jira gives the issue its default. |
 | `jira_labels` | `["sentinel-incident"]` | Labels set on every issue. A Jira label holds no space. |
 | `jira_close_status` | `""` | The status an issue is moved to when its incident is closed. Empty means the first transition the workflow offers into a status in the Done category. |
 | `jira_reopen_status` | `""` | The status a closed issue is moved to when its incident is opened again. Empty means the first transition into a status in the In Progress category, or failing that a To Do one. |
 | `jira_close_resolution` | `""` | A resolution, by name, sent with the close. Set it only for a workflow whose close transition asks for one. |
-| `ticket_system` | `""` | Where new tickets are raised. Empty means the one ticket system that is configured. It must be set when both are. |
 
 The project, the issue type, the priorities, the labels, the statuses and the resolution travel to
 the app with each request, so changing one is a Terraform change and never a new version of the app.

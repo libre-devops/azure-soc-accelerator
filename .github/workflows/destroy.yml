@@ -1,4 +1,4 @@
-# Plans and destroys one stack, or every numbered stack in reverse order, and only when run by hand,
+# Plans and destroys one stack, or all of them in reverse order, and only when run by hand,
 # so a test estate is torn down in one run. It signs in as deploy.yml does, and runs in the same
 # GitHub environment, under the same protection rules. The environment's name has to be typed a
 # second time, so a slip in the first box cannot destroy the wrong one.
@@ -8,10 +8,15 @@ on:
   workflow_dispatch:
     inputs:
       stack:
-        description: The stack to destroy, or all of them in reverse order.
+        description: The stack to destroy, or all of them in reverse order. soar is the one the next box names.
         type: choice
-        options: [all, observability, soar, content, platform]
+        options: [all, soar, observability, content, platform]
         default: all
+      soar:
+        description: The SOAR the environment has, which all and soar take.
+        type: choice
+        options: [servicenow-oidc, jira]
+        default: servicenow-oidc
       environment:
         description: The environment, which is both the Terraform workspace and the GitHub environment.
         type: choice
@@ -41,17 +46,16 @@ jobs:
       # The token azure/login exchanges for an Entra one.
       id-token: write
     env:
-      # What says which ticket systems stacks/03-soar deploys: a system whose address is not set is
-      # left out. They are addresses and names, not credentials, and are set as variables on the
-      # repository or the environment. A run's log shows the plan, and so these values, to whoever
-      # may read it: set as secrets of the same names instead, GitHub masks them there. Other
-      # stacks do not read them.
+      # What the SOAR stacks need to know about their ticket system: soar-servicenow-oidc reads the
+      # first two, soar-jira the last three, and Terraform ignores a TF_VAR_ for a variable the stack
+      # does not have. They are addresses and names, not credentials, and are set as variables on
+      # the repository or the environment. A run's log shows the plan, and so these values, to
+      # whoever may read it: set as secrets of the same names instead, GitHub masks them there.
       TF_VAR_servicenow_instance_url: ${{ secrets.SERVICENOW_INSTANCE_URL || vars.SERVICENOW_INSTANCE_URL }}
       TF_VAR_servicenow_audience: ${{ secrets.SERVICENOW_AUDIENCE || vars.SERVICENOW_AUDIENCE }}
       TF_VAR_jira_web_trigger_url: ${{ secrets.JIRA_WEB_TRIGGER_URL || vars.JIRA_WEB_TRIGGER_URL }}
       TF_VAR_jira_audience: ${{ secrets.JIRA_AUDIENCE || vars.JIRA_AUDIENCE }}
       TF_VAR_jira_project: ${{ vars.JIRA_PROJECT }}
-      TF_VAR_ticket_system: ${{ vars.TICKET_SYSTEM }}
     steps:
       - name: Check the confirmation
         env:
@@ -71,13 +75,30 @@ jobs:
         id: terraform
         run: echo "version=$(tr -d '[:space:]' < .terraform-version)" >> "$GITHUB_OUTPUT"
 
+      # The stacks, by name, in the order they are taken. all is the numbered stacks and the one SOAR
+      # the environment has, the SOAR first and the platform last, since the SOAR reads the platform.
+      - name: Work out the stacks
+        id: stacks
+        env:
+          STACK: ${{ inputs.stack }}
+          SOAR: soar-${{ inputs.soar }}
+        run: |
+          case "$STACK" in
+            all) stacks="[\"$SOAR\",\"observability\",\"content\",\"platform\"]" ;;
+            soar) stacks="[\"$SOAR\"]" ;;
+            *) stacks="[\"$STACK\"]" ;;
+          esac
+          echo "stacks=$stacks" >> "$GITHUB_OUTPUT"
+          echo "Stacks: $stacks"
+
       - name: Plan and destroy
         uses: libre-devops/terraform-azure@3b6488e447065ba997b656b68a13b7a5264e29dc # v1.0.6
         with:
           terraform-code-location: stacks
-          # A numbered folder is named without its number (01-platform is platform), and all runs
-          # every numbered stack, the last first.
-          terraform-stack-to-run-json: '["${{ inputs.stack }}"]'
+          # A numbered folder is named without its number (01-platform is platform). The list is
+          # taken in the order it is given: the action reverses only folders numbered with an
+          # underscore (01_platform), so the order is set here and not left to it.
+          terraform-stack-to-run-json: ${{ steps.stacks.outputs.stacks }}
           terraform-workspace: ${{ inputs.environment }}
           terraform-version: ${{ steps.terraform.outputs.version }}
           run-terraform-plan: false

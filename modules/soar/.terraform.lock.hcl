@@ -3,7 +3,7 @@
 
 provider "registry.terraform.io/azure/azapi" {
   version     = "2.14.0"
-  constraints = ">= 2.0.0, >= 2.5.0, >= 2.11.0, < 3.0.0"
+  constraints = ">= 2.0.0, >= 2.5.0, >= 2.12.0, < 3.0.0"
   hashes = [
     "h1:0Whv77IEb9ucr33q5hByYEiJc1HE33tPgfudaownkSk=",
     "zh:037eecc3d75bd594c16b911ce5e7590fa8c81aa3e5a0c35c74da6d2533e401f6",
@@ -44,7 +44,7 @@ provider "registry.terraform.io/hashicorp/azuread" {
 
 provider "registry.terraform.io/hashicorp/azurerm" {
   version     = "5.16.0"
-  constraints = ">= 5.0.0, >= 5.5.0, < 6.0.0"
+  constraints = ">= 5.0.0, >= 5.2.0, >= 5.5.0, < 6.0.0"
   hashes = [
     "h1:zQhYJfjPBmXz9sRgxtgEy85UQaw00GEs7ozs5Jg90vY=",
     "zh:00ce79448baa899f9468bbf1dbf213457f58343337a81e94d5050740ba479aa1",

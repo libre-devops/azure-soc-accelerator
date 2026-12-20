@@ -1,27 +1,63 @@
 # The SOAR: the Logic Apps that turn a Microsoft Sentinel incident into a ticket and keep the two in
 # step, with the identities, the connection, the role assignments and the automation rules they
-# need. The definitions themselves are rendered by ./workflows, which creates nothing, so the same
-# render is checked offline before it is deployed here.
+# need. A stack under stacks/ calls this once, with the settings of the ticket system it is for.
+# The definitions themselves are rendered by ./workflows, which creates nothing, so the same render
+# is checked offline before it is deployed here.
 
-module "tags" {
-  source  = "libre-devops/tags/azurerm"
-  version = "~> 4.0"
+data "azurerm_client_config" "current" {}
 
-  cost_centre     = var.cost_centre
-  owner           = var.owner
-  deployed_branch = var.deployed_branch
-  deployed_repo   = var.deployed_repo
-  additional_tags = { Application = "azure-soc-accelerator" }
+# Microsoft Sentinel runs playbooks as its own service principal, "Azure Security Insights", which
+# has the same application id in every tenant and a different object id in each.
+data "azuread_service_principal" "sentinel" {
+  count = var.sentinel_automation_principal_object_id == null ? 1 : 0
 
-  # LastUpdated changes on every plan; left on, every apply would update every resource's tags.
-  include_timestamp_tags = false
+  client_id = "98785600-1bb7-4fb9-b9fa-19afe2c8a360"
+}
+
+locals {
+  # A ticket system is part of the SOAR when it is given settings.
+  ticket_systems = concat(
+    var.servicenow != null ? ["servicenow"] : [],
+    var.jira != null ? ["jira"] : [],
+  )
+
+  # Where new tickets are raised: the system named, or the only one there is.
+  ticket_system = var.ticket_system != null ? var.ticket_system : one(local.ticket_systems)
+
+  ticket_identity_names = {
+    for system, settings in { servicenow = var.servicenow, jira = var.jira } : system => settings.identity_name if settings != null
+  }
+
+  # These ids are written into the definitions, so they are built from their parts and not read from
+  # the resources: the definitions are then known when the plan is made, before anything exists, and
+  # the plan shows them whole. The workflows still wait for the real things (see depends_on below).
+  resource_group_id = "/subscriptions/${data.azurerm_client_config.current.subscription_id}/resourceGroups/${var.resource_group_name}"
+  ticket_identity_ids = {
+    for system, name in local.ticket_identity_names : system => "${local.resource_group_id}/providers/Microsoft.ManagedIdentity/userAssignedIdentities/${name}"
+  }
+
+  # An assignment restriction is sent only with an API version that has the property. With one that
+  # has, an empty list is sent too, which is how a restriction is taken off an identity again.
+  ticket_identity_restrictions_supported = try(tonumber(replace(substr(var.ticket_identity_api_version, 0, 10), "-", "")), 0) >= 20250531
+
+  ticket_identities = {
+    for name in values(local.ticket_identity_names) : name => {
+      isolation_scope         = var.ticket_identity_isolation_scope
+      assignment_restrictions = local.ticket_identity_restrictions_supported ? { providers = var.ticket_identity_assignment_restrictions } : null
+    }
+  }
+
+  sentinel_principal_object_id = coalesce(
+    var.sentinel_automation_principal_object_id,
+    try(data.azuread_service_principal.sentinel[0].object_id, null),
+  )
 }
 
 module "rg" {
   source  = "libre-devops/rg/azurerm"
   version = "~> 5.0"
 
-  resource_groups = [{ name = local.soar_rg_name, location = var.location, tags = module.tags.tags }]
+  resource_groups = [{ name = var.resource_group_name, location = var.location, tags = var.tags }]
 }
 
 # The identities that are not a workflow's own, one per ticket system. A ticket system is told
@@ -29,15 +65,23 @@ module "rg" {
 # workflow's own identity changes whenever the workflow is recreated, so each ticket Logic App signs
 # in as one of these. One each, so a ticket system trusts the one Logic App that talks to it and
 # nothing else. They hold no Azure role at all.
+#
+# A ticket system trusts whatever holds one of these, so each is fenced in two ways: it can be
+# assigned only in its own region, and only to the resource types listed, by default Logic Apps.
+# Someone who may assign identities in the subscription then cannot put it on a resource of another
+# kind to borrow its access to the ticket system. The azapi module is used because the assignment
+# restriction is a property the azurerm provider does not have.
 module "ticket_identity" {
-  source  = "libre-devops/user-assigned-managed-identity/azurerm"
+  source  = "libre-devops/user-assigned-managed-identity/azapi"
   version = "~> 5.0"
 
-  resource_group_id = module.rg.ids[local.soar_rg_name]
+  resource_group_id = module.rg.ids[var.resource_group_name]
   location          = var.location
-  tags              = module.tags.tags
+  tags              = var.tags
 
-  user_assigned_identities = { for name in values(local.ticket_identity_names) : name => {} }
+  user_assigned_identity_api_version = var.ticket_identity_api_version
+
+  user_assigned_identities = local.ticket_identities
 }
 
 # The dispatcher's connection to Microsoft Sentinel: the trigger an automation rule calls. It signs in with
@@ -46,12 +90,12 @@ module "sentinel_connection" {
   source  = "libre-devops/api-connection/azapi"
   version = "~> 5.1"
 
-  resource_group_id = module.rg.ids[local.soar_rg_name]
+  resource_group_id = module.rg.ids[var.resource_group_name]
   location          = var.location
-  tags              = module.tags.tags
+  tags              = var.tags
 
   api_connections = {
-    (local.sentinel_connection) = {
+    (var.sentinel_connection_name) = {
       managed_api_name     = "azuresentinel"
       display_name         = "Microsoft Sentinel (managed identity)"
       use_managed_identity = true
@@ -59,21 +103,11 @@ module "sentinel_connection" {
   }
 }
 
-locals {
-  # These ids are written into the definitions, so they are built from their parts and not read from
-  # the resources: the definitions are then known when the plan is made, before anything exists, and
-  # the plan shows them whole. The workflows still wait for the real things (see depends_on below).
-  soar_rg_id = "/subscriptions/${data.azurerm_client_config.current.subscription_id}/resourceGroups/${local.soar_rg_name}"
-  ticket_identity_ids = {
-    for system, name in local.ticket_identity_names : system => "${local.soar_rg_id}/providers/Microsoft.ManagedIdentity/userAssignedIdentities/${name}"
-  }
-}
-
 module "definitions" {
   source = "./workflows"
 
-  name_prefix       = local.workflow_name_prefix
-  resource_group_id = local.soar_rg_id
+  name_prefix       = var.name_prefix
+  resource_group_id = local.resource_group_id
 
   claim_stale_minutes           = var.claim_stale_minutes
   default_responder             = var.default_responder
@@ -81,64 +115,66 @@ module "definitions" {
   dispatcher_allowed_caller_ips = var.dispatcher_allowed_caller_ips
   ticket_system                 = local.ticket_system
 
-  ledger_table_url     = local.upstream.ledger_table_url
-  logs_ingestion_uri   = local.upstream.logs_ingestion_uri
+  ledger_table_url     = var.platform.ledger_table_url
+  logs_ingestion_uri   = var.platform.logs_ingestion_uri
   sentinel_api_version = var.sentinel_api_version
   storage_api_version  = var.storage_api_version
 
   sentinel_connection = {
-    connection_id   = module.sentinel_connection.api_connection_ids[local.sentinel_connection]
-    connection_name = local.sentinel_connection
+    connection_id   = module.sentinel_connection.api_connection_ids[var.sentinel_connection_name]
+    connection_name = var.sentinel_connection_name
     managed_api_id  = "/subscriptions/${data.azurerm_client_config.current.subscription_id}/providers/Microsoft.Web/locations/${var.location}/managedApis/azuresentinel"
   }
 
-  servicenow = contains(local.ticket_systems, "servicenow") ? {
-    instance_url     = var.servicenow_instance_url
-    audience         = var.servicenow_audience
+  # A ticket system's settings travel as they were given, with the id of its identity in place of
+  # the identity's name.
+  servicenow = var.servicenow == null ? null : {
+    instance_url     = var.servicenow.instance_url
+    audience         = var.servicenow.audience
     identity_id      = local.ticket_identity_ids["servicenow"]
-    table            = var.servicenow_table
-    field_defaults   = var.servicenow_field_defaults
-    severity_field   = var.servicenow_severity_field
-    severity_map     = var.servicenow_severity_map
-    note_field       = var.servicenow_note_field
-    close_fields     = var.servicenow_close_fields
-    close_note_field = var.servicenow_close_note_field
-    reopen_fields    = var.servicenow_reopen_fields
-  } : null
+    table            = var.servicenow.table
+    field_defaults   = var.servicenow.field_defaults
+    severity_field   = var.servicenow.severity_field
+    severity_map     = var.servicenow.severity_map
+    note_field       = var.servicenow.note_field
+    close_fields     = var.servicenow.close_fields
+    close_note_field = var.servicenow.close_note_field
+    reopen_fields    = var.servicenow.reopen_fields
+  }
 
-  jira = contains(local.ticket_systems, "jira") ? {
-    web_trigger_url  = var.jira_web_trigger_url
-    audience         = var.jira_audience
+  jira = var.jira == null ? null : {
+    web_trigger_url  = var.jira.web_trigger_url
+    audience         = var.jira.audience
     identity_id      = local.ticket_identity_ids["jira"]
-    project          = var.jira_project
-    issue_type       = var.jira_issue_type
-    priority_map     = var.jira_priority_map
-    labels           = var.jira_labels
-    close_status     = var.jira_close_status
-    reopen_status    = var.jira_reopen_status
-    close_resolution = var.jira_close_resolution
-  } : null
+    project          = var.jira.project
+    issue_type       = var.jira.issue_type
+    priority_map     = var.jira.priority_map
+    labels           = var.jira.labels
+    close_status     = var.jira.close_status
+    reopen_status    = var.jira.reopen_status
+    close_resolution = var.jira.close_resolution
+  }
 
   sweep = var.sweep
 
   tenant_id        = data.azurerm_client_config.current.tenant_id
-  workspace_arm_id = local.upstream.workspace_id
-  workspace_guid   = local.upstream.workspace_guid
+  workspace_arm_id = var.platform.workspace_id
+  workspace_guid   = var.platform.workspace_guid
 }
 
-# Not on the Terraform Registry yet, so it is taken from its repository at a released tag.
+# Taken from its repository at a released tag: the module is not on the Terraform Registry yet.
 module "workflows" {
   source = "git::https://github.com/libre-devops/terraform-azapi-logic-app-workflow.git?ref=4.6.0"
 
-  resource_group_id = module.rg.ids[local.soar_rg_name]
+  resource_group_id = module.rg.ids[var.resource_group_name]
   location          = var.location
-  tags              = module.tags.tags
+  tags              = var.tags
 
   workflows = module.definitions.workflows
 
   # Every run of every workflow is logged to the Sentinel workspace, with the correlation id as its
   # tracking id, so a run can be found from an incident and an incident from a run.
-  diagnostics = { log_analytics_workspace_id = local.upstream.workspace_id }
+  diagnostics = { log_analytics_workspace_id = var.platform.workspace_id }
 
   # A ticket Logic App is created with its ticket identity attached, and names it by an id built
   # from its parts, so nothing else tells Terraform the identity has to exist first.
@@ -165,7 +201,7 @@ module "role_assignments" {
   role_assignments = {
     # Claim, read and update ledger rows. The scope is the one table, not the storage account.
     ledger = {
-      scope          = local.upstream.ledger_table_id
+      scope          = var.platform.ledger_table_id
       principal_ids  = [for name in local.ledger_workflows : local.principal_ids[name]]
       role_names     = ["Storage Table Data Contributor"]
       principal_type = "ServicePrincipal"
@@ -173,7 +209,7 @@ module "role_assignments" {
 
     # Send rows to the incident table through the data collection rule.
     incident_rows = {
-      scope          = local.upstream.dcr_id
+      scope          = var.platform.dcr_id
       principal_ids  = [for name in local.row_writers : local.principal_ids[name]]
       role_names     = ["Monitoring Metrics Publisher"]
       principal_type = "ServicePrincipal"
@@ -182,7 +218,7 @@ module "role_assignments" {
     # Comment on incidents (the dispatcher's trigger also reads them through this role), and for the sweep,
     # query the workspace and ask Sentinel to run the dispatcher on an incident.
     sentinel = {
-      scope          = local.upstream.workspace_id
+      scope          = var.platform.workspace_id
       principal_ids  = [for name in local.row_writers : local.principal_ids[name]]
       role_names     = ["Microsoft Sentinel Responder"]
       principal_type = "ServicePrincipal"
@@ -199,7 +235,7 @@ module "role_assignments" {
 
     # Microsoft Sentinel's own service principal runs the dispatcher when an automation rule fires.
     sentinel_runs_playbooks = {
-      scope          = module.rg.ids[local.soar_rg_name]
+      scope          = module.rg.ids[var.resource_group_name]
       principal_ids  = [local.sentinel_principal_object_id]
       role_names     = ["Microsoft Sentinel Automation Contributor"]
       principal_type = "ServicePrincipal"
@@ -221,10 +257,10 @@ module "automation_rules" {
   source  = "libre-devops/sentinel-automation-rule/azurerm"
   version = "~> 5.0"
 
-  workspace_id = local.upstream.workspace_id
+  workspace_id = var.platform.workspace_id
 
   automation_rules = {
-    "${local.workflow_name_prefix}-incident-created" = {
+    "${var.name_prefix}-incident-created" = {
       display_name  = "Ticket automation: incident created"
       order         = var.automation_rule_order
       triggers_on   = "Incidents"
@@ -239,7 +275,7 @@ module "automation_rules" {
 
     # The dispatcher is the one way in for changes as well. It reads the ledger, sees the incident has a
     # ticket, and hands it to sync, which tells the ticket what changed.
-    "${local.workflow_name_prefix}-status-changed" = {
+    "${var.name_prefix}-status-changed" = {
       display_name  = "Ticket automation: incident status changed"
       order         = var.automation_rule_order + 1
       triggers_on   = "Incidents"
@@ -262,7 +298,7 @@ module "automation_rules" {
       }]
     }
 
-    "${local.workflow_name_prefix}-severity-changed" = {
+    "${var.name_prefix}-severity-changed" = {
       display_name  = "Ticket automation: incident severity changed"
       order         = var.automation_rule_order + 2
       triggers_on   = "Incidents"

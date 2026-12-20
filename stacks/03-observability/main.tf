@@ -1,7 +1,7 @@
 # The SOC's own health, watched from outside the Logic Apps: a portal dashboard over SocIncidents_CL,
 # keyed on the correlation id, and Azure Monitor alerts that run in Azure Monitor rather than in a
 # Logic App, so a broken Logic App cannot silence them. Every query names only tables, so the stack
-# needs 01-platform's workspace and nothing from 03-soar.
+# needs 01-platform's workspace and nothing from the SOAR stacks.
 
 module "tags" {
   source  = "libre-devops/tags/azurerm"

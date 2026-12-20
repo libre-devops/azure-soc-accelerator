@@ -40,7 +40,8 @@ class TableApi(http.server.BaseHTTPRequestHandler):
         payload = json.dumps(body).encode("utf-8") if body is not None else b""
         self.send_response(status)
         for name, value in (headers or {}).items():
-            self.send_header(name, value)
+            # A line break in a value would start a header of its own, so none is ever sent.
+            self.send_header(name, str(value).replace("\r", "").replace("\n", ""))
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()

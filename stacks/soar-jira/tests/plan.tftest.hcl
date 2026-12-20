@@ -1,0 +1,216 @@
+# Plans the stack with every provider mocked: no Azure sign-in and nothing created. It proves the
+# stack plans from nothing, finds the platform by the names 01-platform gives things, and hands
+# modules/soar the one ticket system this stack is for. What the module does with it is tested in
+# modules/soar/tests.
+
+mock_provider "azurerm" {}
+mock_provider "azapi" {}
+mock_provider "azuread" {}
+mock_provider "time" {}
+
+override_data {
+  target = module.soar.data.azurerm_client_config.current
+  values = {
+    subscription_id = "00000000-0000-0000-0000-000000000000"
+    tenant_id       = "11111111-1111-1111-1111-111111111111"
+  }
+}
+
+override_data {
+  target = module.soar.data.azuread_service_principal.sentinel[0]
+  values = {
+    object_id = "33333333-3333-3333-3333-333333333333"
+  }
+}
+
+override_data {
+  target = data.azurerm_resource_group.platform
+  values = {
+    id   = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-001"
+    name = "rg-ldo-uks-default-001"
+  }
+}
+
+override_data {
+  target = data.azurerm_log_analytics_workspace.sentinel
+  values = {
+    id           = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-001/providers/Microsoft.OperationalInsights/workspaces/log-ldo-uks-default-001"
+    workspace_id = "22222222-2222-2222-2222-222222222222"
+  }
+}
+
+override_data {
+  target = data.azurerm_monitor_data_collection_endpoint.soc
+  values = {
+    logs_ingestion_endpoint = "https://dce-ldo-uks-default-001-abcd.uksouth-1.ingest.monitor.azure.com"
+  }
+}
+
+override_data {
+  target = data.azurerm_monitor_data_collection_rule.soc
+  values = {
+    id           = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-001/providers/Microsoft.Insights/dataCollectionRules/dcr-ldo-uks-default-001"
+    immutable_id = "dcr-0123456789abcdef0123456789abcdef"
+  }
+}
+
+override_data {
+  target = data.azapi_resource.ledger
+  values = {
+    id     = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-001/providers/Microsoft.Storage/storageAccounts/saldouksdefault001"
+    output = { properties = { primaryEndpoints = { table = "https://saldouksdefault001.table.core.windows.net/" } } }
+  }
+}
+
+variables {
+  jira_web_trigger_url = "https://example.invalid/x1/made-up"
+  jira_audience        = "api://55555555-5555-5555-5555-555555555555"
+  jira_project         = "SOC"
+}
+
+run "plans_from_nothing" {
+  command = plan
+
+  assert {
+    condition     = output.ticket_system == "jira" && output.workflow_names.tickets == { jira = "logic-ldo-uks-default-ticket-jira" }
+    error_message = "This stack raises tickets in Jira and has the one ticket Logic App."
+  }
+
+  assert {
+    condition     = length(output.workflow_names.responders) == 5 && output.workflow_names.dispatcher == "logic-ldo-uks-default-dispatcher"
+    error_message = "With no responders named, the stack has the five the module comes with."
+  }
+
+  assert {
+    condition     = output.resource_group_name == "rg-ldo-uks-default-002"
+    error_message = "The SOAR's resource group is the second in the environment, after the platform's."
+  }
+
+  assert {
+    condition     = local.upstream.ledger_table_url == "https://saldouksdefault001.table.core.windows.net/ledger"
+    error_message = "The ledger table's address should be the account's table endpoint and the table name."
+  }
+
+  assert {
+    condition     = local.upstream.logs_ingestion_uri == "https://dce-ldo-uks-default-001-abcd.uksouth-1.ingest.monitor.azure.com/dataCollectionRules/dcr-0123456789abcdef0123456789abcdef/streams/Custom-SocIncidents_CL?api-version=2023-01-01"
+    error_message = "The rows address should be the endpoint, the rule's immutable id and the stream."
+  }
+
+  assert {
+    condition     = local.upstream.ledger_table_id == "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-001/providers/Microsoft.Storage/storageAccounts/saldouksdefault001/tableServices/default/tables/ledger"
+    error_message = "The ledger role is assigned at the one table, not the storage account."
+  }
+
+  assert {
+    condition     = module.soar.ticket_identities["jira"].name == "id-ldo-uks-default-001" && module.soar.ticket_identities["jira"].isolation_scope == "Regional"
+    error_message = "The ticket identity can be assigned only in its own region unless the stack is told otherwise."
+  }
+
+  assert {
+    condition     = module.soar.ticket_identities["jira"].assignment_restrictions.providers == tolist(["Microsoft.Logic/workflows"])
+    error_message = "The ticket identity can be assigned only to a Logic App unless the stack is told otherwise."
+  }
+
+  assert {
+    condition = jsondecode(module.soar.workflow_definitions["logic-ldo-uks-default-ticket-jira"].parameters.settings.value) == {
+      project         = "SOC"
+      issueType       = "Task"
+      priorityMap     = { High = "High", Medium = "Medium", Low = "Low", Informational = "Lowest" }
+      labels          = ["sentinel-incident"]
+      closeStatus     = ""
+      reopenStatus    = ""
+      closeResolution = ""
+    }
+    error_message = "A setting the stack leaves unset takes the module's own default."
+  }
+}
+
+run "settings_reach_the_ticket_logic_app" {
+  command = plan
+
+  variables {
+    jira_issue_type       = "Incident"
+    jira_labels           = []
+    jira_close_status     = "Resolved"
+    jira_close_resolution = "Done"
+    claim_stale_minutes   = 10
+    sweep                 = { batch_size = 5 }
+  }
+
+  assert {
+    condition = jsondecode(module.soar.workflow_definitions["logic-ldo-uks-default-ticket-jira"].parameters.settings.value) == {
+      project         = "SOC"
+      issueType       = "Incident"
+      priorityMap     = { High = "High", Medium = "Medium", Low = "Low", Informational = "Lowest" }
+      labels          = []
+      closeStatus     = "Resolved"
+      reopenStatus    = ""
+      closeResolution = "Done"
+    }
+    error_message = "What the stack is given reaches the Jira app, an empty list of labels included, and the rest keeps its default."
+  }
+
+  assert {
+    condition     = module.soar.workflow_definitions["logic-ldo-uks-default-ticket-jira"].parameters.web_trigger_url.value == "https://example.invalid/x1/made-up"
+    error_message = "The ticket Logic App calls the web trigger the stack is given."
+  }
+
+  assert {
+    condition     = strcontains(module.soar.workflow_definitions["logic-ldo-uks-default-sweep"].parameters.query.value, "let Batch = 5;") && strcontains(module.soar.workflow_definitions["logic-ldo-uks-default-sweep"].parameters.query.value, "let Grace = 20m;")
+    error_message = "One sweep setting given leaves the others at their defaults."
+  }
+}
+
+run "the_ticket_identity_can_be_let_out" {
+  command = plan
+
+  variables {
+    ticket_identity_isolation_scope         = "None"
+    ticket_identity_assignment_restrictions = []
+  }
+
+  assert {
+    condition     = module.soar.ticket_identities["jira"].isolation_scope == "None" && length(module.soar.ticket_identities["jira"].assignment_restrictions.providers) == 0
+    error_message = "The stack can lift the region limit and the restriction."
+  }
+}
+
+run "the_web_trigger_address_must_be_https" {
+  command = plan
+
+  variables {
+    jira_web_trigger_url = "http://example.invalid/x1/made-up"
+  }
+
+  expect_failures = [var.jira_web_trigger_url]
+}
+
+run "the_web_trigger_address_is_needed" {
+  command = plan
+
+  variables {
+    jira_web_trigger_url = ""
+  }
+
+  expect_failures = [var.jira_web_trigger_url]
+}
+
+run "the_audience_must_not_be_empty" {
+  command = plan
+
+  variables {
+    jira_audience = " "
+  }
+
+  expect_failures = [var.jira_audience]
+}
+
+run "the_project_must_be_a_project_key" {
+  command = plan
+
+  variables {
+    jira_project = "soc"
+  }
+
+  expect_failures = [var.jira_project]
+}

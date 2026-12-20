@@ -1,0 +1,241 @@
+variable "automation_rule_order" {
+  description = "Where the three ticket automation rules run among the workspace's automation rules: they take this number and the two after it. Lower runs first. Unset means 100."
+  type        = number
+  default     = null
+}
+
+variable "claim_stale_minutes" {
+  description = "How long, in minutes, a claim may sit on the ledger with no ticket before the dispatcher lets another run take it over. Longer than a responder ever takes, shorter than you would wait for a ticket. Unset means 15."
+  type        = number
+  default     = null
+}
+
+variable "cost_centre" {
+  description = "Cost centre, for the tag module."
+  type        = string
+  default     = "soc"
+}
+
+variable "default_responder" {
+  description = "The responder an incident goes to when no route names one of its products. It must be a key of responders. Unset means the one named default."
+  type        = string
+  default     = null
+}
+
+variable "deployed_branch" {
+  description = "Branch this was deployed from, for the tag module."
+  type        = string
+  default     = "local"
+}
+
+variable "deployed_repo" {
+  description = "Repository this was deployed from, for the tag module."
+  type        = string
+  default     = "azure-soc-accelerator"
+}
+
+variable "dispatcher_allowed_caller_ips" {
+  description = "Address ranges allowed to call the dispatcher's trigger. Empty (the default) leaves it open to any address, with the signed callback URL as the gate: Microsoft Sentinel calls from the AzureSentinel service tag, which is global and several hundred ranges long."
+  type        = list(string)
+  default     = []
+}
+
+variable "incident_table_name" {
+  description = "Name of the custom log table the Logic Apps write incident rows to, as 01-platform created it."
+  type        = string
+  default     = "SocIncidents_CL"
+}
+
+variable "ledger_table_name" {
+  description = "Name of the storage table that holds one row per incident, as 01-platform created it."
+  type        = string
+  default     = "ledger"
+}
+
+variable "loc" {
+  description = "Short region code used in resource names."
+  type        = string
+  default     = "uks"
+}
+
+variable "location" {
+  description = "Azure region for the resource group, the Logic Apps, the connection and the ticket identity. Use the region of the Sentinel workspace."
+  type        = string
+  default     = "uksouth"
+}
+
+variable "logs_ingestion_api_version" {
+  description = "API version of the Logs Ingestion API the Logic Apps post incident rows with."
+  type        = string
+  default     = "2023-01-01"
+}
+
+variable "owner" {
+  description = "Owner, for the tag module."
+  type        = string
+  default     = "soc"
+}
+
+variable "responders" {
+  description = <<-EOT
+    The product responders, keyed by a short name that becomes part of the Logic App's name. Each is its
+    own Logic App. products lists the alert product names a responder takes, as Microsoft Sentinel gives
+    them in an incident (both the current name and the one it replaced, since incidents carry either);
+    priority decides between responders when an incident has alerts from more than one product, lowest
+    first; enrich names the fragment under modules/soar/workflows/templates/enrich that builds its
+    ticket sections, and defaults to the fragment named after the key. Unset means the five that
+    modules/soar comes with: default, identity, endpoint, email and cloud.
+  EOT
+  type = map(object({
+    enrich   = optional(string)
+    products = optional(list(string), [])
+    priority = optional(number, 100)
+  }))
+  default = null
+}
+
+variable "role_assignment_wait" {
+  description = "How long to wait after the role assignments before creating the automation rules, which Microsoft Sentinel refuses until it may run the dispatcher. Unset means 60s."
+  type        = string
+  default     = null
+}
+
+variable "sentinel_api_version" {
+  description = "API version of the Microsoft Sentinel REST API the Logic Apps comment on incidents and run playbooks with. Unset means 2025-09-01."
+  type        = string
+  default     = null
+}
+
+variable "sentinel_automation_principal_object_id" {
+  description = "Object id, in this tenant, of Microsoft Sentinel's own service principal (Azure Security Insights), which runs playbooks. Left unset, it is looked up in Microsoft Entra ID, which the deploying identity must be allowed to read; set it when it is not."
+  type        = string
+  default     = null
+}
+
+variable "servicenow_audience" {
+  description = "The audience the ticket identity asks Microsoft Entra ID for a token for, as ServiceNow's OIDC provider expects it: usually the application ID URI of the app registration that stands for the ServiceNow instance, such as api://<application id>."
+  type        = string
+  nullable    = false
+
+  validation {
+    condition     = length(trimspace(var.servicenow_audience)) > 0
+    error_message = "servicenow_audience must be set: without it Microsoft Entra ID has nothing to issue the ticket identity a token for."
+  }
+}
+
+variable "servicenow_close_fields" {
+  description = "Fields set on a ticket when its incident is closed. Unset means { state = \"3\" }, the stock closed state of Security Incident Response; an instance that insists on more, such as a close code, takes it here."
+  type        = map(string)
+  default     = null
+}
+
+variable "servicenow_close_note_field" {
+  description = "The field the closing note is written to. Unset means close_notes."
+  type        = string
+  default     = null
+}
+
+variable "servicenow_field_defaults" {
+  description = "Fields set on every ticket the Logic App creates, such as an assignment group or a contact type. A value for a choice field must be one the instance has, or ServiceNow leaves the field blank."
+  type        = map(string)
+  default     = {}
+}
+
+variable "servicenow_instance_url" {
+  description = "Address of the ServiceNow instance, such as https://example.service-now.com, with no trailing slash."
+  type        = string
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^https://[^/]+$", var.servicenow_instance_url))
+    error_message = "servicenow_instance_url must be https://<host> with no path and no trailing slash."
+  }
+}
+
+variable "servicenow_note_field" {
+  description = "The field an update is written to as a note. Unset means work_notes."
+  type        = string
+  default     = null
+}
+
+variable "servicenow_reopen_fields" {
+  description = "Fields set on a ticket when its incident is opened again. Unset means { state = \"16\" }, the stock Analysis state of Security Incident Response."
+  type        = map(string)
+  default     = null
+}
+
+variable "servicenow_severity_field" {
+  description = "The field the incident's severity is written to. Unset means severity."
+  type        = string
+  default     = null
+}
+
+variable "servicenow_severity_map" {
+  description = "The value the severity field takes for each Microsoft Sentinel severity. A severity that is not listed is sent empty. Unset means High 1, Medium 2, Low 3 and Informational 3."
+  type        = map(string)
+  default     = null
+}
+
+variable "servicenow_table" {
+  description = "The ServiceNow table tickets are raised in. Unset means sn_si_incident, Security Incident Response; incident is the ordinary incident table."
+  type        = string
+  default     = null
+}
+
+variable "short" {
+  description = "Short organisation prefix used in resource names."
+  type        = string
+  default     = "ldo"
+}
+
+variable "storage_api_version" {
+  description = "Version of the Azure Table storage REST API the Logic Apps read and write the ledger with (the x-ms-version header). Unset means 2019-02-02."
+  type        = string
+  default     = null
+}
+
+variable "storage_arm_api_version" {
+  description = "API version the ledger storage account's table address is read with, through Azure Resource Manager."
+  type        = string
+  default     = "2023-05-01"
+}
+
+variable "sweep" {
+  description = <<-EOT
+    Settings for the sweep, the timer that finds incidents whose ticket is missing or out of step and
+    drives them through the dispatcher again. Each one left unset takes the value in brackets.
+      enabled           Whether the timer runs (true).
+      interval_minutes  How often it runs (15).
+      lookback_days     How far back it reads incidents (7).
+      grace_minutes     How long an incident may sit after its last change before the sweep drives it
+                        (20). Keep it longer than claim_stale_minutes, so a run in progress is left
+                        alone.
+      batch_size        The most incidents one sweep drives (20).
+  EOT
+  type = object({
+    enabled          = optional(bool)
+    interval_minutes = optional(number)
+    lookback_days    = optional(number)
+    grace_minutes    = optional(number)
+    batch_size       = optional(number)
+  })
+  default = {}
+}
+
+variable "ticket_identity_api_version" {
+  description = "API version the ticket identity is created with. Unset means 2025-05-31-preview, the first that takes an assignment restriction. An earlier one, such as 2024-11-30, creates the identity without one, and ticket_identity_assignment_restrictions must then be empty."
+  type        = string
+  default     = null
+}
+
+variable "ticket_identity_assignment_restrictions" {
+  description = "The resource types the ticket identity can be assigned to. Unset means Logic Apps and nothing else (Microsoft.Logic/workflows), so an identity the ticket system trusts cannot be put on another kind of resource, such as a virtual machine, by someone who may assign identities. Each entry is a resource provider (Microsoft.Logic) or a full resource type (Microsoft.Logic/workflows). Empty sets no restriction. Assignment restrictions are an Azure preview feature."
+  type        = list(string)
+  default     = null
+}
+
+variable "ticket_identity_isolation_scope" {
+  description = "Where the ticket identity can be assigned. Unset means Regional, which keeps it to resources in its own region and to global ones; None lifts that."
+  type        = string
+  default     = null
+}

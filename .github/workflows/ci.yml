@@ -1,9 +1,9 @@
-# The offline gates, on every pull request and on main: formatting, each stack initialised without
-# its backend and validated, tflint, trivy, each stack's tests, the Logic App definitions rendered,
-# checked and run through their scenarios, the scripts' tests, the Jira app's tests and its
-# dependencies, and a secret scan. Nothing here signs in to Azure; deploy.yml and destroy.yml are
-# the only workflows that do, and only by hand. The same checks run on your own machine with
-# `just ci`.
+# The offline gates, on every pull request and on main: formatting, each stack and module
+# initialised without its backend and validated, tflint, trivy, the tests of each, the Logic App
+# definitions rendered, checked and run through their scenarios, the scripts' tests, the Jira app's
+# tests and its dependencies, and a secret scan. Nothing here signs in to Azure; deploy.yml and
+# destroy.yml are the only workflows that do, and only by hand. The same checks run on your own
+# machine with `just ci`.
 name: CI
 
 on:
@@ -41,28 +41,29 @@ env:
   LDO_GO_SHA256: bdf482d11cde1a582ba084739c69a0a072860afa4aeecf5e5f2725ffa5b9a3ab
 
 jobs:
-  stacks:
-    name: Find the stacks
+  folders:
+    name: Find the stacks and modules
     runs-on: ubuntu-latest
     permissions:
       contents: read
     timeout-minutes: 5
     outputs:
-      stacks: ${{ steps.find.outputs.stacks }}
+      folders: ${{ steps.find.outputs.folders }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      # Every folder under stacks/ that holds Terraform, so a new stack is checked with no change here.
-      - name: List the stacks
+      # Every folder under stacks/ and modules/ that holds Terraform, so a new stack or module is
+      # checked with no change here.
+      - name: List the stacks and modules
         id: find
         run: |
-          stacks="$(for d in stacks/*/; do
+          folders="$(for d in stacks/*/ modules/*/; do
             if compgen -G "${d}*.tf" > /dev/null; then echo "${d%/}"; fi
           done | jq -Rnc '[inputs]')"
-          echo "stacks=${stacks}" >> "$GITHUB_OUTPUT"
-          echo "Stacks: ${stacks}"
+          echo "folders=${folders}" >> "$GITHUB_OUTPUT"
+          echo "Folders: ${folders}"
 
   fmt:
     name: Terraform fmt
@@ -84,13 +85,13 @@ jobs:
           terraform_version: ${{ steps.terraform.outputs.version }}
           terraform_wrapper: false
 
-      - name: Check every stack is formatted
-        run: terraform fmt -check -recursive stacks
+      - name: Check every stack and module is formatted
+        run: terraform fmt -check -recursive stacks modules
 
-  stack:
-    name: Validate, tflint and trivy (${{ matrix.stack }})
-    needs: stacks
-    if: needs.stacks.outputs.stacks != '[]'
+  terraform:
+    name: Validate, tflint, trivy and tests (${{ matrix.folder }})
+    needs: folders
+    if: needs.folders.outputs.folders != '[]'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -98,10 +99,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        stack: ${{ fromJSON(needs.stacks.outputs.stacks) }}
+        folder: ${{ fromJSON(needs.folders.outputs.folders) }}
     env:
       # The folder name reaches the shell through the environment, never pasted into a script.
-      STACK: ${{ matrix.stack }}
+      FOLDER: ${{ matrix.folder }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -119,10 +120,10 @@ jobs:
       # Read only: a provider missing from the committed lock file fails here, rather than CI
       # choosing one that nobody reviewed.
       - name: Initialise without the backend
-        run: terraform -chdir="$STACK" init -backend=false -input=false -lockfile=readonly
+        run: terraform -chdir="$FOLDER" init -backend=false -input=false -lockfile=readonly
 
       - name: Validate
-        run: terraform -chdir="$STACK" validate
+        run: terraform -chdir="$FOLDER" validate
 
       - uses: terraform-linters/setup-tflint@6ffdbaa3be476b3431f7275c26966ef32ff60337 # v6.3.2
         with:
@@ -137,7 +138,7 @@ jobs:
         run: tflint --init --config "$GITHUB_WORKSPACE/.tflint.hcl"
 
       - name: tflint
-        run: tflint --chdir="$STACK" --config="$GITHUB_WORKSPACE/.tflint.hcl"
+        run: tflint --chdir="$FOLDER" --config="$GITHUB_WORKSPACE/.tflint.hcl"
 
       - name: Install trivy
         run: |
@@ -149,15 +150,15 @@ jobs:
 
       # The few findings this design accepts are listed, each with its reason, in .trivyignore.yaml.
       - name: trivy (a HIGH or CRITICAL misconfiguration fails)
-        run: '"$RUNNER_TEMP/trivy" config --ignorefile .trivyignore.yaml --severity HIGH,CRITICAL --exit-code 1 "$STACK"'
+        run: '"$RUNNER_TEMP/trivy" config --ignorefile .trivyignore.yaml --severity HIGH,CRITICAL --exit-code 1 "$FOLDER"'
 
-      # Every provider is mocked in a stack's tests, so they plan with no Azure sign-in.
-      - name: Terraform tests, where the stack has them
+      # Every provider is mocked in the tests, so they plan with no Azure sign-in.
+      - name: Terraform tests, where there are some
         run: |
-          if compgen -G "$STACK/tests/*.tftest.hcl" > /dev/null; then
-            terraform -chdir="$STACK" test
+          if compgen -G "$FOLDER/tests/*.tftest.hcl" > /dev/null; then
+            terraform -chdir="$FOLDER" test
           else
-            echo "No tests in $STACK."
+            echo "No tests in $FOLDER."
           fi
 
   logic-apps:
@@ -200,7 +201,7 @@ jobs:
         run: python3 tests/definitions/scenarios.py --ldo-go "$RUNNER_TEMP/ldo-go"
 
   scripts:
-    name: Script tests
+    name: Script tests and PowerShell analysis
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -214,6 +215,15 @@ jobs:
       # so nothing is installed and nothing leaves the runner.
       - name: Run the script tests
         run: python3 -m unittest discover -s tests/scripts
+
+      # PSScriptAnalyzer comes with the runner's PowerShell. An error or a warning fails.
+      - name: PSScriptAnalyzer over the PowerShell scripts
+        shell: pwsh
+        run: |
+          $found = Get-ChildItem -Path scripts -Filter *.ps1 -File |
+            ForEach-Object { Invoke-ScriptAnalyzer -Path $_.FullName -Severity Error,Warning }
+          if ($found) { $found | Format-Table -AutoSize | Out-String | Write-Host; exit 1 }
+          'PSScriptAnalyzer: clean'
 
   app:
     name: Jira app (tests and dependencies)

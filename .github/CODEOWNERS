@@ -2,5 +2,6 @@
 # and protect main so a pull request needs its review.
 *                @craigthackerx
 /stacks/         @craigthackerx
+/modules/        @craigthackerx
 /apps/           @craigthackerx
 /.github/        @craigthackerx

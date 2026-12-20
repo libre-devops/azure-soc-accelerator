@@ -1,4 +1,4 @@
-# 04-observability
+# 03-observability
 
 The SOC's own health, watched from outside the Logic Apps. If a Logic App breaks, something that does
 not depend on a Logic App has to say so, so this stack builds two things that run in Azure itself:
@@ -7,8 +7,8 @@ not depend on a Logic App has to say so, so this stack builds two things that ru
 - four Azure Monitor log search alerts (scheduled query rules), all sent to one action group.
 
 It runs after `01-platform`, whose resource group and Microsoft Sentinel workspace it finds by name,
-and it puts its resources in that resource group. It reads the run logs `03-soar` sends to the same
-workspace, but every query names only tables, so it applies with or without `03-soar`.
+and it puts its resources in that resource group. It reads the run logs the SOAR stack sends to the
+same workspace, but every query names only tables, so it applies with or without a SOAR stack.
 
 ## The dashboard
 

@@ -32,7 +32,6 @@ ticket failed. It holds no Azure role at all.
   Logic Apps raised. To raise ordinary incidents instead, set `servicenow_table = "incident"`.
 - The Azure CLI, signed in as someone who may create an app registration.
 - Python 3, for the setup script. It uses the standard library only.
-- `jq`, to read one value out of a Terraform output.
 
 ## 1. Create the audience
 
@@ -66,20 +65,20 @@ Keep the application id: it is the audience.
 
 ## 2. Apply the SOAR stack
 
-`stacks/03-soar` needs two values from you:
+`stacks/soar-servicenow-oidc` needs two values from you, in a `.tfvars` file (git ignores those)
+or as `TF_VAR_` environment variables:
 
 ```hcl
 servicenow_instance_url = "https://example.service-now.com"
 servicenow_audience     = "api://<application id>"
 ```
 
-Setting `servicenow_instance_url` is what makes ServiceNow part of the deployment. Applying the
-stack creates ServiceNow's ticket identity. Its object id is the value ServiceNow maps to a user
-(`jq` reads it out of the output, which holds one for each ticket system):
+Apply it after the numbered stacks, with `just apply soar` (the SOAR `just` takes by default is this
+one) or the deploy workflow with `soar` set to `servicenow-oidc`. Applying it creates ServiceNow's
+ticket identity. Its object id is the value ServiceNow maps to a user:
 
 ```sh
-object_id=$(terraform -chdir=stacks/03-soar output -json ticket_identity_principal_ids \
-  | jq -r .servicenow)
+object_id=$(terraform -chdir=stacks/soar-servicenow-oidc output -raw ticket_identity_principal_id)
 echo "$object_id"
 ```
 

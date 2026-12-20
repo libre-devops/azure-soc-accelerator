@@ -1,0 +1,175 @@
+<#
+.SYNOPSIS
+    Plans, applies or destroys one stack, or all of them in order, through LibreDevOpsHelpers.
+
+.DESCRIPTION
+    Runs one Terraform operation over the stacks under stacks/, the way the libre-devops/terraform-azure
+    action does it in deploy.yml and destroy.yml: the same checks (format, validate, tflint and trivy
+    before a plan, and the Conftest policies against it), the same state keys, and the state
+    account's firewall opened to this machine for the run and shut again afterwards. `just plan`,
+    `just apply` and `just destroy` call this.
+
+    Sign in first with the Azure CLI (az login), and say where the state is kept:
+    TFSTATE_RESOURCE_GROUP, TFSTATE_STORAGE_ACCOUNT and TFSTATE_BLOB_CONTAINER.
+
+.PARAMETER Operation
+    plan, apply or destroy. An apply or a destroy shows its plan and then carries it out without a
+    second question.
+
+.PARAMETER Stack
+    all, a numbered stack by its name without the number (platform, content, observability), soar for
+    the SOAR that -Soar names, or any other folder under stacks/ by its name.
+
+.PARAMETER Workspace
+    The environment, which is the Terraform workspace: dev, tst, uat, ppd or prd.
+
+.PARAMETER Soar
+    The SOAR the environment has: a folder stacks/soar-<name>, named without its "soar-".
+
+.PARAMETER StateKeyPrefix
+    What every state key starts with. Each stack's key is <prefix>-stacks-<folder>.tfstate.
+
+.PARAMETER ConftestPoliciesPath
+    A folder of Rego policies to check each plan against. Unset, the LDO_CONFTEST_POLICIES
+    environment variable is used, and failing that the policies the action uses are cloned from
+    libre-devops/terraform-rego-policies for the run. Conftest is skipped, with a warning, when it is
+    not installed.
+
+.PARAMETER PrintOnly
+    Print the stacks in the order they would be taken, and stop. Nothing is signed in to or changed.
+
+.EXAMPLE
+    ./scripts/Invoke-SocStack.ps1 -Operation plan -Stack platform
+
+.EXAMPLE
+    ./scripts/Invoke-SocStack.ps1 -Operation apply -Stack all -Workspace tst -Soar jira
+
+.EXAMPLE
+    ./scripts/Invoke-SocStack.ps1 -Operation destroy -Stack all -PrintOnly
+#>
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][ValidateSet('plan', 'apply', 'destroy')][string]$Operation,
+    [ValidateNotNullOrEmpty()][string]$Stack = 'all',
+    [ValidateNotNullOrEmpty()][string]$Workspace = 'dev',
+    [ValidateNotNullOrEmpty()][string]$Soar = 'servicenow-oidc',
+    [ValidateNotNullOrEmpty()][string]$StateKeyPrefix = 'azure-soc-accelerator',
+    [string]$ConftestPoliciesPath = $env:LDO_CONFTEST_POLICIES,
+    [switch]$PrintOnly
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+$repoRoot = Split-Path -Parent $PSScriptRoot
+$stacksRoot = Join-Path $repoRoot 'stacks'
+$soarStack = "soar-$Soar"
+
+if (-not (Test-Path (Join-Path $stacksRoot $soarStack))) {
+    $soarStacks = (Get-ChildItem -Path $stacksRoot -Directory -Filter 'soar-*').Name -join ', '
+    throw "There is no stack $soarStack. The SOAR stacks are: $soarStacks."
+}
+
+# all is the platform, what raises incidents, the dashboard and alerts, then the one SOAR. A destroy
+# takes them the other way round: the SOAR reads the platform, so it has to go first.
+$names = switch ($Stack) {
+    'all' {
+        if ($Operation -eq 'destroy') { @($soarStack, 'observability', 'content', 'platform') }
+        else { @('platform', 'content', 'observability', $soarStack) }
+    }
+    'soar' { @($soarStack) }
+    default { @($Stack) }
+}
+
+Import-Module LibreDevOpsHelpers -Force
+Set-LdoLogFormat -Format Text
+
+# Names in the order given; a numbered folder answers to its name without the number.
+$folders = @(Get-LdoTerraformStackFolders -CodeRoot $stacksRoot -StacksToRun $names)
+
+if ($PrintOnly) {
+    $order = ($folders | ForEach-Object { Split-Path $_ -Leaf }) -join ', '
+    Write-Output "$Operation, workspace ${Workspace}: $order"
+    return
+}
+
+$resourceGroup = $env:TFSTATE_RESOURCE_GROUP
+$storageAccount = $env:TFSTATE_STORAGE_ACCOUNT
+$container = $env:TFSTATE_BLOB_CONTAINER
+if (-not ($resourceGroup -and $storageAccount -and $container)) {
+    throw 'Set TFSTATE_RESOURCE_GROUP, TFSTATE_STORAGE_ACCOUNT and TFSTATE_BLOB_CONTAINER: where the state is kept.'
+}
+
+Set-LdoTraceContext -Generate
+Clear-LdoFinding
+
+$tflintConfig = Join-Path $repoRoot '.tflint.hcl'
+$firewallOpened = $false
+$policiesClone = $null
+try {
+    # The policies each plan is checked against: a folder given, or the ones the action uses.
+    $policies = $null
+    if ($Operation -ne 'destroy') {
+        if (-not (Get-Command conftest -ErrorAction SilentlyContinue)) {
+            Write-LdoLog -Level WARN -Message 'conftest is not installed, so the plans are not checked against the policies the deploy workflow checks them against.'
+        }
+        elseif ($ConftestPoliciesPath) {
+            $policies = (Resolve-Path -LiteralPath $ConftestPoliciesPath).Path
+        }
+        else {
+            $policiesClone = Join-Path ([System.IO.Path]::GetTempPath()) ('ldo-conftest-policies-' + [guid]::NewGuid())
+            & git clone --quiet --depth 1 --branch main https://github.com/libre-devops/terraform-rego-policies.git $policiesClone
+            if ($LASTEXITCODE -ne 0) { throw 'Could not clone the Conftest policies from libre-devops/terraform-rego-policies.' }
+            $policies = Join-Path $policiesClone 'policies'
+        }
+    }
+
+    # The state account refuses every address but the ones it is told. This adds this machine's for
+    # the run, and the finally block takes it away again whatever happens.
+    Add-LdoStorageCurrentIpRule -ResourceGroup $resourceGroup -StorageAccountName $storageAccount
+    $firewallOpened = $true
+
+    foreach ($path in $folders) {
+        Write-LdoLog -Level INFO -Message "Stack: $(Split-Path $path -Leaf)"
+        Invoke-LdoTerraformFmtCheck -CodePath $path
+
+        # No -upgrade, so init keeps to the stack's committed lock file. The key is worked out from
+        # the prefix and the folder, as the action works it out.
+        Invoke-LdoTerraformInit -CodePath $path -CreateBackendKey -BackendKeyPrefix $StateKeyPrefix -InitArgs @(
+            '-reconfigure',
+            "-backend-config=resource_group_name=$resourceGroup",
+            "-backend-config=storage_account_name=$storageAccount",
+            "-backend-config=container_name=$container"
+        )
+        Invoke-LdoTerraformWorkspaceSelect -CodePath $path -WorkspaceName $Workspace
+        Invoke-LdoTerraformValidate -CodePath $path
+
+        if ($Operation -eq 'destroy') {
+            Invoke-LdoTerraformPlanDestroy -CodePath $path
+            Invoke-LdoTerraformDestroy -CodePath $path -SkipApprove
+            continue
+        }
+
+        # The waivers in .trivyignore.yaml at the top of the repository are found from the stack.
+        Invoke-LdoTfLint -CodePath $path -ConfigFile $tflintConfig
+        Invoke-LdoTrivy -CodePath $path
+        Invoke-LdoTerraformPlan -CodePath $path
+        if ($policies) {
+            $planJson = Convert-LdoTerraformPlanToJson -CodePath $path -PassThru
+            Invoke-LdoConftest -PlanJsonPath $planJson -PolicyPath $policies
+        }
+        Show-LdoFindingsSummary
+
+        if ($Operation -eq 'apply') {
+            Invoke-LdoTerraformApply -CodePath $path -SkipApprove
+        }
+    }
+}
+finally {
+    if ($firewallOpened) {
+        Remove-LdoStorageCurrentIpRule -ResourceGroup $resourceGroup -StorageAccountName $storageAccount
+    }
+    if ($policiesClone -and (Test-Path $policiesClone)) {
+        Remove-Item -LiteralPath $policiesClone -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}

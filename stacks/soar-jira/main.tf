@@ -1,0 +1,59 @@
+# A whole SOAR that raises its tickets in Jira Cloud and signs in with a managed identity: the Forge
+# app in apps/jira checks a token Microsoft Entra ID issued to the ticket Logic App's identity, and
+# no secret is stored anywhere. Everything is built by modules/soar; this stack finds the platform,
+# names things, and says which ticket system.
+
+module "tags" {
+  source  = "libre-devops/tags/azurerm"
+  version = "~> 4.0"
+
+  cost_centre     = var.cost_centre
+  owner           = var.owner
+  deployed_branch = var.deployed_branch
+  deployed_repo   = var.deployed_repo
+  additional_tags = { Application = "azure-soc-accelerator" }
+
+  # LastUpdated changes on every plan; left on, every apply would update every resource's tags.
+  include_timestamp_tags = false
+}
+
+module "soar" {
+  source = "../../modules/soar"
+
+  resource_group_name = local.soar_rg_name
+  location            = var.location
+  tags                = module.tags.tags
+
+  name_prefix = local.workflow_name_prefix
+  platform    = local.upstream
+
+  # A value left unset here takes the module's own default.
+  jira = {
+    web_trigger_url  = var.jira_web_trigger_url
+    audience         = var.jira_audience
+    identity_name    = local.ticket_identity_name
+    project          = var.jira_project
+    issue_type       = var.jira_issue_type
+    priority_map     = var.jira_priority_map
+    labels           = var.jira_labels
+    close_status     = var.jira_close_status
+    reopen_status    = var.jira_reopen_status
+    close_resolution = var.jira_close_resolution
+  }
+
+  responders                    = var.responders
+  default_responder             = var.default_responder
+  claim_stale_minutes           = var.claim_stale_minutes
+  sweep                         = var.sweep
+  dispatcher_allowed_caller_ips = var.dispatcher_allowed_caller_ips
+  automation_rule_order         = var.automation_rule_order
+  role_assignment_wait          = var.role_assignment_wait
+
+  ticket_identity_isolation_scope         = var.ticket_identity_isolation_scope
+  ticket_identity_assignment_restrictions = var.ticket_identity_assignment_restrictions
+  ticket_identity_api_version             = var.ticket_identity_api_version
+
+  sentinel_automation_principal_object_id = var.sentinel_automation_principal_object_id
+  sentinel_api_version                    = var.sentinel_api_version
+  storage_api_version                     = var.storage_api_version
+}

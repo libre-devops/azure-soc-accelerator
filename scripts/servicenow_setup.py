@@ -218,7 +218,7 @@ def parse(argv):
     parser.add_argument("--instance-url", required=True, help="the instance, such as https://example.service-now.com")
     parser.add_argument("--tenant-id", help="the Microsoft Entra tenant id")
     parser.add_argument("--audience-client-id", help="application id of the app registration that stands for the instance")
-    parser.add_argument("--identity-object-id", help="object id of ServiceNow's ticket identity: the servicenow member of the 03-soar output ticket_identity_principal_ids")
+    parser.add_argument("--identity-object-id", help="object id of ServiceNow's ticket identity: the output ticket_identity_principal_id of stacks/soar-servicenow-oidc")
     parser.add_argument("--role", action="append", help="a role to grant the user; repeat for more (default: sn_si.basic)")
     parser.add_argument("--table", default="sn_si_incident", help="the table tickets are raised in (default: sn_si_incident)")
     parser.add_argument("--user-label", default="Microsoft Sentinel ticket automation", help="the user's display name")
@@ -267,7 +267,7 @@ def main(argv=None):
         return 1
 
     print()
-    print("The instance now accepts the ticket identity. Values for stacks/03-soar:")
+    print("The instance now accepts the ticket identity. Values for stacks/soar-servicenow-oidc:")
     print(f'  servicenow_instance_url = "{arguments.instance_url.rstrip("/")}"')
     print(f'  servicenow_audience     = "api://{arguments.audience_client_id}"')
     return 0

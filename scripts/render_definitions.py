@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Render the SOAR's Logic App definitions offline, and optionally check them.
 
-Terraform renders the definitions from stacks/03-soar/workflows with the made-up values in its
+Terraform renders the definitions from modules/soar/workflows with the made-up values in its
 render folder: no provider, no backend and no Azure sign-in. Each rendered definition is written to
 build/definitions/<workflow name>.json, exactly as it would deploy, and the parameter values it
 would be given to build/parameters/<workflow name>.json, for the scenario tests.
@@ -21,7 +21,7 @@ import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-RENDER = ROOT / "stacks" / "03-soar" / "workflows" / "render"
+RENDER = ROOT / "modules" / "soar" / "workflows" / "render"
 OUT = ROOT / "build" / "definitions"
 VALUES = ROOT / "build" / "parameters"
 
