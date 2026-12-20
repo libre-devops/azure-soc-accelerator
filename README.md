@@ -209,14 +209,13 @@ just check     # every stack and module formatted, initialised without its backe
 | `just clean` | Removes what Terraform and the recipes leave behind: `.terraform` folders, plan files, rendered definitions |
 | `just update-ldo-pwsh` | Installs LibreDevOpsHelpers, or updates it to the newest |
 | `just defender-unified-actions` | Adds Microsoft's UnifiedActions service principal to the signed-in tenant if it is missing, once per tenant: see [docs/defender.md](docs/defender.md) |
-| `just servicenow-audience` | Creates the app registration ServiceNow accepts the ticket identity's tokens for, and prints `servicenow_audience`: see [docs/servicenow.md](docs/servicenow.md) |
 | `just servicenow-setup` | Sets the ServiceNow instance up to accept the ticket identity, with the ids looked up in Azure; `--dry-run` shows what it would write |
 | `just servicenow-choices` | Lists the state and severity values the instance's table takes, and changes nothing |
-| `just plan`, `just apply`, `just destroy` | Plans, applies or destroys a stack, or all of them in order: see below |
+| `just plan`, `just apply`, `just destroy` | Plans, applies or destroys a stack, or all of them in order, or what a SOAR needs before its first apply (`prerequisites`): see below |
 
-The checks walk `stacks/*/` and `modules/*/`, so a new stack or module needs no change to the
-justfile, and every Terraform call runs the version in `.terraform-version`. None of them signs in
-to Azure.
+The checks walk `stacks/*/`, each stack's `prerequisites/` and `modules/*/`, so a new stack or
+module needs no change to the justfile, and every Terraform call runs the version in
+`.terraform-version`. None of them signs in to Azure.
 
 ### Deploying from your own machine
 
@@ -234,6 +233,7 @@ az login
 export TFSTATE_RESOURCE_GROUP=<resource group> TFSTATE_STORAGE_ACCOUNT=<account> TFSTATE_BLOB_CONTAINER=<container>
 export TF_VAR_servicenow_instance_url=https://example.service-now.com TF_VAR_servicenow_audience=api://<application id>
 
+just apply prerequisites        # once, before the ServiceNow SOAR: its app registration
 just plan                       # all the stacks in dev, with the SOAR for ServiceNow
 just apply platform             # one stack
 just soar=jira apply soar       # the SOAR for Jira
@@ -241,9 +241,13 @@ just workspace=tst destroy all  # everything in tst, the SOAR first and the plat
 SOC_PRINT_ONLY=1 just destroy   # the stacks in the order a destroy would take them, and nothing else
 ```
 
-`stack` is `all`, `platform`, `content`, `observability` or `soar`. `workspace` is the environment
-(`TF_WORKSPACE` sets it too), and `soar` names the SOAR stack without its `soar-` (`SOC_SOAR` sets it
-too). The script runs on its own as well:
+`stack` is `all`, `platform`, `content`, `observability`, `soar` or `prerequisites`. `workspace` is
+the environment (`TF_WORKSPACE` sets it too), and `soar` names the SOAR stack without its `soar-`
+(`SOC_SOAR` sets it too). `prerequisites` is what that SOAR needs before its first apply, kept in a
+folder inside it: for ServiceNow, the app registration ServiceNow accepts tokens for, whose
+`servicenow_audience` output is the one above. Someone who may create app registrations applies it,
+once for each environment; `all` never takes it, and a destroy of `all` leaves it for
+`just destroy prerequisites`. The script runs on its own as well:
 `pwsh scripts/Invoke-SocStack.ps1 -Operation plan -Stack all -Soar jira`.
 
 ### With Terraform alone

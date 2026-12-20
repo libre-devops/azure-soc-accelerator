@@ -54,12 +54,12 @@ jobs:
         with:
           persist-credentials: false
 
-      # Every folder under stacks/ and modules/ that holds Terraform, so a new stack or module is
-      # checked with no change here.
+      # Every folder under stacks/ and modules/ that holds Terraform, and each stack's prerequisites,
+      # so a new stack or module is checked with no change here.
       - name: List the stacks and modules
         id: find
         run: |
-          folders="$(for d in stacks/*/ modules/*/; do
+          folders="$(for d in stacks/*/ stacks/*/prerequisites/ modules/*/; do
             if compgen -G "${d}*.tf" > /dev/null; then echo "${d%/}"; fi
           done | jq -Rnc '[inputs]')"
           echo "folders=${folders}" >> "$GITHUB_OUTPUT"

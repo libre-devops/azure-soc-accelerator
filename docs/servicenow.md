@@ -5,8 +5,9 @@ managed identity. ServiceNow checks the token Microsoft Entra ID signed and runs
 ServiceNow user that identity is mapped to. No password, client secret or connection is stored on
 either side, so there is nothing to rotate and nothing to leak.
 
-Setting that up takes one app registration in Microsoft Entra ID, and two records, one user and one
-role in ServiceNow. `scripts/servicenow_setup.py` writes the ServiceNow side.
+Setting that up takes one app registration in Microsoft Entra ID, which Terraform makes from the SOAR
+stack's prerequisites folder, and two records, one user and one role in ServiceNow, which
+`scripts/servicenow_setup.py` writes.
 
 ## How the sign-in works
 
@@ -30,50 +31,35 @@ ticket failed. It holds no Azure role at all.
   installed on the instance. The table does not exist until it is. Install it from System
   Definition > Plugins, and leave the demo data out, so that every record on the queue is one the
   Logic Apps raised. To raise ordinary incidents instead, set `servicenow_table = "incident"`.
-- The Azure CLI, signed in as someone who may create an app registration.
+- The Azure CLI, signed in as someone who may create an app registration, and what the stacks are
+  applied with: Terraform, PowerShell 7 and LibreDevOpsHelpers (`just tools` lists them).
 - Python 3, for the setup script. It uses the standard library only.
 
 ## 1. Create the audience
 
 The app registration has no secret, no redirect address and no permissions. It exists so that a
-token can be issued for it.
+token can be issued for it. Terraform makes it, from
+[stacks/soar-servicenow-oidc/prerequisites](../stacks/soar-servicenow-oidc/prerequisites/README.md),
+with the same checks and the same state account as the stacks:
 
 ```sh
-just servicenow-audience          # or: just workspace=tst servicenow-audience
+just apply prerequisites          # or: just workspace=tst apply prerequisites
 ```
 
-It is named `ServiceNow inbound (<environment>)`, one per environment, and running it again finds
-the one there and puts its settings back. It prints the value step 2 needs. By hand, it is:
-
-```sh
-app_id=$(az ad app create --display-name "ServiceNow inbound (dev)" \
-  --sign-in-audience AzureADMyOrg --query appId --output tsv)
-
-az ad app update --id "$app_id" --identifier-uris "api://$app_id"
-
-az rest --method PATCH \
-  --uri "https://graph.microsoft.com/v1.0/applications(appId='$app_id')" \
-  --headers "Content-Type=application/json" \
-  --body '{"api":{"requestedAccessTokenVersion":2}}'
-
-az ad sp create --id "$app_id"
-echo "$app_id"
-```
-
-Two of those lines are easy to leave out, and each one stops every call:
+It is named `ServiceNow inbound (<environment>)`, one per environment. Its `servicenow_audience`
+output, `api://<application id>`, is the value step 2 needs. Two of its settings are what most
+often goes wrong by hand, and each one stops every call:
 
 - **Version 2 tokens.** Their issuer is `https://login.microsoftonline.com/<tenant id>/v2.0` and
   their audience is the application id, the two values ServiceNow is given below. A version 1 token
   carries a different issuer and audience, and ServiceNow refuses it.
-- **The service principal.** Until `az ad sp create` has run, Microsoft Entra ID has nothing in the
-  tenant to issue a token for.
-
-Keep the application id: it is the audience.
+- **The service principal.** Until it exists, Microsoft Entra ID has nothing in the tenant to issue
+  a token for.
 
 ## 2. Apply the SOAR stack
 
 `stacks/soar-servicenow-oidc` needs two values from you, in a `.tfvars` file (git ignores those)
-or as `TF_VAR_` environment variables:
+or as `TF_VAR_` environment variables. The audience is step 1's `servicenow_audience` output:
 
 ```hcl
 servicenow_instance_url = "https://example.service-now.com"
@@ -189,6 +175,19 @@ controls that hide the field from the user make it come back empty, without an e
 the user's roles can read `correlation_id` on the table and filter on it. When the lookup does find
 a ticket, the `opened` row says so: its detail begins "The ticket already existed for this
 correlation id".
+
+## Taking it away
+
+The other way round from setting it up:
+
+1. `just destroy soar` removes the Logic Apps and the ticket identity, so nothing can call the
+   instance as that identity again.
+2. `just destroy prerequisites` deletes the app registration.
+3. In the instance, delete what `just servicenow-setup` wrote: the user whose user ID is the ticket
+   identity's object id, whose roles go with it, then the OIDC entity "Microsoft Sentinel ticket
+   automation" and the OIDC provider configuration "Microsoft Entra ID (ticket automation)" (the
+   names the setup script gives them unless told others). A Personal Developer Instance can be
+   reset instead.
 
 ## When it does not work
 

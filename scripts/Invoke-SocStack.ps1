@@ -18,7 +18,9 @@
 
 .PARAMETER Stack
     all, a numbered stack by its name without the number (platform, content, observability), soar for
-    the SOAR that -Soar names, or any other folder under stacks/ by its name.
+    the SOAR that -Soar names, prerequisites for what that SOAR needs before its first apply (the
+    prerequisites folder inside it, which all never takes), or any other folder under stacks/ by its
+    name.
 
 .PARAMETER Workspace
     The environment, which is the Terraform workspace: dev, tst, uat, ppd or prd.
@@ -27,7 +29,8 @@
     The SOAR the environment has: a folder stacks/soar-<name>, named without its "soar-".
 
 .PARAMETER StateKeyPrefix
-    What every state key starts with. Each stack's key is <prefix>-stacks-<folder>.tfstate.
+    What every state key starts with. Each stack's key is <prefix>-stacks-<folder>.tfstate, and a
+    SOAR's prerequisites' is <prefix>-<SOAR folder>-prerequisites.tfstate.
 
 .PARAMETER ConftestPoliciesPath
     A folder of Rego policies to check each plan against. Unset, the LDO_CONFTEST_POLICIES
@@ -43,6 +46,9 @@
 
 .EXAMPLE
     ./scripts/Invoke-SocStack.ps1 -Operation apply -Stack all -Workspace tst -Soar jira
+
+.EXAMPLE
+    ./scripts/Invoke-SocStack.ps1 -Operation apply -Stack prerequisites -Soar servicenow-oidc
 
 .EXAMPLE
     ./scripts/Invoke-SocStack.ps1 -Operation destroy -Stack all -PrintOnly
@@ -84,11 +90,22 @@ $names = switch ($Stack) {
 Import-Module LibreDevOpsHelpers -Force
 Set-LdoLogFormat -Format Text
 
-# Names in the order given; a numbered folder answers to its name without the number.
-$folders = @(Get-LdoTerraformStackFolders -CodeRoot $stacksRoot -StacksToRun $names)
+# Names in the order given; a numbered folder answers to its name without the number. A SOAR's
+# prerequisites are a folder inside it, applied once before it by someone who may change Microsoft
+# Entra ID and destroyed after it, so only their own name takes them, and all never does.
+if ($Stack -eq 'prerequisites') {
+    $prerequisites = Join-Path $stacksRoot $soarStack 'prerequisites'
+    if (-not (Test-Path -Path (Join-Path $prerequisites '*.tf'))) {
+        throw "$soarStack has no prerequisites folder: nothing has to be applied before it."
+    }
+    $folders = @((Resolve-Path -LiteralPath $prerequisites).Path)
+}
+else {
+    $folders = @(Get-LdoTerraformStackFolders -CodeRoot $stacksRoot -StacksToRun $names)
+}
 
 if ($PrintOnly) {
-    $order = ($folders | ForEach-Object { Split-Path $_ -Leaf }) -join ', '
+    $order = ($folders | ForEach-Object { [System.IO.Path]::GetRelativePath($stacksRoot, $_) }) -join ', '
     Write-Output "$Operation, workspace ${Workspace}: $order"
     return
 }
@@ -134,7 +151,7 @@ try {
     Start-Sleep -Seconds 30
 
     foreach ($path in $folders) {
-        Write-LdoLog -Level INFO -Message "Stack: $(Split-Path $path -Leaf)"
+        Write-LdoLog -Level INFO -Message "Stack: $([System.IO.Path]::GetRelativePath($stacksRoot, $path))"
 
         # A plan an earlier run left here would be scanned by trivy as if it were the code, past the
         # waivers, which are scoped to the code's paths. Each stack starts without one, as the

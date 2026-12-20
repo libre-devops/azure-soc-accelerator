@@ -10,13 +10,15 @@ module the ServiceNow settings.
 
 ## What it needs
 
-[docs/servicenow.md](../../docs/servicenow.md) sets ServiceNow up, in order. The stack needs two
-values from it:
+[docs/servicenow.md](../../docs/servicenow.md) sets ServiceNow up, in order. Before the first
+apply, [prerequisites](prerequisites/README.md), a folder of its own inside this one, makes the app
+registration that stands for the instance, once for each environment, applied by someone who may
+create app registrations. The stack needs two values:
 
 | Variable | What it is |
 | --- | --- |
 | `servicenow_instance_url` | The instance, such as `https://example.service-now.com`, with no trailing slash. |
-| `servicenow_audience` | What the ticket identity asks Microsoft Entra ID for a token for: `api://<application id>` of the app registration that stands for the instance. |
+| `servicenow_audience` | What the ticket identity asks Microsoft Entra ID for a token for: `api://<application id>` of that app registration, the prerequisites' `servicenow_audience` output. |
 
 Everything else has a default. The ServiceNow ones (`servicenow_table`, `servicenow_severity_map`,
 `servicenow_close_fields` and the rest) are described in `variables.tf` and in the guide; a value
@@ -33,8 +35,11 @@ After the numbered stacks, with the deploy workflow (`stack` set to `soar` or `a
 `servicenow-oidc`), or from your own machine:
 
 ```sh
-just apply soar      # servicenow-oidc is the SOAR just takes unless told otherwise
+just apply prerequisites   # once, first: the app registration
+just apply soar            # servicenow-oidc is the SOAR just takes unless told otherwise
 ```
+
+To take it away, the other way round: `just destroy soar`, then `just destroy prerequisites`.
 
 An environment has one SOAR stack at a time: the SOAR stacks give their resources the same names.
 

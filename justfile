@@ -4,7 +4,8 @@
 # The checks need bash, Python 3, Node.js 22 or later, Terraform (through tfenv or tenv, or the
 # version .terraform-version names on PATH), tflint, trivy, gitleaks and ldo-go. None of them signs
 # in to Azure: each stack is initialised without its backend, and nothing is planned or applied.
-# They walk stacks/*/ and modules/*/, so a new stack or module needs no change here.
+# They walk stacks/*/, each stack's prerequisites/ and modules/*/, so a new stack or module needs no
+# change here.
 #
 # plan, apply and destroy are the only recipes that reach Azure. They need PowerShell 7, the
 # LibreDevOpsHelpers module (`just update-ldo-pwsh`) and the Azure CLI, signed in.
@@ -72,13 +73,15 @@ stacks:
     @for d in stacks/soar-*/; do d="${d%/}"; d="${d#stacks/}"; printf '  %-28s soar=%s\n' "$d" "${d#soar-}"; done
     @echo "all, for a plan or an apply: platform, content, observability, soar-{{ soar }}"
     @echo "all, for a destroy:          soar-{{ soar }}, observability, content, platform"
+    @echo "SOAR prerequisites, applied by name once before the SOAR and destroyed after it (stack=prerequisites):"
+    @for d in stacks/soar-*/prerequisites/; do [ -d "$d" ] || continue; d="${d%/prerequisites/}"; d="${d#stacks/}"; printf '  %-36s soar=%s\n' "$d/prerequisites" "${d#soar-}"; done
 
 # Every stack and module formatted, initialised without its backend, and valid.
 [group('check')]
 check: _terraform-version
     terraform fmt -check -recursive stacks modules
     failed=""; \
-    for d in stacks/*/ modules/*/; do \
+    for d in stacks/*/ stacks/*/prerequisites/ modules/*/; do \
       compgen -G "${d}*.tf" > /dev/null || continue; \
       echo "== ${d%/}"; \
       { terraform -chdir="$d" init -backend=false -input=false > /dev/null \
@@ -95,7 +98,7 @@ fmt: _terraform-version
 [group('check')]
 init: _terraform-version
     failed=""; \
-    for d in stacks/*/ modules/*/; do \
+    for d in stacks/*/ stacks/*/prerequisites/ modules/*/; do \
       compgen -G "${d}*.tf" > /dev/null || continue; \
       echo "== ${d%/}"; \
       terraform -chdir="$d" init -backend=false -input=false > /dev/null || failed="$failed ${d%/}"; \
@@ -107,7 +110,7 @@ init: _terraform-version
 lint: init
     tflint --init --config "{{ tflint_config }}"
     failed=""; \
-    for d in stacks/*/ modules/*/; do \
+    for d in stacks/*/ stacks/*/prerequisites/ modules/*/; do \
       compgen -G "${d}*.tf" > /dev/null || continue; \
       echo "== ${d%/}"; \
       tflint --chdir="$d" --config="{{ tflint_config }}" || failed="$failed ${d%/}"; \
@@ -135,7 +138,7 @@ gate: _terraform-version
 [group('check')]
 test: init
     failed=""; \
-    for d in stacks/*/ modules/*/; do \
+    for d in stacks/*/ stacks/*/prerequisites/ modules/*/; do \
       compgen -G "${d}tests/*.tftest.hcl" > /dev/null || compgen -G "${d}*.tftest.hcl" > /dev/null || continue; \
       echo "== ${d%/}"; \
       terraform -chdir="$d" test || failed="$failed ${d%/}"; \
@@ -199,13 +202,6 @@ update-ldo-pwsh:
 defender-unified-actions:
     bash scripts/defender_unified_actions.sh
 
-# Run once per environment, before the SOAR stack is applied, by someone signed in to the Azure CLI
-# who may create an app registration. Safe to run again. docs/servicenow.md, step 1.
-[doc('Create the app registration ServiceNow accepts tokens for, and print servicenow_audience')]
-[group('servicenow')]
-servicenow-audience:
-    bash scripts/servicenow.sh audience "{{ workspace }}"
-
 # Run after the SOAR stack is applied. It looks the tenant, the audience and the ticket identity up in
 # Azure, signs in to the instance as an administrator, and writes the trust, the identity's user and
 # its role. Other arguments go to scripts/servicenow_setup.py. docs/servicenow.md, step 3.
@@ -221,8 +217,10 @@ servicenow-setup *args:
 servicenow-choices table="sn_si_incident":
     python3 scripts/servicenow_setup.py --show-choices --table "{{ table }}"
 
-# stack is all, platform, content, observability or soar (the SOAR `soar` names). Changes nothing
-# in the estate: it opens the state account's firewall to this machine for the run, and shuts it.
+# stack is all, platform, content, observability, soar (the SOAR `soar` names) or prerequisites
+# (what that SOAR needs before its first apply: for ServiceNow, the app registration ServiceNow
+# accepts tokens for, applied by someone who may create one). Changes nothing in the estate: it
+# opens the state account's firewall to this machine for the run, and shuts it.
 [doc('Plan a stack, or all of them in order, against the remote state. Example: just plan platform')]
 [group('deploy')]
 plan stack="all": (_stack "plan" stack)

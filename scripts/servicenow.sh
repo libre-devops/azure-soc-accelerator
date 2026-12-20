@@ -1,31 +1,27 @@
 #!/usr/bin/env bash
-# The two steps of connecting ServiceNow that need Azure, with the names and ids looked up rather
-# than copied by hand. docs/servicenow.md explains each step.
-#
-#   servicenow.sh audience <environment>
-#       Create the app registration that stands for the instance, or find the one already there,
-#       and make sure it issues version 2 tokens and has a service principal. Run before the SOAR
-#       stack is applied, by someone signed in to the Azure CLI who may create an app registration.
-#       Safe to run again: `just servicenow-audience`.
+# The step of connecting ServiceNow that needs ids from Azure, with them looked up rather than
+# copied by hand. docs/servicenow.md explains each step.
 #
 #   servicenow.sh setup <environment> [arguments for servicenow_setup.py]
 #       Run scripts/servicenow_setup.py with the tenant, the audience and ServiceNow's ticket
-#       identity found in Azure. The identity exists once the SOAR stack is applied. It writes to the
-#       instance, signed in as an administrator; --dry-run shows what it would write and calls
-#       nothing: `just servicenow-setup`.
+#       identity found in Azure. The audience is the app registration the SOAR stack's
+#       prerequisites folder makes (`just apply prerequisites`), and the identity exists once the
+#       SOAR stack is applied. It writes to the instance, signed in as an administrator; --dry-run
+#       shows what it would write and calls nothing: `just servicenow-setup`.
 set -euo pipefail
 
 operation="${1:-}"
 environment="${2:-}"
-if [[ ! "${operation}" =~ ^(audience|setup)$ ]] || [[ ! "${environment}" =~ ^[a-z0-9]+$ ]]; then
-    echo "Usage: servicenow.sh audience|setup <environment> [arguments]. The environment is the Terraform workspace, such as dev." >&2
+if [[ "${operation}" != "setup" ]] || [[ ! "${environment}" =~ ^[a-z0-9]+$ ]]; then
+    echo "Usage: servicenow.sh setup <environment> [arguments]. The environment is the Terraform workspace, such as dev." >&2
     exit 2
 fi
 shift 2
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-# One app registration per environment, since each environment raises tickets in its own instance.
+# The app registration stacks/soar-servicenow-oidc/prerequisites makes: one per environment, since
+# each environment raises tickets in its own instance.
 audience_name="ServiceNow inbound (${environment})"
 
 # A name the estate goes by, from brand.toml: the stacks build the identity's name from the same.
@@ -51,40 +47,6 @@ audience_app_id() {
     printf '%s' "${found}"
 }
 
-audience() {
-    local app_id service_principal
-    app_id=$(audience_app_id)
-    if [ -z "${app_id}" ]; then
-        app_id=$(az ad app create --display-name "${audience_name}" --sign-in-audience AzureADMyOrg --query appId --output tsv)
-        echo "created  app registration: ${audience_name}"
-    else
-        echo "found    app registration: ${audience_name}"
-    fi
-
-    # Version 2 tokens carry the issuer and the audience ServiceNow is given. A version 1 token
-    # carries others, and ServiceNow refuses it.
-    az ad app update --id "${app_id}" --identifier-uris "api://${app_id}"
-    az rest --method PATCH \
-        --uri "https://graph.microsoft.com/v1.0/applications(appId='${app_id}')" \
-        --headers "Content-Type=application/json" \
-        --body '{"api":{"requestedAccessTokenVersion":2}}'
-    echo "set      api://${app_id} as its identifier, and version 2 tokens"
-
-    # Until the service principal exists, Microsoft Entra ID has nothing in the tenant to issue a
-    # token for. A list, not a show, so a missing one is an empty answer and a sign-in problem an error.
-    service_principal=$(az ad sp list --filter "appId eq '${app_id}'" --query "[].id" --output tsv)
-    if [ -n "${service_principal}" ]; then
-        echo "found    service principal"
-    else
-        az ad sp create --id "${app_id}" --query id --output tsv > /dev/null
-        echo "created  service principal"
-    fi
-
-    echo
-    echo "For stacks/soar-servicenow-oidc, in a .tfvars file or as TF_VAR_servicenow_audience:"
-    echo "  servicenow_audience = \"api://${app_id}\""
-}
-
 setup() {
     local short loc identity_rg identity_name tenant_id app_id object_id
     short=$(brand short)
@@ -95,7 +57,7 @@ setup() {
     tenant_id=$(az account show --query tenantId --output tsv)
     app_id=$(audience_app_id)
     if [ -z "${app_id}" ]; then
-        echo "There is no app registration named \"${audience_name}\": run just servicenow-audience first." >&2
+        echo "There is no app registration named \"${audience_name}\": apply the SOAR stack's prerequisites first, with just apply prerequisites." >&2
         exit 1
     fi
     object_id=$(az identity list --resource-group "${identity_rg}" --query "[?name=='${identity_name}'].principalId" --output tsv 2> /dev/null || true)
