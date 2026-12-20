@@ -75,7 +75,7 @@ An environment has the three numbered stacks and one SOAR stack.
 | --- | --- |
 | `stacks/01-platform` | Resource group, the Microsoft Sentinel workspace with the `SocIncidents_CL` table, data collection endpoint and rule, the ledger storage account and table behind its firewall, and the diagnostic settings that send every log to the Sentinel workspace |
 | `stacks/02-content` | Content Hub solutions, workbooks, data connectors, analytics rules and watchlists |
-| `stacks/03-observability` | A portal dashboard that pins every resource in the estate, with the data collection rule's, the ledger's and the Logic Apps' metrics, and Azure Monitor alerts over `SocIncidents_CL`, the Logic App run logs and `SentinelHealth`. `all` applies it after the SOAR |
+| `stacks/03-observability` | A portal dashboard that pins every resource in the estate, the Logic Apps in a section of their own with a row for each role, with the data collection rule's, the ledger's and the Logic Apps' metrics, and Azure Monitor alerts over `SocIncidents_CL`, the Logic App run logs and `SentinelHealth`. `all` applies it after the SOAR |
 | `stacks/soar-servicenow-oidc` | The whole SOAR, raising its tickets in ServiceNow and signing in to it with a managed identity |
 | `stacks/soar-jira` | The whole SOAR, raising its tickets in Jira Cloud through the Forge app in `apps/jira` |
 

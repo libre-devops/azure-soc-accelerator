@@ -182,7 +182,7 @@ variable "short" {
 }
 
 variable "soar_resource_group_name" {
-  description = "Resource group the SOAR stack deploys its Logic Apps to, whose resources the dashboard pins beside the platform's. Null (the default) is the SOAR stack's resource group, by the naming convention; set it to the same value as 01-platform's."
+  description = "Resource group the SOAR stack deploys its Logic Apps to, whose resources the dashboard's Logic Apps section pins by role. Null (the default) is the SOAR stack's resource group, by the naming convention; set it to the same value as 01-platform's."
   type        = string
   default     = null
 }

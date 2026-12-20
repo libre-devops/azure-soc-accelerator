@@ -15,27 +15,26 @@ the SOAR, so its first apply pins the SOAR's resources too.
 
 ## The dashboard
 
-`dshbrd-<short>-<loc>-<env>-001`, titled "SOC health (<env>)": 18 columns wide, a header, four
+`dshbrd-<short>-<loc>-<env>-001`, titled "SOC health (<env>)": 18 columns wide, a header, five
 sections, and the journey tile at the foot. The Log Analytics tiles run the queries in `queries/`
 over the Sentinel workspace, each over its own time range. The metric charts follow the dashboard's
 time range, 24 hours in UTC unless it is changed in the portal ("dashboard" below).
 
 ### Estate
 
-A tile for every resource in the platform and SOAR resource groups, nine to a row, each opening its
-resource: the workspace and Microsoft Sentinel, the data collection endpoint and rule, the ledger's
-storage account, this stack's action group and alert rules, then the Logic Apps in the order an
-incident meets them (dispatcher, responders, ticket, sync, sweep), their identity and their API
-connections. Two kinds are left out: the dashboard itself, and the workbooks, whose resource names
-are GUIDs; the inventory lists those by title.
+A tile for every resource in the platform resource group, nine to a row, each opening its resource:
+the workspace and Microsoft Sentinel, the data collection endpoint and rule, the ledger's storage
+account, then this stack's action group and alert rules. Two kinds are left out: the dashboard
+itself, and the workbooks, whose resource names are GUIDs; the inventory lists those by title.
 
-The tiles are the resources Resource Graph found when the stack was last applied, and the
-`pinned_resource_ids` output lists them. Apply the stack again after adding or removing a SOAR
-stack, a responder or a ticket system, and the tiles follow. Under them, "Every resource in the
-estate" is a Resource Graph query that runs each time the dashboard loads, so it is never out of
-date: each resource's state (a Logic App's Enabled or Disabled), whether it takes traffic from
-public networks (with the storage firewall's default action), whether access keys or local
-authentication are still on, and its identity.
+The tiles here and in the Logic Apps section are the resources Resource Graph found when the stack
+was last applied, and the `pinned_resource_ids` output lists them in the order they are shown.
+Apply the stack again after adding or removing a SOAR stack, a responder or a ticket system, and
+the tiles follow. Under them, "Every resource in the estate" is a Resource Graph query over both
+resource groups that runs each time the dashboard loads, so it is never out of date: each
+resource's state (a Logic App's Enabled or Disabled), whether it takes traffic from public networks
+(with the storage firewall's default action), whether access keys or local authentication are still
+on, and its identity.
 
 ### Incidents
 
@@ -48,13 +47,35 @@ authentication are still on, and its identity.
 | Minutes from incident to ticket, by responder | Median and 95th percentile wait from Sentinel creating the incident to the ticket being opened. | 7 days |
 | Failures by Logic App | `failed` rows, by the Logic App that wrote them and the reason it gave. | 7 days |
 
-### Automation
+### Logic Apps
+
+The SOAR resource group, a row for each role in the order an incident meets it, each row led by a
+label and each tile opening its Logic App:
+
+| Row | What is in it |
+| --- | --- |
+| Dispatcher | Microsoft Sentinel's one way in, which decides from the ledger what each incident needs. |
+| Responders | One for each product, each building the ticket for an incident the dispatcher has claimed. |
+| Ticket systems | One for each ticket system, opening, noting, closing and reopening its tickets. |
+| Sync | Carries an incident's changes to its ticket, and closes or reopens it. |
+| Sweep | Sends incidents whose ticket is missing or out of step through the dispatcher again. |
+| Other Logic Apps | A Logic App in the SOAR resource group whose name names none of the roles above. Normally absent. |
+| Connections and identities | What the Logic Apps sign in with: the ticket identity and the API connections. |
+
+A role is the first word of a Logic App's name after `logic-<short>-<loc>-<env>-`. A row holds
+seven tiles after its label and wraps under them, and a role with nothing in it has no row. Under
+the rows:
 
 | Tile | What it shows | Time range |
 | --- | --- | --- |
 | Runs by Logic App | Every Logic App that finished a run: runs, succeeded, failed, cancelled, its last run and its last failure, from the Logic Apps' own diagnostics. A Logic App added later shows without a change here. | 1 day |
 | Logic App runs that failed | Runs that ended Failed, TimedOut or Aborted, with the error code and the correlation id. Should be empty. | 1 day |
-| Runs started, Runs failed, Billable executions, by Logic App | Azure Monitor metrics, a line for each Logic App. Metrics arrive within minutes, ahead of the diagnostics; billable executions are what a Consumption Logic App is charged for. Left out until a SOAR stack has been applied. | dashboard |
+| Runs started, Runs failed, Billable executions, by Logic App | Azure Monitor metrics, a line for each Logic App, in the order of the rows above. Metrics arrive within minutes, ahead of the diagnostics; billable executions are what a Consumption Logic App is charged for. Left out until a SOAR stack has been applied. | dashboard |
+
+### Sentinel automation and the ledger
+
+| Tile | What it shows | Time range |
+| --- | --- | --- |
 | Sentinel automation that did not succeed | `SentinelHealth` rows for automation rules and playbooks with any status but Success. Should be empty. | 1 day |
 | Ledger requests, by outcome | The ledger's own request log (`StorageTableLogs`). "Refused by design" is the ledger's concurrency answer: a 409 on an insert is a second claim for an incident already claimed, a 412 a row version that moved on, and the Logic Apps read the row back and settle both. "Failed" should be empty: an `AuthorizationFailure` means a Logic App's identity lost its role, or the firewall stopped letting it in. | 1 day |
 | Ledger table requests, by response type | The table service's transactions metric, split by response type. | dashboard |
@@ -146,7 +167,7 @@ Log Analytics, so it is written in `main.tf`, where the resource group names are
 | `alert_sentinel_health_enabled` | `true` | Run "Sentinel could not run a playbook or rule". |
 | `dashboard_api_version` | `2025-04-01-preview` | api-version for the dashboard. |
 | `resource_graph_api_version` | `2024-04-01` | api-version for the Resource Graph query that finds the resources to pin. |
-| `soar_resource_group_name` | `null` | The SOAR stack's resource group, whose resources are pinned beside the platform's. Null is the naming convention's; set it to the same value as `01-platform`'s. |
+| `soar_resource_group_name` | `null` | The SOAR stack's resource group, whose resources the Logic Apps section pins by role. Null is the naming convention's; set it to the same value as `01-platform`'s. |
 | `short`, `loc`, `location` | `ldo`, `uks`, `uksouth` | Names and region. The environment is the Terraform workspace. |
 | `cost_centre`, `owner`, `deployed_branch`, `deployed_repo` | `soc`, `soc`, `local`, `azure-soc-accelerator` | Tags. |
 

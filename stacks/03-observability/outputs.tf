@@ -14,8 +14,8 @@ output "dashboard_name" {
 }
 
 output "pinned_resource_ids" {
-  description = "Resource ids the dashboard pins a tile for, in the order it shows them: every resource in the platform and SOAR resource groups when the stack was applied, but the dashboard and the workbooks."
-  value       = [for r in local.pinned : r.id]
+  description = "Resource ids the dashboard pins a tile for, in the order it shows them: the platform resource group's, then the SOAR resource group's by role, as they were when the stack was applied, but the dashboard and the workbooks."
+  value       = [for r in local.pinned_in_order : r.id]
 }
 
 output "queries" {

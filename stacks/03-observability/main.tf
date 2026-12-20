@@ -233,8 +233,8 @@ locals {
     if !contains(local.unpinned_types, lower(r.type)) && !contains(local.own_resource_ids, lower(r.id))
   ]
 
-  # The order of the pins: the data path, this stack's alerting, then the automation, with the Logic
-  # Apps in the order an incident meets them. A type not listed goes last.
+  # The order of the pins: the data path and this stack's alerting, then what the SOAR resource group
+  # holds. A type not listed goes last.
   pin_rank = {
     "microsoft.operationalinsights/workspaces"         = 10
     "microsoft.operationsmanagement/solutions"         = 11
@@ -250,35 +250,93 @@ locals {
     "microsoft.web/connections"                        = 71
   }
 
-  workflow_rank = { dispatcher = 1, responder = 2, ticket = 3, sync = 4, sweep = 5 }
-
   pins_by_key = {
-    for r in concat(local.own_resources, local.discovered_resources) : format(
-      "%02d-%d-%s",
-      lookup(local.pin_rank, r.type, 90),
-      r.type == "microsoft.logic/workflows" ? try(local.workflow_rank[regex("-(dispatcher|responder|ticket|sync|sweep)(?:-[a-z0-9-]+)?$", lower(r.name))[0]], 9) : 0,
-      lower(r.id),
-    ) => r
+    for r in concat(local.own_resources, local.discovered_resources) :
+    format("%02d-%s", lookup(local.pin_rank, r.type, 90), lower(r.id)) => r
   }
 
-  pinned           = [for k in sort(keys(local.pins_by_key)) : local.pins_by_key[k]]
-  pinned_workflows = [for r in local.pinned : r if r.type == "microsoft.logic/workflows"]
+  pinned = [for k in sort(keys(local.pins_by_key)) : local.pins_by_key[k]]
 
-  # Nine resource tiles of two columns to a row.
-  pins_per_row = 9
-  pin_rows     = ceil(length(local.pinned) / local.pins_per_row)
+  # Every pin is a resource tile, two columns by one row, that opens its resource.
+  pin_metadata = {
+    for r in local.pinned : lower(r.id) => {
+      inputs = [{ name = "id", value = r.id }]
+      type   = "Extension/HubsExtension/PartType/ResourcePart"
+      asset  = { idInputName = "id" }
+    }
+  }
 
-  pin_parts = [
-    for i, r in local.pinned : {
-      row = floor(i / local.pins_per_row)
-      x   = (i % local.pins_per_row) * 2
-      metadata = {
-        inputs = [{ name = "id", value = r.id }]
-        type   = "Extension/HubsExtension/PartType/ResourcePart"
-        asset  = { idInputName = "id" }
+  # The estate section pins everything outside the SOAR resource group, nine tiles to a row.
+  estate_pinned   = [for r in local.pinned : r if lower(split("/", r.id)[4]) != lower(local.soar_rg_name)]
+  pins_per_row    = 9
+  estate_pin_rows = ceil(length(local.estate_pinned) / local.pins_per_row)
+
+  # The Logic Apps section pins the SOAR resource group: a row for each role, in the order an
+  # incident meets them, led by a label four columns wide, with seven tiles to a row after it. A
+  # Logic App's role is the first word of its name after the shared prefix; one with no role here
+  # has a row of its own, and the identity and connections the Logic Apps sign in with close it.
+  soar_roles = [
+    { key = "dispatcher", title = "Dispatcher", subtitle = "Sentinel's one way in: decides what each incident needs" },
+    { key = "responder", title = "Responders", subtitle = "One for each product: builds an incident's ticket" },
+    { key = "ticket", title = "Ticket systems", subtitle = "One for each system: opens, notes and closes tickets" },
+    { key = "sync", title = "Sync", subtitle = "Carries an incident's changes to its ticket" },
+    { key = "sweep", title = "Sweep", subtitle = "Sends incidents left behind through again" },
+    { key = "workflow", title = "Other Logic Apps", subtitle = "In the SOAR resource group, in no role above" },
+    { key = "supporting", title = "Connections and identities", subtitle = "What the Logic Apps sign in with" },
+  ]
+
+  soar_pinned = [for r in local.pinned : r if lower(split("/", r.id)[4]) == lower(local.soar_rg_name)]
+
+  soar_role_of = {
+    for r in local.soar_pinned : lower(r.id) => (
+      r.type != "microsoft.logic/workflows" ? "supporting" :
+      try(regex("^(dispatcher|responder|ticket|sync|sweep)(?:-|$)", trimprefix(lower(r.name), local.workflow_name_prefix))[0], "workflow")
+    )
+  }
+
+  soar_groups = [
+    for role in local.soar_roles : merge(role, {
+      pins = [for r in local.soar_pinned : r if local.soar_role_of[lower(r.id)] == role.key]
+    })
+  ]
+
+  role_pins_per_row = 7
+
+  role_label_metadata = {
+    for role in local.soar_roles : role.key => {
+      inputs = []
+      type   = "Extension/HubsExtension/PartType/MarkdownPart"
+      settings = {
+        content = {
+          content        = ""
+          title          = role.title
+          subtitle       = role.subtitle
+          markdownSource = 1
+        }
       }
     }
-  ]
+  }
+
+  role_bands = flatten([
+    for g in local.soar_groups : [
+      for row in range(ceil(length(g.pins) / local.role_pins_per_row)) : {
+        height = 1
+        parts = concat(
+          [for key in(row == 0 ? [g.key] : []) : { x = 0, w = 4, metadata = local.role_label_metadata[key] }],
+          [
+            for i, r in slice(g.pins, row * local.role_pins_per_row, min(length(g.pins), (row + 1) * local.role_pins_per_row)) :
+            { x = 4 + i * 2, w = 2, metadata = local.pin_metadata[lower(r.id)] }
+          ],
+        )
+      }
+    ]
+  ])
+
+  # The Logic Apps in the order their section shows them, which the metric charts follow too.
+  pinned_workflows = [for r in flatten([for g in local.soar_groups : g.pins]) : r if r.type == "microsoft.logic/workflows"]
+
+  # Every pin, in the order the dashboard shows them.
+  pinned_in_order = concat(local.estate_pinned, flatten([for g in local.soar_groups : g.pins]))
 
   # Every resource in the two resource groups, read from Azure Resource Graph each time the tile
   # loads, so it is never out of date: its state, whether it takes traffic from public networks,
@@ -592,7 +650,7 @@ locals {
     type   = "Extension/HubsExtension/PartType/MarkdownPart"
     settings = {
       content = {
-        content        = "The estate first: a tile for every resource in the platform and SOAR resource groups, as they were when this dashboard was last applied, and under them an inventory read live. Then the incidents, the automation and the data coming in. Every step an incident takes writes a row to SocIncidents_CL, keyed on its correlation id (the Microsoft Sentinel incident's resource name). A tile named for a problem should be empty. To follow one incident, open the journey tile's query at the foot, put a correlation id from any tile in place of the placeholder and run it; Terraform puts the placeholder back on its next apply."
+        content        = "The estate first: a tile for every resource in the platform resource group, as it was when this dashboard was last applied, and under them an inventory of both resource groups read live. Then the incidents; the Logic Apps, a row for each role in the order an incident meets them, with their runs; Microsoft Sentinel's automation and the ledger; and the data coming in. Every step an incident takes writes a row to SocIncidents_CL, keyed on its correlation id (the Microsoft Sentinel incident's resource name). A tile named for a problem should be empty. To follow one incident, open the journey tile's query at the foot, put a correlation id from any tile in place of the placeholder and run it; Terraform puts the placeholder back on its next apply."
         title          = "SOC health"
         subtitle       = local.env
         markdownSource = 1
@@ -603,15 +661,19 @@ locals {
   sections = {
     estate = {
       title    = "Estate"
-      subtitle = "Every resource in the platform and SOAR resource groups: each tile opens its resource"
+      subtitle = "The platform resource group, each tile opening its resource, and an inventory of both resource groups read live"
     }
     incidents = {
       title    = "Incidents"
       subtitle = "Each incident's way to a ticket, from SocIncidents_CL: the second and third tiles should be empty"
     }
+    logic_apps = {
+      title    = "Logic Apps"
+      subtitle = "The SOAR resource group, a row for each role in the order an incident meets it, then the Logic Apps' runs"
+    }
     automation = {
-      title    = "Automation"
-      subtitle = "The Logic Apps, Microsoft Sentinel's automation rules and playbooks, and the ledger"
+      title    = "Sentinel automation and the ledger"
+      subtitle = "Whether Microsoft Sentinel reached the Logic Apps, and the ledger's requests by outcome"
     }
     data_in = {
       title    = "Data in"
@@ -635,7 +697,7 @@ locals {
   }
 
   # The grid is 18 columns wide and built in bands from the top. Each band's y is the sum of the
-  # heights above it, so a band can grow (more pins, the Logic App metrics once a SOAR stack exists)
+  # heights above it, so a band can grow (more pins, a row for each role once a SOAR stack exists)
   # without anything below it being renumbered by hand. The Logic App metric charts need the Logic
   # Apps' resource ids, so their band is left out until a SOAR stack has been applied.
   bands = concat(
@@ -644,9 +706,12 @@ locals {
       { height = 1, parts = [{ x = 0, w = 18, metadata = local.section_metadata.estate }] },
     ],
     [
-      for row in range(local.pin_rows) : {
+      for row in range(local.estate_pin_rows) : {
         height = 1
-        parts  = [for p in local.pin_parts : { x = p.x, w = 2, metadata = p.metadata } if p.row == row]
+        parts = [
+          for i, r in slice(local.estate_pinned, row * local.pins_per_row, min(length(local.estate_pinned), (row + 1) * local.pins_per_row)) :
+          { x = i * 2, w = 2, metadata = local.pin_metadata[lower(r.id)] }
+        ]
       }
     ],
     [
@@ -673,7 +738,10 @@ locals {
           { x = 9, w = 9, metadata = local.grid_metadata.failures },
         ]
       },
-      { height = 1, parts = [{ x = 0, w = 18, metadata = local.section_metadata.automation }] },
+      { height = 1, parts = [{ x = 0, w = 18, metadata = local.section_metadata.logic_apps }] },
+    ],
+    local.role_bands,
+    [
       {
         height = 4
         parts = [
@@ -693,6 +761,7 @@ locals {
       }] : band if length(local.pinned_workflows) > 0
     ],
     [
+      { height = 1, parts = [{ x = 0, w = 18, metadata = local.section_metadata.automation }] },
       {
         height = 4
         parts = [
