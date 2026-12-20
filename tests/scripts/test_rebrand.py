@@ -53,9 +53,9 @@ class RebrandTest(unittest.TestCase):
             shutil.copy2(ROOT / relative, target)
         self.before = {relative: (self.root / relative).read_bytes() for relative in files}
         self.old = rebrand.Brand.load(self.root / rebrand.BRAND_FILE)
-        text = self.everything()
+        self.before_text = self.everything()
         for token in ("qzx", "nqw", "norwayeast"):
-            self.assertNotIn(token, text, "a test name is already in the repository: pick another")
+            self.assertNotIn(token, self.before_text, "a test name is already in the repository: pick another")
 
     def tearDown(self) -> None:
         shutil.rmtree(self.work, ignore_errors=True)
@@ -86,9 +86,11 @@ class RebrandTest(unittest.TestCase):
         self.assertIn("qzx-soc", text)
 
         # The licence, the modules the estate is built from, the actions and the tools keep their names.
+        # Module sources are counted in the same files before and after, so a source quoted in a doc,
+        # as in an example, counts on both sides.
         self.assertEqual((self.root / "LICENSE").read_bytes(), self.before["LICENSE"])
         module_sources = re.compile(r'source\s*=\s*"libre-devops/[^"]+"')
-        before_sources = sum(len(module_sources.findall(content.decode("utf-8"))) for name, content in self.before.items() if name.endswith(".tf"))
+        before_sources = len(module_sources.findall(self.before_text))
         self.assertGreater(before_sources, 0)
         self.assertEqual(len(module_sources.findall(text)), before_sources)
         self.assertIn("uses: libre-devops/terraform-azure@", self.read(".github/workflows/deploy.yml"))
