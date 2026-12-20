@@ -203,6 +203,7 @@ just check     # every stack and module formatted, initialised without its backe
 | `just test-app` | Runs the Jira app's tests, against stand-ins for Microsoft Entra ID's signing keys and for Jira |
 | `just pwsh-analyze` | Runs PSScriptAnalyzer over the PowerShell scripts |
 | `just secrets` | Scans the working tree for secrets with gitleaks |
+| `just dashes` | Fails on an en dash or em dash in any file: the house style writes a comma, a colon or brackets instead |
 | `just ci` | All of the checks: everything CI runs, and the tests |
 | `just rebrand` (or `just brand`) | Renames the estate for your organisation: see [Making it yours](#making-it-yours) |
 | `just diagrams` | Exports each page of the draw.io diagrams as an SVG, with podman (or `just container=docker diagrams`) |
@@ -211,7 +212,12 @@ just check     # every stack and module formatted, initialised without its backe
 | `just defender-unified-actions` | Adds Microsoft's UnifiedActions service principal to the signed-in tenant if it is missing, once per tenant: see [docs/defender.md](docs/defender.md) |
 | `just servicenow-setup` | Sets the ServiceNow instance up to accept the ticket identity, with the ids looked up in Azure; `--dry-run` shows what it would write |
 | `just servicenow-choices` | Lists the state and severity values the instance's table takes, and changes nothing |
+| `just servicenow-ticket <ticket>` | Shows a ticket, by its number or its correlation id, and whether the ticket identity raised it; changes nothing |
 | `just plan`, `just apply`, `just destroy` | Plans, applies or destroys a stack, or all of them in order, or what a SOAR needs before its first apply (`prerequisites`): see below |
+| `just e2e` | Proves a deployed SOAR end to end with a test incident: see [Proving it works](#proving-it-works) |
+| `just incident-raise`, `just incident-close <number>` | Raises a test incident, or closes an incident, and waits for its ticket to open or close |
+| `just incident-trace <number>` | Shows what happened to an incident: its Logic App runs, its comments and its rows in `SocIncidents_CL`; changes nothing |
+| `just query <file>` | Runs a KQL file in the environment's workspace, such as an analytics rule's query, and changes nothing |
 
 The checks walk `stacks/*/`, each stack's `prerequisites/` and `modules/*/`, so a new stack or
 module needs no change to the justfile, and every Terraform call runs the version in
@@ -249,6 +255,27 @@ folder inside it: for ServiceNow, the app registration ServiceNow accepts tokens
 once for each environment; `all` never takes it, and a destroy of `all` leaves it for
 `just destroy prerequisites`. The script runs on its own as well:
 `pwsh scripts/Invoke-SocStack.ps1 -Operation plan -Stack all -Soar jira`.
+
+### Proving it works
+
+`just e2e` proves a deployed SOAR in the environment `workspace` names. It raises a test incident in
+the Sentinel workspace, waits for the responder's comment that names the ticket, closes the
+incident, waits for `sync` and the ticket Logic App to close the ticket, then waits for the rows in
+`SocIncidents_CL` that record both, which arrive a few minutes after the runs. Any failed run or
+failed row fails it, and an incident whose ticket did not open is left open to look at. It raises
+and closes a real ticket in the ticket system the SOAR uses. It runs as your Azure CLI sign-in,
+which needs Microsoft Sentinel Responder on the workspace and Reader on the SOAR's resource group.
+
+```sh
+just e2e                          # one test incident, through the responder its product routes to
+just e2e --responder identity     # through one responder, by the label route:identity
+just incident-trace 42            # every run, comment and row for incident 42
+just incident-close 42            # close it, and wait for its ticket to close
+just servicenow-ticket SIR0010001 # the ticket itself, read from the instance
+just query stacks/02-content/rules/unapproved-role-assignment.kql   # what the rule would raise now
+```
+
+`scripts/soc_live.py` is the script behind the incident recipes; `--help` lists everything it takes.
 
 ### With Terraform alone
 

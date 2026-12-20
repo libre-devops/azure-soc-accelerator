@@ -225,6 +225,26 @@ jobs:
           if ($found) { $found | Format-Table -AutoSize | Out-String | Write-Host; exit 1 }
           'PSScriptAnalyzer: clean'
 
+  style:
+    name: House style (no en dashes or em dashes)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The same check as just dashes, over every tracked file, the diagrams included.
+      - name: No en dash or em dash in any file
+        run: |
+          if git grep -nI -e "$(printf '\342\200\223')" -e "$(printf '\342\200\224')" -- .; then
+            echo "::error::An en dash or em dash, above. Rewrite it with a comma, a colon or brackets."
+            exit 1
+          fi
+          echo "dashes: none"
+
   app:
     name: Jira app (tests and dependencies)
     runs-on: ubuntu-latest

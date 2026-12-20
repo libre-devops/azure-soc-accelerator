@@ -7,8 +7,11 @@
 # They walk stacks/*/, each stack's prerequisites/ and modules/*/, so a new stack or module needs no
 # change here.
 #
-# plan, apply and destroy are the only recipes that reach Azure. They need PowerShell 7, the
-# LibreDevOpsHelpers module (`just update-ldo-pwsh`) and the Azure CLI, signed in.
+# plan, apply and destroy change the estate. They need PowerShell 7, the LibreDevOpsHelpers module
+# (`just update-ldo-pwsh`) and the Azure CLI, signed in. The "prove it" recipes work in a deployed
+# environment as the Azure CLI's account: e2e, incident-raise and incident-close raise or close
+# incidents, and so real tickets; incident-trace and query only read. The servicenow recipes reach
+# the ServiceNow instance.
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
@@ -165,9 +168,17 @@ pwsh-analyze:
 secrets:
     gitleaks dir --config .gitleaks.toml --redact --verbose .
 
+# No en dash or em dash in any file: the house style writes a comma, a colon or brackets instead.
+[group('check')]
+dashes:
+    @if git grep -nI -e "$(printf '\342\200\223')" -e "$(printf '\342\200\224')" -- .; then \
+      echo "Above: an en dash or em dash. Rewrite it with a comma, a colon or brackets." >&2; exit 1; \
+    fi
+    @echo "dashes: none"
+
 # Everything CI checks, and the tests.
 [group('check')]
-ci: check lint scan gate test test-scripts test-app pwsh-analyze secrets
+ci: check lint scan gate test test-scripts test-app pwsh-analyze secrets dashes
 
 # Every name is a parameter; `just rebrand --help` lists them. Without --dry-run it rewrites the
 # code, the tests and the docs, and brand.toml with them. Run `just ci` afterwards.
@@ -217,6 +228,13 @@ servicenow-setup *args:
 servicenow-choices table="sn_si_incident":
     python3 scripts/servicenow_setup.py --show-choices --table "{{ table }}"
 
+# Reads the instance and changes nothing. With the ticket identity found in Azure, it says whether
+# that identity raised the ticket. More than one ticket for one correlation id fails. docs/servicenow.md, step 5.
+[doc('Show a ticket, by its number or the correlation id it was raised under. Example: just servicenow-ticket SIR0010001')]
+[group('servicenow')]
+servicenow-ticket ticket:
+    bash scripts/servicenow.sh ticket "{{ workspace }}" "{{ ticket }}"
+
 # stack is all, platform, content, observability, soar (the SOAR `soar` names) or prerequisites
 # (what that SOAR needs before its first apply: for ServiceNow, the app registration ServiceNow
 # accepts tokens for, applied by someone who may create one). Changes nothing in the estate: it
@@ -234,6 +252,47 @@ apply stack="all": (_stack "apply" stack)
 [doc('Plan and destroy a stack, or all of them in reverse. Example: just workspace=tst destroy all')]
 [group('deploy')]
 destroy stack="all": (_stack "destroy" stack)
+
+# Raises a test incident, waits for its ticket, closes the incident, waits for the ticket to close,
+# then waits for the rows in SocIncidents_CL that record both. It raises and closes a real ticket in
+# the ticket system the SOAR uses. Exits 1 if a step fails or does not happen in time.
+# --responder <key> sends the test incident to one responder. scripts/soc_live.py.
+[doc('Prove the SOAR end to end in the environment. Example: just e2e --responder identity')]
+[group('prove it')]
+[positional-arguments]
+e2e *args:
+    python3 scripts/soc_live.py --environment "{{ workspace }}" e2e "$@"
+
+# Creates an incident in the environment's Sentinel workspace, which raises a real ticket, and
+# follows it until the ticket is open. --responder <key> and --severity <level> as for e2e.
+[doc('Raise a test incident and wait for its ticket. Example: just incident-raise --severity Medium')]
+[group('prove it')]
+[positional-arguments]
+incident-raise *args:
+    python3 scripts/soc_live.py --environment "{{ workspace }}" raise --wait "$@"
+
+# Closes an incident, which closes its ticket, and follows it until the ticket is closed.
+# --classification, --reason and --comment set how it is closed (BenignPositive by default).
+[doc('Close an incident and wait for its ticket to close. Example: just incident-close 42')]
+[group('prove it')]
+[positional-arguments]
+incident-close number *args:
+    python3 scripts/soc_live.py --environment "{{ workspace }}" close --wait "$@"
+
+# Reads only: the incident, every Logic App run that carried its correlation id, its comments and
+# its rows in SocIncidents_CL. The first place to look when a ticket did not appear.
+[doc('Show what happened to an incident. Example: just incident-trace 42')]
+[group('prove it')]
+incident-trace number:
+    python3 scripts/soc_live.py --environment "{{ workspace }}" trace "{{ number }}"
+
+# Reads only. Run on an analytics rule's query file, it shows what the rule would raise if it ran
+# now. --timespan PT2H limits the query to a window.
+[doc('Run a KQL file in the environment workspace. Example: just query stacks/02-content/rules/unapproved-role-assignment.kql')]
+[group('prove it')]
+[positional-arguments]
+query file *args:
+    python3 scripts/soc_live.py --environment "{{ workspace }}" query "$@"
 
 # Stop when the Terraform on PATH is not the one .terraform-version names.
 _terraform-version:

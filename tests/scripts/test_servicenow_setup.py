@@ -240,6 +240,38 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(self.server.state["made"], 0)
         self.assertTrue(all(method == "GET" for method, _ in self.server.state["calls"]))
 
+    def ticket(self, number, correlation_id, created_by=IDENTITY, **fields):
+        return {"sys_id": number.lower().rjust(32, "0"), "number": number, "correlation_id": correlation_id, "sys_created_by": created_by, "state": "Closed", **fields}
+
+    def test_show_ticket_finds_a_ticket_by_its_number_and_changes_nothing(self):
+        self.tables["sn_si_incident"] = [
+            self.ticket("SIR0010001", TENANT, closed_at="2026-12-20 11:00:32", close_notes="The incident was closed."),
+        ]
+        code, out, _ = self.run_script("--show-ticket", "SIR0010001", "--identity-object-id", IDENTITY)
+        self.assertEqual(code, 0)
+        self.assertIn("SIR0010001  Closed", out)
+        self.assertIn("raised by the ticket identity: yes", out)
+        self.assertIn("close notes     The incident was closed.", out)
+        self.assertTrue(all(method == "GET" for method, _ in self.server.state["calls"]))
+
+    def test_show_ticket_says_when_another_account_raised_it(self):
+        self.tables["sn_si_incident"] = [self.ticket("SIR0010001", TENANT, created_by="admin")]
+        code, out, _ = self.run_script("--show-ticket", "SIR0010001", "--identity-object-id", IDENTITY)
+        self.assertEqual(code, 0)
+        self.assertIn("raised by the ticket identity: no", out)
+
+    def test_show_ticket_calls_out_two_tickets_for_one_correlation_id(self):
+        self.tables["sn_si_incident"] = [self.ticket("SIR0010001", TENANT), self.ticket("SIR0010002", TENANT)]
+        code, out, _ = self.run_script("--show-ticket", TENANT)
+        self.assertEqual(code, 1)
+        self.assertIn("2 tickets carry this correlation id", out)
+
+    def test_show_ticket_takes_only_a_number_or_a_correlation_id(self):
+        code, _, err = self.run_script("--show-ticket", "SIR0010001^ORnumberISNOTEMPTY")
+        self.assertEqual(code, 2)
+        self.assertIn("--show-ticket takes a ticket number", err)
+        self.assertEqual(self.server.state["calls"], [])
+
     def test_the_instance_can_come_from_the_environment(self):
         os.environ["SERVICENOW_INSTANCE_URL"] = self.url
         code, _, err = self.set_up(with_url=False)

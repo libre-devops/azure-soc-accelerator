@@ -25,8 +25,10 @@ Usage:
   servicenow_setup.py [--instance-url URL] --tenant-id ID --audience-client-id ID \\
       --identity-object-id ID [--role NAME ...] [--username NAME] [--dry-run]
   servicenow_setup.py [--instance-url URL] --show-choices [--table NAME] [--username NAME]
+  servicenow_setup.py [--instance-url URL] --show-ticket TICKET [--identity-object-id ID] [--table NAME]
 
-`just servicenow-setup` and `just servicenow-choices` run it with the ids looked up for you.
+`just servicenow-setup`, `just servicenow-choices` and `just servicenow-ticket` run it with the ids
+looked up for you. --show-choices and --show-ticket only read.
 """
 
 import argparse
@@ -42,6 +44,8 @@ import urllib.request
 
 GUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 TABLE_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
+# A ticket number as ServiceNow prints them: a prefix such as SIR or INC, then digits.
+TICKET_NUMBER = re.compile(r"^[A-Za-z]{2,10}[0-9]{4,}$")
 # An instance's name alone, such as dev12345, means https://dev12345.service-now.com, as ldo reads it.
 INSTANCE_NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
@@ -220,6 +224,50 @@ def show_choices(instance, table):
             print(f"  {choice.get('value', ''):>6}  {choice.get('label', '')}")
 
 
+TICKET_FIELDS = (
+    "number,state,severity,short_description,correlation_id,"
+    "sys_created_by,sys_created_on,sys_updated_by,sys_updated_on,closed_at,close_notes"
+)
+
+
+def show_ticket(instance, table, ticket, identity_object_id=None):
+    """Print the ticket with this number, or every ticket raised under this correlation id. Changes nothing.
+
+    More than one ticket for a correlation id is a duplicate the ticket Logic App's lookup should
+    have stopped, so it is called out.
+    """
+    field = "correlation_id" if GUID.match(ticket) else "number"
+    found = instance.call(
+        "GET",
+        f"/api/now/table/{table}",
+        {
+            "sysparm_query": f"{field}={ticket}",
+            "sysparm_fields": TICKET_FIELDS,
+            "sysparm_display_value": "true",
+            "sysparm_limit": "10",
+        },
+    )
+    if not found:
+        print(f"No record in {table} has {field} {ticket}.")
+        return 1
+    for record in found:
+        print(f"{record.get('number')}  {record.get('state')}  severity {record.get('severity')}")
+        print(f"  {record.get('short_description')}")
+        print(f"  correlation id  {record.get('correlation_id')}")
+        print(f"  created         {record.get('sys_created_on')} by {record.get('sys_created_by')}")
+        print(f"  updated         {record.get('sys_updated_on')} by {record.get('sys_updated_by')}")
+        if identity_object_id:
+            raised = record.get("sys_created_by", "").lower() == identity_object_id.lower()
+            print(f"  raised by the ticket identity: {'yes' if raised else 'no'}")
+        if record.get("closed_at"):
+            print(f"  closed          {record.get('closed_at')}")
+            print(f"  close notes     {record.get('close_notes')}")
+    if field == "correlation_id" and len(found) > 1:
+        print(f"{len(found)} tickets carry this correlation id: one incident should have one ticket.")
+        return 1
+    return 0
+
+
 def instance_address(value):
     """The instance's address: a name alone becomes https://<name>.service-now.com."""
     value = (value or "").strip()
@@ -272,6 +320,7 @@ def parse(argv):
     parser.add_argument("--entity-name", default="Microsoft Sentinel ticket automation", help="name of the OIDC entity")
     parser.add_argument("--username", help="the administrator to sign in as (default: SERVICENOW_USERNAME, else ldo's SNOW_INSTANCE_USERNAME on ldo's instance, else admin)")
     parser.add_argument("--show-choices", action="store_true", help="list the table's state and severity values, and change nothing")
+    parser.add_argument("--show-ticket", metavar="TICKET", help="show the ticket with this number, or the tickets raised under this correlation id, and change nothing")
     parser.add_argument("--dry-run", action="store_true", help="print the records that would be written, and call nothing")
     arguments = parser.parse_args(argv)
 
@@ -286,7 +335,13 @@ def parse(argv):
     if not TABLE_NAME.match(arguments.table):
         parser.error("--table must be a table name, such as sn_si_incident")
 
-    if not arguments.show_choices:
+    if arguments.show_ticket is not None:
+        # Both forms are checked, because the value goes into the Table API's encoded query.
+        if not (GUID.match(arguments.show_ticket) or TICKET_NUMBER.match(arguments.show_ticket)):
+            parser.error("--show-ticket takes a ticket number, such as SIR0010001, or a correlation id")
+        if arguments.identity_object_id and not GUID.match(arguments.identity_object_id):
+            parser.error("--identity-object-id must be a GUID")
+    elif not arguments.show_choices:
         for flag in ("tenant_id", "audience_client_id", "identity_object_id"):
             value = getattr(arguments, flag)
             if not value or not GUID.match(value):
@@ -298,7 +353,7 @@ def parse(argv):
 def main(argv=None):
     arguments = parse(sys.argv[1:] if argv is None else argv)
 
-    if arguments.dry_run and not arguments.show_choices:
+    if arguments.dry_run and not (arguments.show_choices or arguments.show_ticket):
         print(f"Nothing is called. These records would be written to {arguments.instance_url.rstrip('/')}:")
         print(json.dumps(records(arguments), indent=2))
         print(f"Roles granted to the user: {', '.join(arguments.role)}")
@@ -311,6 +366,8 @@ def main(argv=None):
         if arguments.show_choices:
             show_choices(instance, arguments.table)
             return 0
+        if arguments.show_ticket:
+            return show_ticket(instance, arguments.table, arguments.show_ticket, arguments.identity_object_id)
         set_up(instance, arguments)
     except Refused as refused:
         print(str(refused), file=sys.stderr)

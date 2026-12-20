@@ -1,0 +1,548 @@
+#!/usr/bin/env python3
+"""Prove a deployed SOAR works: raise a test incident, follow it through the Logic Apps, close it.
+
+`just ci` proves the code offline; these prove a deployment. They act as whoever the Azure CLI is
+signed in as, find everything by the names the stacks give it (brand.toml and the environment),
+and never print a token.
+
+  soc_live.py raise [--severity Low] [--responder KEY] [--title TEXT] [--wait]
+      Create a test incident in the environment's Sentinel workspace. This raises a real ticket in
+      the ticket system the SOAR uses. --responder adds the label route:KEY, which sends the
+      incident to that responder whatever raised it. --wait follows it until its ticket is open.
+  soc_live.py close NUMBER [--classification NAME] [--reason NAME] [--comment TEXT] [--wait]
+      Close an incident, which closes its ticket. --wait follows it until the ticket is closed.
+  soc_live.py trace NUMBER
+      Read only. The incident, every Logic App run that carried its correlation id, its comments,
+      and its rows in SocIncidents_CL.
+  soc_live.py e2e [--severity Low] [--responder KEY]
+      Raise a test incident, wait for its ticket, close the incident, wait for the ticket to close,
+      then wait for the rows that record both. Exits 1 if a step fails or does not happen in time.
+  soc_live.py query FILE [--timespan PT2H]
+      Read only. Run a KQL file, such as an analytics rule's query, in the workspace and print what
+      it returns: for a rule's query, what the rule would raise if it ran now.
+
+Each takes --environment (default: TF_WORKSPACE, else dev); `just` passes its workspace. The
+recipes are `just incident-raise`, `just incident-close`, `just incident-trace`, `just e2e` and
+`just query`.
+"""
+
+import argparse
+import concurrent.futures
+import datetime
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import time
+import tomllib
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+
+REPO = pathlib.Path(__file__).resolve().parent.parent
+
+ARM = "https://management.azure.com"
+LOG_ANALYTICS = "https://api.loganalytics.io"
+# The Microsoft Sentinel API version the SOAR module's Logic Apps use (its sentinel_api_version).
+SENTINEL_API = "2025-09-01"
+WORKSPACE_API = "2023-09-01"
+LOGIC_API = "2019-05-01"
+
+GUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+RESPONDER_KEY = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+SEVERITIES = ("Informational", "Low", "Medium", "High")
+
+# The reasons Sentinel takes with each classification; the first is the default.
+CLASSIFICATIONS = {
+    "BenignPositive": ("SuspiciousButExpected",),
+    "TruePositive": ("SuspiciousActivity",),
+    "FalsePositive": ("IncorrectAlertLogic", "InaccurateData"),
+    "Undetermined": (),
+}
+
+# Logic App run statuses that are final, and those of them that mean the run did not do its work.
+FINAL = {"Succeeded", "Failed", "Cancelled", "Skipped", "TimedOut", "Aborted", "Faulted", "Ignored"}
+BROKEN = {"Failed", "Cancelled", "TimedOut", "Aborted", "Faulted"}
+
+# The comment a responder leaves once the ticket is open.
+TICKET_COMMENT = re.compile(
+    r"^Ticket (?P<number>\S+) \((?P<system>[^)]+)\) holds this incident: (?P<url>\S+)\. Correlation id: "
+)
+
+# What an incident's PUT carries over from the incident as it stands. The rest is Sentinel's own.
+KEPT = ("title", "description", "severity", "owner", "labels", "firstActivityTimeUtc", "lastActivityTimeUtc")
+
+TEST_TITLE = "End-to-end test of the ticket automation"
+TEST_DESCRIPTION = (
+    "Raised by scripts/soc_live.py (just incident-raise or just e2e) to prove that the SOAR raises "
+    "a ticket for an incident, and closes it when the incident is closed. Safe to close."
+)
+
+
+class Failed(Exception):
+    """A step could not be done, or did not happen in time. The text is what the operator is told."""
+
+
+def query_string(parameters):
+    """A query string with the keys as written, so OData's $filter and $top reach ARM as they are."""
+    return "&".join(f"{key}={urllib.parse.quote(str(value), safe='')}" for key, value in parameters.items())
+
+
+class Azure:
+    """Azure Resource Manager and Log Analytics, as whoever the Azure CLI is signed in as."""
+
+    def __init__(self, run=subprocess.run, opener=None):
+        self.run = run
+        self.opener = opener or urllib.request.build_opener()
+        self.tokens = {}
+        self.subscription_id = None
+
+    def cli(self, *arguments):
+        try:
+            done = self.run(["az", *arguments, "--output", "tsv"], capture_output=True, text=True, check=False)
+        except FileNotFoundError as error:
+            raise Failed("The Azure CLI (az) is not installed.") from error
+        if done.returncode != 0:
+            raise Failed(f"az {' '.join(arguments[:2])} failed: {done.stderr.strip()[:300]} Sign in with az login.")
+        return done.stdout.strip()
+
+    def subscription(self):
+        if self.subscription_id is None:
+            self.subscription_id = self.cli("account", "show", "--query", "id")
+        return self.subscription_id
+
+    def token(self, resource):
+        if resource not in self.tokens:
+            self.tokens[resource] = self.cli("account", "get-access-token", "--resource", resource, "--query", "accessToken")
+        return self.tokens[resource]
+
+    def call(self, method, url, resource, body, what):
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        request = urllib.request.Request(url, data=data, method=method)
+        request.add_header("Authorization", f"Bearer {self.token(resource)}")
+        request.add_header("Accept", "application/json")
+        if data is not None:
+            request.add_header("Content-Type", "application/json")
+        try:
+            with self.opener.open(request, timeout=60) as response:
+                text = response.read().decode("utf-8")
+                return json.loads(text) if text else {}
+        except urllib.error.HTTPError as error:
+            detail = error.read().decode("utf-8", "replace")
+            try:
+                message = json.loads(detail)["error"]["message"]
+            except (ValueError, KeyError, TypeError):
+                message = detail.strip()[:300]
+            raise Failed(f"Could not {what}: HTTP {error.code}. {message}") from error
+        except urllib.error.URLError as error:
+            raise Failed(f"Could not {what}: {urllib.parse.urlsplit(url).netloc} could not be reached ({error.reason}).") from error
+
+    def arm(self, method, path, api_version, what, body=None, parameters=None):
+        url = f"{ARM}{path}?{query_string({'api-version': api_version, **(parameters or {})})}"
+        return self.call(method, url, ARM, body, what)
+
+    def query(self, workspace_guid, kql, what, timespan=None):
+        body = {"query": kql}
+        if timespan:
+            body["timespan"] = timespan
+        result = self.call("POST", f"{LOG_ANALYTICS}/v1/workspaces/{workspace_guid}/query", LOG_ANALYTICS, body, what)
+        table = result["tables"][0]
+        names = [column["name"] for column in table["columns"]]
+        return [dict(zip(names, row)) for row in table["rows"]]
+
+
+class Estate:
+    """The names one environment's resources go by, built the way the stacks build them."""
+
+    def __init__(self, environment, brand):
+        short, loc = brand["short"], brand["loc"]
+        self.environment = environment
+        self.platform_rg = f"rg-{short}-{loc}-{environment}-001"
+        self.workspace = f"log-{short}-{loc}-{environment}-001"
+        self.soar_rg = f"rg-{short}-{loc}-{environment}-002"
+        self.logic_prefix = f"logic-{short}-{loc}-{environment}-"
+
+
+def read_brand(path=REPO / "brand.toml"):
+    with open(path, "rb") as handle:
+        return tomllib.load(handle)
+
+
+class Sentinel:
+    """The environment's Sentinel incidents, the SOAR's Logic Apps and the SocIncidents_CL table."""
+
+    def __init__(self, azure, estate):
+        self.azure = azure
+        self.estate = estate
+        subscription = azure.subscription()
+        self.workspace_path = (
+            f"/subscriptions/{subscription}/resourceGroups/{estate.platform_rg}"
+            f"/providers/Microsoft.OperationalInsights/workspaces/{estate.workspace}"
+        )
+        self.incidents_path = f"{self.workspace_path}/providers/Microsoft.SecurityInsights/incidents"
+        self.workflows_path = f"/subscriptions/{subscription}/resourceGroups/{estate.soar_rg}/providers/Microsoft.Logic/workflows"
+        self.guid = None
+        self.workflow_names = None
+
+    def workspace_guid(self):
+        if self.guid is None:
+            found = self.azure.arm("GET", self.workspace_path, WORKSPACE_API, f"read the workspace {self.estate.workspace}")
+            self.guid = found["properties"]["customerId"]
+        return self.guid
+
+    def incident(self, number):
+        found = self.azure.arm(
+            "GET", self.incidents_path, SENTINEL_API, f"find incident {number}",
+            parameters={"$filter": f"properties/incidentNumber eq {int(number)}", "$top": 1},
+        )
+        if not found.get("value"):
+            raise Failed(f"There is no incident {number} in {self.estate.workspace}.")
+        return found["value"][0]
+
+    def raise_incident(self, title, description, severity, responder=None):
+        properties = {"title": title, "description": description, "severity": severity, "status": "New"}
+        if responder:
+            properties["labels"] = [{"labelName": f"route:{responder}"}]
+        name = str(uuid.uuid4())
+        return self.azure.arm(
+            "PUT", f"{self.incidents_path}/{name}", SENTINEL_API, "create the test incident",
+            body={"properties": properties},
+        )
+
+    def close_incident(self, incident, classification, reason, comment):
+        current = incident["properties"]
+        properties = {key: current[key] for key in KEPT if current.get(key) not in (None, [], {})}
+        if not any((properties.get("owner") or {}).values()):
+            properties.pop("owner", None)
+        if "labels" in properties:
+            properties["labels"] = [{"labelName": label["labelName"]} for label in properties["labels"]]
+        properties.update({"status": "Closed", "classification": classification, "classificationComment": comment})
+        if reason:
+            properties["classificationReason"] = reason
+        body = {"properties": properties}
+        if incident.get("etag"):
+            body["etag"] = incident["etag"]
+        return self.azure.arm(
+            "PUT", f"{self.incidents_path}/{incident['name']}", SENTINEL_API,
+            f"close incident {current.get('incidentNumber')}", body=body,
+        )
+
+    def comments(self, incident):
+        found = self.azure.arm(
+            "GET", f"{self.incidents_path}/{incident['name']}/comments", SENTINEL_API,
+            f"read the comments on incident {incident['properties'].get('incidentNumber')}",
+        )
+        comments = [
+            {"time": c["properties"].get("createdTimeUtc", ""), "message": c["properties"].get("message", "")}
+            for c in found.get("value", [])
+        ]
+        return sorted(comments, key=lambda c: c["time"])
+
+    def workflows(self):
+        if self.workflow_names is None:
+            found = self.azure.arm("GET", self.workflows_path, LOGIC_API, f"list the Logic Apps in {self.estate.soar_rg}")
+            self.workflow_names = sorted(
+                w["name"] for w in found.get("value", []) if w["name"].startswith(self.estate.logic_prefix)
+            )
+            if not self.workflow_names:
+                raise Failed(f"There are no Logic Apps named {self.estate.logic_prefix}* in {self.estate.soar_rg}: is the SOAR applied?")
+        return self.workflow_names
+
+    def runs(self, tracking_id):
+        """Every run of the SOAR's Logic Apps that carried this correlation id, oldest first."""
+        check_guid(tracking_id)
+
+        def runs_of(name):
+            found = self.azure.arm(
+                "GET", f"{self.workflows_path}/{name}/runs", LOGIC_API, f"list the runs of {name}",
+                parameters={"$filter": f"ClientTrackingId eq '{tracking_id}'"},
+            )
+            return [
+                {
+                    "id": run["name"],
+                    "workflow": name[len(self.estate.logic_prefix):],
+                    "start": run["properties"].get("startTime", ""),
+                    "status": run["properties"].get("status", ""),
+                    "error": ((run["properties"].get("error") or {}).get("message") or ""),
+                }
+                for run in found.get("value", [])
+            ]
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            found = [run for runs in pool.map(runs_of, self.workflows()) for run in runs]
+        return sorted(found, key=lambda run: run["start"])
+
+    def rows(self, tracking_id):
+        """The incident's rows in SocIncidents_CL, oldest first. They arrive minutes after the runs."""
+        check_guid(tracking_id)
+        kql = (
+            "SocIncidents_CL\n"
+            "| where TimeGenerated > ago(30d)\n"
+            f"| where CorrelationId == '{tracking_id}'\n"
+            "| project TimeGenerated, Stage, Decision, Responder, TicketNumber, Detail\n"
+            "| order by TimeGenerated asc"
+        )
+        return self.azure.query(self.workspace_guid(), kql, "read SocIncidents_CL")
+
+    def run_query(self, kql, timespan=None):
+        return self.azure.query(self.workspace_guid(), kql, "run the query", timespan)
+
+
+def check_guid(value):
+    if not GUID.match(value or ""):
+        raise Failed(f"{value!r} is not a correlation id.")
+
+
+def classification_reason(classification, reason):
+    """The reason to send with a classification: the one given if Sentinel takes it, else the default."""
+    reasons = CLASSIFICATIONS[classification]
+    if reason is None:
+        return reasons[0] if reasons else None
+    if reason not in reasons:
+        allowed = ", ".join(reasons) if reasons else "none"
+        raise Failed(f"Sentinel does not take the reason {reason} with {classification}. It takes: {allowed}.")
+    return reason
+
+
+def ticket_from(comments):
+    """The ticket a responder's comment names, or None."""
+    for comment in comments:
+        match = TICKET_COMMENT.match(comment["message"])
+        if match:
+            return match.groupdict()
+    return None
+
+
+def broken(runs):
+    return [run for run in runs if run["status"] in BROKEN]
+
+
+def opened(sentinel, incident):
+    """The ticket, once the incident's runs have all finished and a responder has named it; else None."""
+    runs = sentinel.runs(incident["name"])
+    if broken(runs):
+        raise Failed(f"{describe(broken(runs)[0])}, so the ticket was not opened.")
+    ticket = ticket_from(sentinel.comments(incident))
+    if ticket and runs and all(run["status"] in FINAL for run in runs):
+        return ticket
+    return None
+
+
+def closed(sentinel, incident, before):
+    """The runs the close started, once sync and the ticket Logic App have both finished; else None."""
+    runs = [run for run in sentinel.runs(incident["name"]) if run["id"] not in before]
+    if broken(runs):
+        raise Failed(f"{describe(broken(runs)[0])}, so the ticket was not closed.")
+    syncs = [run for run in runs if run["workflow"] == "sync"]
+    if not syncs or not all(run["status"] in FINAL for run in runs):
+        return None
+    if not any(run["workflow"].startswith("ticket-") and run["status"] == "Succeeded" for run in runs):
+        raise Failed("sync finished without the ticket Logic App running, so the ticket was not told.")
+    return runs
+
+
+def recorded(sentinel, incident, stages):
+    """The incident's rows once they hold every stage named; None until then."""
+    rows = sentinel.rows(incident["name"])
+    failures = [row for row in rows if row.get("Stage") == "failed"]
+    if failures:
+        raise Failed(f"SocIncidents_CL has a failed row for the incident: {failures[0].get('Detail', '')}")
+    if set(stages) <= {row.get("Stage") for row in rows}:
+        return rows
+    return None
+
+
+def describe(run):
+    text = f"The {run['workflow']} run that started at {clock(run['start'])} ended {run['status']}"
+    return f"{text} ({run['error']})" if run["error"] else text
+
+
+def clock(value):
+    """HH:MM:SS from an ISO 8601 time, or the value itself if it is not one."""
+    match = re.search(r"T(\d{2}:\d{2}:\d{2})", value or "")
+    return match.group(1) if match else (value or "")
+
+
+def wait_for(check, minutes, what, sleep=None, now=None, every=15):
+    sleep = sleep or time.sleep
+    now = now or time.monotonic
+    deadline = now() + minutes * 60
+    while True:
+        result = check()
+        if result is not None:
+            return result
+        if now() >= deadline:
+            raise Failed(f"Gave up after {minutes} minutes waiting for {what}.")
+        sleep(every)
+
+
+def print_trace(sentinel, incident):
+    p = incident["properties"]
+    print(f"Incident {p.get('incidentNumber')}: {p.get('title')}")
+    classification = f" ({p['classification']})" if p.get("classification") else ""
+    print(f"  {p.get('status')}{classification}, severity {p.get('severity')}, raised {p.get('createdTimeUtc', '')[:19]} UTC by {p.get('providerName')}")
+    print(f"  correlation id {incident['name']}")
+    print()
+    runs = sentinel.runs(incident["name"])
+    print("Logic App runs that carried its correlation id:")
+    for run in runs:
+        print(f"  {clock(run['start'])}  {run['workflow']:<22} {run['status']}{('  ' + run['error'][:120]) if run['error'] else ''}")
+    if not runs:
+        print("  none")
+    print()
+    comments = sentinel.comments(incident)
+    print("Comments:")
+    for comment in comments:
+        print(f"  {clock(comment['time'])}  {comment['message'][:400]}")
+    if not comments:
+        print("  none")
+    print()
+    rows = sentinel.rows(incident["name"])
+    print("Rows in SocIncidents_CL (they arrive a few minutes after the runs):")
+    for row in rows:
+        ticket = f" {row['TicketNumber']}" if row.get("TicketNumber") else ""
+        print(f"  {clock(row.get('TimeGenerated'))}  {row.get('Stage', ''):<11} {row.get('Decision') or '':<10}{ticket}  {(row.get('Detail') or '')[:120]}")
+    if not rows:
+        print("  none yet")
+
+
+def print_rows(rows):
+    if not rows:
+        print("No rows.")
+        return
+    columns = list(rows[0])
+    shown = [[("" if row[c] is None else str(row[c]))[:60] for c in columns] for row in rows]
+    widths = [max(len(c), *(len(r[i]) for r in shown)) for i, c in enumerate(columns)]
+    print("  ".join(c.ljust(w) for c, w in zip(columns, widths)))
+    for r in shown:
+        print("  ".join(v.ljust(w) for v, w in zip(r, widths)))
+    print(f"{len(rows)} row(s).")
+
+
+def do_raise(sentinel, arguments, out=print):
+    created = sentinel.raise_incident(arguments.title, TEST_DESCRIPTION, arguments.severity, arguments.responder)
+    number = created["properties"].get("incidentNumber")
+    route = f", labelled route:{arguments.responder}" if arguments.responder else ""
+    out(f"Raised incident {number} ({arguments.severity}{route}) in {sentinel.estate.workspace}. Correlation id {created['name']}.")
+    return created
+
+
+def follow_open(sentinel, incident, minutes, out=print, sleep=None):
+    number = incident["properties"].get("incidentNumber")
+    out(f"Waiting for incident {number}'s ticket...")
+    ticket = wait_for(lambda: opened(sentinel, incident), minutes, f"incident {number}'s ticket", sleep=sleep)
+    out(f"Ticket {ticket['number']} ({ticket['system']}) is open: {ticket['url']}")
+    return ticket
+
+
+def do_close(sentinel, incident, arguments, out=print):
+    reason = classification_reason(arguments.classification, arguments.reason)
+    before = {run["id"] for run in sentinel.runs(incident["name"])}
+    sentinel.close_incident(incident, arguments.classification, reason, arguments.comment)
+    out(f"Closed incident {incident['properties'].get('incidentNumber')} as {arguments.classification}{(' (' + reason + ')') if reason else ''}.")
+    return before
+
+
+def follow_close(sentinel, incident, before, minutes, out=print, sleep=None):
+    number = incident["properties"].get("incidentNumber")
+    out(f"Waiting for incident {number}'s ticket to close...")
+    runs = wait_for(lambda: closed(sentinel, incident, before), minutes, f"incident {number}'s ticket to close", sleep=sleep)
+    out("The ticket is closed: " + ", ".join(f"{run['workflow']} {run['status']}" for run in runs) + ".")
+    return runs
+
+
+def e2e(sentinel, arguments, out=print, sleep=None):
+    incident = do_raise(sentinel, arguments, out)
+    number = incident["properties"].get("incidentNumber")
+    try:
+        follow_open(sentinel, incident, arguments.timeout_minutes, out, sleep)
+    except Failed:
+        out(f"Incident {number} is left open, so what happened can be seen: just incident-trace {number}.")
+        raise
+    close = argparse.Namespace(classification="BenignPositive", reason=None, comment="Closed by the end-to-end test.")
+    before = do_close(sentinel, incident, close, out)
+    follow_close(sentinel, incident, before, arguments.timeout_minutes, out, sleep)
+    out("Waiting for the rows in SocIncidents_CL that record both (they arrive a few minutes after the runs)...")
+    rows = wait_for(
+        lambda: recorded(sentinel, incident, ("opened", "closed")), arguments.timeout_minutes,
+        f"incident {number}'s opened and closed rows", sleep=sleep,
+    )
+    out("Rows: " + ", ".join(row.get("Stage", "") for row in rows) + ".")
+    out(f"PASS: incident {number} opened its ticket and closed it, and both are recorded.")
+
+
+def parse(argv):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--environment", default=os.environ.get("TF_WORKSPACE") or "dev", help="the environment, which is the Terraform workspace (default: TF_WORKSPACE, else dev)")
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    def test_incident_options(command):
+        command.add_argument("--severity", default="Low", choices=SEVERITIES, help="the test incident's severity (default: Low)")
+        command.add_argument("--responder", help="send the test incident to this responder, by the label route:<responder>")
+        command.add_argument("--title", default=TEST_TITLE, help="the test incident's title")
+        command.add_argument("--timeout-minutes", type=int, default=15, help="how long to wait for each step (default: 15)")
+
+    raising = commands.add_parser("raise", help="create a test incident, which raises a real ticket")
+    test_incident_options(raising)
+    raising.add_argument("--wait", action="store_true", help="follow it until its ticket is open")
+
+    closing = commands.add_parser("close", help="close an incident, which closes its ticket")
+    closing.add_argument("number", type=int)
+    closing.add_argument("--classification", default="BenignPositive", choices=sorted(CLASSIFICATIONS))
+    closing.add_argument("--reason", help="the classification's reason (default: the usual one for the classification)")
+    closing.add_argument("--comment", default="Closed by hand.", help="the closing comment, which the ticket's close notes carry")
+    closing.add_argument("--wait", action="store_true", help="follow it until the ticket is closed")
+    closing.add_argument("--timeout-minutes", type=int, default=15)
+
+    tracing = commands.add_parser("trace", help="show what happened to an incident (reads only)")
+    tracing.add_argument("number", type=int)
+
+    proving = commands.add_parser("e2e", help="raise a test incident, wait for its ticket, close it, wait for the ticket to close")
+    test_incident_options(proving)
+
+    querying = commands.add_parser("query", help="run a KQL file in the workspace (reads only)")
+    querying.add_argument("file", type=pathlib.Path)
+    querying.add_argument("--timespan", help="an ISO 8601 duration the query is limited to, such as PT2H (default: the query's own)")
+
+    arguments = parser.parse_args(argv)
+    if not re.match(r"^[a-z0-9]+$", arguments.environment):
+        parser.error("--environment must be a Terraform workspace name, such as dev")
+    if getattr(arguments, "responder", None) and not RESPONDER_KEY.match(arguments.responder):
+        parser.error("--responder must be a responder's key, such as identity")
+    return arguments
+
+
+def main(argv=None, azure=None):
+    arguments = parse(sys.argv[1:] if argv is None else argv)
+    sentinel = Sentinel(azure or Azure(), Estate(arguments.environment, read_brand()))
+    try:
+        if arguments.command == "raise":
+            incident = do_raise(sentinel, arguments)
+            if arguments.wait:
+                follow_open(sentinel, incident, arguments.timeout_minutes)
+            else:
+                print(f"just incident-trace {incident['properties'].get('incidentNumber')} follows it.")
+        elif arguments.command == "close":
+            incident = sentinel.incident(arguments.number)
+            if incident["properties"].get("status") == "Closed":
+                raise Failed(f"Incident {arguments.number} is already closed.")
+            before = do_close(sentinel, incident, arguments)
+            if arguments.wait:
+                follow_close(sentinel, incident, before, arguments.timeout_minutes)
+        elif arguments.command == "trace":
+            print_trace(sentinel, sentinel.incident(arguments.number))
+        elif arguments.command == "e2e":
+            e2e(sentinel, arguments)
+        elif arguments.command == "query":
+            print_rows(sentinel.run_query(arguments.file.read_text(encoding="utf-8"), arguments.timespan))
+    except Failed as failed:
+        print(f"FAIL: {failed}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

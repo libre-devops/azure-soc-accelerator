@@ -160,13 +160,21 @@ message.
 
 ## 5. Prove it
 
-Let an analytics rule raise an incident, or create one by hand in Microsoft Sentinel. Within a
+`just e2e` does it for you: it raises a test incident, waits for its ticket, closes the incident,
+waits for the ticket to close, and waits for the rows that record both. See
+[Proving it works](../README.md#proving-it-works). `just servicenow-ticket <number>` then reads the
+ticket from the instance, changing nothing, and says whether the ticket identity raised it.
+
+By hand, let an analytics rule raise an incident, or create one in Microsoft Sentinel. Within a
 minute or two:
 
 - the incident has a comment with the ticket's number and a link to it;
 - the ticket's `correlation_id` is the incident's resource name, its description links back to the
   incident, and `sys_created_by` is the ticket identity's object id;
 - `SocIncidents_CL` has rows for the incident ending in `opened`, with the ticket's number.
+
+`just incident-trace <number>` shows all of that for one incident: every Logic App run that carried
+its correlation id, its comments and its rows.
 
 One thing a first ticket does not show. `ticket-servicenow` looks for a ticket with the incident's
 correlation id before it creates one, which is what stops a run that picks up a half-finished

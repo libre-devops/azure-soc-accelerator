@@ -174,14 +174,19 @@ curl --silent --include --request POST "<the web trigger's URL>"
 The answer is 401 with the code `MissingToken`. A 503 with `NotConfigured` means one of the three
 settings is missing or the app has not been deployed since it was set.
 
-Then let an analytics rule raise an incident, or create one by hand in Microsoft Sentinel. Within a
-minute or two:
+Then `just e2e` raises a test incident, waits for its issue, closes the incident, waits for the
+issue to close, and waits for the rows that record both: see
+[Proving it works](../README.md#proving-it-works). By hand, let an analytics rule raise an incident,
+or create one in Microsoft Sentinel. Within a minute or two:
 
 - the incident has a comment with the issue's key and a link to it;
 - the issue's summary carries the incident's number and title, its description links back to the
   incident, and it has the label `sentinel-incident`;
 - searching Jira for `socCorrelationId = "<the incident's resource name>"` finds it;
 - `SocIncidents_CL` has rows for the incident ending in `opened`, with the issue's key.
+
+`just incident-trace <number>` shows all of that for one incident: every Logic App run that carried
+its correlation id, its comments and its rows.
 
 One thing a first ticket does not show. The app looks for an issue that already carries the
 incident's correlation id before it creates one, which is what stops a run that picks up a

@@ -1,0 +1,320 @@
+#!/usr/bin/env python3
+"""Tests for scripts/soc_live.py, against a stand-in for Azure held in memory.
+
+The stand-in answers the calls the script makes to Azure Resource Manager and Log Analytics, and
+moves a story on each time the script would wait, so the tests reach nothing and wait for nothing.
+They prove what the script sends and how it reads what comes back. They do not prove how Sentinel
+or Logic Apps behave: `just e2e` against a deployment does that.
+
+Run: python3 -m unittest discover -s tests/scripts
+"""
+
+import contextlib
+import io
+import pathlib
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent / "scripts"))
+
+import soc_live  # noqa: E402  (the path is set on the line above)
+
+SUBSCRIPTION = "00000000-0000-0000-0000-000000000000"
+WORKSPACE_GUID = "44444444-4444-4444-4444-444444444444"
+PREFIX = "logic-ldo-uks-dev-"
+WORKFLOWS = ("dispatcher", "responder-default", "responder-identity", "sync", "sweep", "ticket-servicenow")
+TICKET = "Ticket SIR0010001 (servicenow) holds this incident: https://example.service-now.com/nav_to.do?x=1. Correlation id: {name}."
+
+
+def run(run_id, status, start="2026-12-20T19:00:00Z", error=None):
+    properties = {"startTime": start, "status": status}
+    if error:
+        properties["error"] = {"message": error}
+    return {"name": run_id, "properties": properties}
+
+
+class FakeAzure:
+    """Azure as the script sees it: an incident, the SOAR's runs, comments and rows.
+
+    story is a list of changes; each time the script waits, the next one happens.
+    """
+
+    def __init__(self, incident=None, story=()):
+        self.incident = incident
+        self.story = list(story)
+        self.runs = {}
+        self.comments = []
+        self.rows = []
+        self.puts = []
+        self.queries = []
+
+    def subscription(self):
+        return SUBSCRIPTION
+
+    def wait(self, _seconds):
+        if self.story:
+            self.story.pop(0)(self)
+
+    def arm(self, method, path, api_version, what, body=None, parameters=None):
+        if method == "GET" and path.endswith("/workspaces/log-ldo-uks-dev-001"):
+            return {"properties": {"customerId": WORKSPACE_GUID}}
+        if method == "GET" and path.endswith("/providers/Microsoft.SecurityInsights/incidents"):
+            number = int(parameters["$filter"].rsplit(" ", 1)[1])
+            found = self.incident and self.incident["properties"].get("incidentNumber") == number
+            return {"value": [self.incident] if found else []}
+        if method == "GET" and path.endswith("/comments"):
+            return {"value": [{"properties": comment} for comment in self.comments]}
+        if method == "PUT" and "/incidents/" in path:
+            name = path.rsplit("/", 1)[1]
+            self.puts.append(body)
+            if self.incident is None:
+                self.incident = {"name": name, "etag": '"1"', "properties": {**body["properties"], "incidentNumber": 7}}
+            else:
+                self.incident["properties"].update(body["properties"])
+            if self.story and body["properties"]["status"] in ("New", "Closed"):
+                self.story.pop(0)(self)
+            return self.incident
+        if method == "GET" and path.endswith("/providers/Microsoft.Logic/workflows"):
+            return {"value": [{"name": PREFIX + name} for name in WORKFLOWS]}
+        if method == "GET" and path.endswith("/runs"):
+            assert parameters["$filter"].startswith("ClientTrackingId eq '"), parameters
+            return {"value": self.runs.get(path.split("/")[-2][len(PREFIX):], [])}
+        raise AssertionError(f"An unexpected call: {method} {path}")
+
+    def query(self, workspace_guid, kql, what, timespan=None):
+        assert workspace_guid == WORKSPACE_GUID
+        self.queries.append((kql, timespan))
+        return self.rows
+
+
+def incident(number=7, status="New", **properties):
+    return {
+        "name": "55555555-5555-5555-5555-555555555555",
+        "etag": '"7"',
+        "properties": {
+            "incidentNumber": number,
+            "title": "Something happened",
+            "description": "What happened",
+            "severity": "Medium",
+            "status": status,
+            "owner": {"objectId": None, "email": None, "assignedTo": None, "userPrincipalName": None, "ownerType": None},
+            "labels": [],
+            "providerName": "Azure Sentinel",
+            "createdTimeUtc": "2026-12-20T19:00:00Z",
+            **properties,
+        },
+    }
+
+
+def main(fake, *arguments):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), mock.patch.object(soc_live.time, "sleep", fake.wait):
+        try:
+            code = soc_live.main(["--environment", "dev", *arguments], azure=fake)
+        except SystemExit as stopped:
+            code = stopped.code
+    return code, out.getvalue(), err.getvalue()
+
+
+class NamesTests(unittest.TestCase):
+    def test_the_names_are_the_ones_the_stacks_give(self):
+        estate = soc_live.Estate("tst", {"short": "ldo", "loc": "uks"})
+        self.assertEqual(
+            (estate.platform_rg, estate.workspace, estate.soar_rg, estate.logic_prefix),
+            ("rg-ldo-uks-tst-001", "log-ldo-uks-tst-001", "rg-ldo-uks-tst-002", "logic-ldo-uks-tst-"),
+        )
+
+    def test_the_brand_is_read_from_the_repository(self):
+        brand = soc_live.read_brand()
+        self.assertTrue(brand["short"] and brand["loc"])
+
+
+class RaiseTests(unittest.TestCase):
+    def test_a_test_incident_is_new_and_low(self):
+        fake = FakeAzure()
+        code, out, _ = main(fake, "raise")
+        self.assertEqual(code, 0)
+        properties = fake.puts[0]["properties"]
+        self.assertEqual((properties["status"], properties["severity"], properties["title"]), ("New", "Low", soc_live.TEST_TITLE))
+        self.assertNotIn("labels", properties)
+        self.assertRegex(fake.incident["name"], soc_live.GUID)
+        self.assertIn("Raised incident 7", out)
+
+    def test_a_responder_is_named_by_its_route_label(self):
+        fake = FakeAzure()
+        main(fake, "raise", "--responder", "identity", "--severity", "Medium")
+        self.assertEqual(fake.puts[0]["properties"]["labels"], [{"labelName": "route:identity"}])
+        self.assertEqual(fake.puts[0]["properties"]["severity"], "Medium")
+
+    def test_a_responder_that_is_not_a_key_is_refused(self):
+        code, _, err = main(FakeAzure(), "raise", "--responder", "Identity; drop")
+        self.assertEqual(code, 2)
+        self.assertIn("--responder must be a responder's key", err)
+
+
+class CloseTests(unittest.TestCase):
+    def test_the_incident_is_kept_and_the_classification_set(self):
+        fake = FakeAzure(incident(labels=[{"labelName": "route:identity", "labelType": "User"}]))
+        code, out, _ = main(fake, "close", "7", "--comment", "Checked with the owner.")
+        self.assertEqual(code, 0)
+        body = fake.puts[0]
+        self.assertEqual(body["etag"], '"7"')
+        self.assertEqual(
+            body["properties"],
+            {
+                "title": "Something happened",
+                "description": "What happened",
+                "severity": "Medium",
+                "labels": [{"labelName": "route:identity"}],
+                "status": "Closed",
+                "classification": "BenignPositive",
+                "classificationReason": "SuspiciousButExpected",
+                "classificationComment": "Checked with the owner.",
+            },
+        )
+        self.assertIn("Closed incident 7 as BenignPositive (SuspiciousButExpected).", out)
+
+    def test_an_owner_is_kept(self):
+        owner = {"objectId": "66666666-6666-6666-6666-666666666666", "email": "sam@example.com", "assignedTo": "Sam", "userPrincipalName": "sam@example.com", "ownerType": "User"}
+        fake = FakeAzure(incident(owner=owner))
+        main(fake, "close", "7")
+        self.assertEqual(fake.puts[0]["properties"]["owner"], owner)
+
+    def test_undetermined_takes_no_reason(self):
+        fake = FakeAzure(incident())
+        main(fake, "close", "7", "--classification", "Undetermined")
+        self.assertNotIn("classificationReason", fake.puts[0]["properties"])
+
+    def test_a_reason_the_classification_does_not_take_is_refused(self):
+        fake = FakeAzure(incident())
+        code, _, err = main(fake, "close", "7", "--classification", "FalsePositive", "--reason", "SuspiciousActivity")
+        self.assertEqual(code, 1)
+        self.assertIn("does not take the reason SuspiciousActivity with FalsePositive", err)
+        self.assertEqual(fake.puts, [])
+
+    def test_a_closed_incident_is_left_alone(self):
+        fake = FakeAzure(incident(status="Closed"))
+        code, _, err = main(fake, "close", "7")
+        self.assertEqual(code, 1)
+        self.assertIn("already closed", err)
+        self.assertEqual(fake.puts, [])
+
+    def test_an_incident_that_is_not_there_is_said_so(self):
+        code, _, err = main(FakeAzure(incident()), "close", "99")
+        self.assertEqual(code, 1)
+        self.assertIn("There is no incident 99 in log-ldo-uks-dev-001.", err)
+
+    def test_waiting_for_the_close_counts_only_the_runs_it_started(self):
+        def closing(fake):
+            fake.runs["dispatcher"].append(run("d2", "Succeeded"))
+            fake.runs["sync"] = [run("s1", "Running")]
+
+        def closed(fake):
+            fake.runs["sync"] = [run("s1", "Succeeded")]
+            fake.runs["ticket-servicenow"].append(run("t2", "Succeeded"))
+
+        fake = FakeAzure(incident(), story=[closing, closed])
+        # The runs that opened the ticket were there before the close, and do not count for it.
+        fake.runs = {"dispatcher": [run("d1", "Succeeded")], "ticket-servicenow": [run("t1", "Succeeded")]}
+        code, out, err = main(fake, "close", "7", "--wait")
+        self.assertEqual(code, 0, err)
+        self.assertIn("The ticket is closed: dispatcher Succeeded, sync Succeeded, ticket-servicenow Succeeded.", out)
+
+    def test_a_sync_that_never_tells_the_ticket_fails(self):
+        def closing(fake):
+            fake.runs["sync"] = [run("s1", "Succeeded")]
+
+        fake = FakeAzure(incident(), story=[closing])
+        fake.runs = {"ticket-servicenow": [run("t1", "Succeeded")]}
+        code, _, err = main(fake, "close", "7", "--wait")
+        self.assertEqual(code, 1)
+        self.assertIn("sync finished without the ticket Logic App running", err)
+
+
+class EndToEndTests(unittest.TestCase):
+    def test_a_ticket_opened_closed_and_recorded_passes(self):
+        def raised(fake):
+            fake.runs = {"dispatcher": [run("d1", "Running")]}
+
+        def opened(fake):
+            fake.runs = {
+                "dispatcher": [run("d1", "Succeeded")],
+                "responder-default": [run("r1", "Succeeded")],
+                "ticket-servicenow": [run("t1", "Succeeded")],
+            }
+            fake.comments = [{"createdTimeUtc": "2026-12-20T19:00:05Z", "message": TICKET.format(name=fake.incident["name"])}]
+
+        def closing(fake):
+            fake.runs["dispatcher"].append(run("d2", "Succeeded"))
+            fake.runs["sync"] = [run("s1", "Running")]
+
+        def closed(fake):
+            fake.runs["sync"] = [run("s1", "Succeeded")]
+            fake.runs["ticket-servicenow"].append(run("t2", "Succeeded"))
+
+        def recorded(fake):
+            fake.rows = [{"Stage": stage, "Detail": ""} for stage in ("received", "claimed", "dispatched", "opened", "received", "dispatched", "closed")]
+
+        fake = FakeAzure(story=[raised, opened, closing, closed, recorded])
+        code, out, err = main(fake, "e2e")
+        self.assertEqual(code, 0, err)
+        self.assertIn("Ticket SIR0010001 (servicenow) is open", out)
+        self.assertIn("PASS: incident 7 opened its ticket and closed it, and both are recorded.", out)
+        self.assertEqual([body["properties"]["status"] for body in fake.puts], ["New", "Closed"])
+        self.assertIn(f"where CorrelationId == '{fake.incident['name']}'", fake.queries[-1][0])
+
+    def test_a_failed_run_fails_and_leaves_the_incident_open(self):
+        def raised(fake):
+            fake.runs = {"dispatcher": [run("d1", "Running")]}
+
+        def failed(fake):
+            fake.runs = {
+                "dispatcher": [run("d1", "Succeeded")],
+                "responder-default": [run("r1", "Failed", start="2026-12-20T19:00:02Z", error="The ticket system refused the call")],
+            }
+
+        fake = FakeAzure(story=[raised, failed])
+        code, out, err = main(fake, "e2e")
+        self.assertEqual(code, 1)
+        self.assertIn("The responder-default run that started at 19:00:02 ended Failed (The ticket system refused the call)", err)
+        self.assertIn("Incident 7 is left open", out)
+        self.assertEqual(len(fake.puts), 1)
+
+
+class ReadTests(unittest.TestCase):
+    def test_a_ticket_comment_is_read(self):
+        found = soc_live.ticket_from([{"time": "", "message": "Looked at it."}, {"time": "", "message": TICKET.format(name="x")}])
+        self.assertEqual(found, {"number": "SIR0010001", "system": "servicenow", "url": "https://example.service-now.com/nav_to.do?x=1"})
+
+    def test_the_rows_query_takes_only_a_correlation_id(self):
+        sentinel = soc_live.Sentinel(FakeAzure(), soc_live.Estate("dev", {"short": "ldo", "loc": "uks"}))
+        with self.assertRaises(soc_live.Failed):
+            sentinel.rows("x' or 1 == 1 or '")
+
+    def test_trace_shows_the_runs_the_comments_and_the_rows(self):
+        fake = FakeAzure(incident())
+        fake.runs = {"dispatcher": [run("d1", "Succeeded")], "ticket-servicenow": [run("t1", "Succeeded", start="2026-12-20T19:00:03Z")]}
+        fake.comments = [{"createdTimeUtc": "2026-12-20T19:00:05Z", "message": TICKET.format(name="x")}]
+        fake.rows = [{"TimeGenerated": "2026-12-20T19:00:04Z", "Stage": "opened", "Decision": "open", "TicketNumber": "SIR0010001", "Detail": ""}]
+        code, out, _ = main(fake, "trace", "7")
+        self.assertEqual(code, 0)
+        self.assertIn("19:00:03  ticket-servicenow      Succeeded", out)
+        self.assertIn("Ticket SIR0010001 (servicenow) holds this incident", out)
+        self.assertIn("opened      open       SIR0010001", out)
+
+    def test_query_runs_the_file_as_it_is(self):
+        fake = FakeAzure()
+        fake.rows = [{"Caller": "sam@example.com", "PrincipalId": "77777777-7777-7777-7777-777777777777"}]
+        with tempfile.TemporaryDirectory() as folder:
+            path = pathlib.Path(folder) / "rule.kql"
+            path.write_text("// a rule\nAzureActivity | take 1\n", encoding="utf-8")
+            code, out, _ = main(fake, "query", str(path), "--timespan", "PT2H")
+        self.assertEqual(code, 0)
+        self.assertEqual(fake.queries, [("// a rule\nAzureActivity | take 1\n", "PT2H")])
+        self.assertIn("1 row(s).", out)
+
+
+if __name__ == "__main__":
+    unittest.main()
