@@ -40,6 +40,7 @@
 
 .PARAMETER PrintOnly
     Print the stacks in the order they would be taken, and stop. Nothing is signed in to or changed.
+    SOC_PRINT_ONLY set to anything in the environment does the same.
 
 .EXAMPLE
     ./scripts/Invoke-SocStack.ps1 -Operation plan -Stack platform
@@ -66,6 +67,12 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+# SOC_PRINT_ONLY in the environment is -PrintOnly, as it is for `just`, so the script run on its own
+# with it set prints and stops too, rather than planning and applying.
+if ($env:SOC_PRINT_ONLY) {
+    $PrintOnly = [switch]::Present
+}
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $stacksRoot = Join-Path $repoRoot 'stacks'
