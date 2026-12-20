@@ -580,3 +580,12 @@ run "a_ledger_logic_app_the_firewall_would_refuse_stops_the_plan" {
 
   expect_failures = [terraform_data.ledger_firewall]
 }
+
+run "the_ticket_identity_is_titled_by_its_ticket_system" {
+  command = plan
+
+  assert {
+    condition     = local.ticket_identities["id-ldo-uks-default-001"].tags["hidden-title"] == "ServiceNow ticket Logic App's sign-in identity"
+    error_message = "The ticket identity's title says which ticket Logic App signs in with it, which its name does not."
+  }
+}

@@ -88,9 +88,11 @@ module "action_group" {
   resource_group_id = local.upstream.platform_rg_id
   tags              = module.tags.tags
 
+  # The module puts an entry's own tags in place of the call's, so the title is merged into them.
   action_groups = {
     (local.action_group_name) = {
       short_name = "soc-health"
+      tags       = merge(module.tags.tags, { "hidden-title" = "Action group for SOAR alerts" })
 
       email_receivers = [
         for i, address in var.alert_email_addresses : {
@@ -162,6 +164,7 @@ module "alerts" {
       description  = rule.description
       severity     = rule.severity
       enabled      = rule.enabled
+      tags         = merge(module.tags.tags, { "hidden-title" = rule.display_name })
 
       evaluation_frequency = var.alert_evaluation_frequency
       window_duration      = var.alert_window_duration

@@ -30,7 +30,7 @@ module "rg" {
   source  = "libre-devops/rg/azurerm"
   version = "~> 5.0"
 
-  resource_groups = [{ name = local.platform_rg_name, location = var.location, tags = module.tags.tags }]
+  resource_groups = [{ name = local.platform_rg_name, location = var.location, tags = merge(module.tags.tags, { "hidden-title" = "SOC platform" }) }]
 }
 
 # The public egress IP of whatever runs Terraform, looked up only when it is let through the
@@ -49,7 +49,7 @@ module "log_analytics" {
 
   resource_group_id = module.rg.ids[local.platform_rg_name]
   location          = var.location
-  tags              = module.tags.tags
+  tags              = merge(module.tags.tags, { "hidden-title" = "Microsoft Sentinel workspace" })
 
   log_analytics_workspaces = {
     (local.workspace_name) = {
@@ -112,7 +112,9 @@ module "data_collection" {
 
   resource_group_id = module.rg.ids[local.platform_rg_name]
   location          = var.location
-  tags              = module.tags.tags
+
+  # The module tags the endpoint and the rule alike, so they share one title.
+  tags = merge(module.tags.tags, { "hidden-title" = "${local.incident_table} ingestion" })
 
   data_collection_endpoints = {
     (local.dce_name) = {
@@ -167,7 +169,7 @@ module "ledger_storage" {
 
   resource_group_id = module.rg.ids[local.platform_rg_name]
   location          = var.location
-  tags              = module.tags.tags
+  tags              = merge(module.tags.tags, { "hidden-title" = "Incident ledger" })
 
   storage_accounts = {
     (local.ledger_sa_name) = {

@@ -60,11 +60,14 @@ locals {
   ticket_identity_restrictions_supported = try(tonumber(replace(substr(var.ticket_identity_api_version, 0, 10), "-", "")), 0) >= 20250531
 
   ticket_identities = {
-    for name in values(local.ticket_identity_names) : name => {
+    for system, name in local.ticket_identity_names : name => {
       isolation_scope         = var.ticket_identity_isolation_scope
       assignment_restrictions = local.ticket_identity_restrictions_supported ? { providers = var.ticket_identity_assignment_restrictions } : null
+      tags                    = { "hidden-title" = "${local.ticket_system_titles[system]} ticket Logic App's sign-in identity" }
     }
   }
+
+  ticket_system_titles = { servicenow = "ServiceNow", jira = "Jira" }
 
   sentinel_principal_object_id = coalesce(
     var.sentinel_automation_principal_object_id,
@@ -92,7 +95,7 @@ module "rg" {
   source  = "libre-devops/rg/azurerm"
   version = "~> 5.0"
 
-  resource_groups = [{ name = var.resource_group_name, location = var.location, tags = var.tags }]
+  resource_groups = [{ name = var.resource_group_name, location = var.location, tags = merge(var.tags, { "hidden-title" = "SOAR Logic Apps" }) }]
 }
 
 # The identities that are not a workflow's own, one per ticket system. A ticket system is told
@@ -134,6 +137,7 @@ module "sentinel_connection" {
       managed_api_name     = "azuresentinel"
       display_name         = "Microsoft Sentinel (managed identity)"
       use_managed_identity = true
+      tags                 = { "hidden-title" = "Microsoft Sentinel trigger for the dispatcher" }
     }
   }
 }
