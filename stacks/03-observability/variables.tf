@@ -1,5 +1,16 @@
+variable "action_group_api_version" {
+  description = "api-version for the two action groups. The default is a preview because the groups' managed identity is a preview feature of Azure Monitor, and 2024-10-01-preview is the first version that has it; the module refuses anything older."
+  type        = string
+  default     = "2024-10-01-preview"
+
+  validation {
+    condition     = can(regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}(-preview)?$", var.action_group_api_version))
+    error_message = "action_group_api_version must be an Azure api-version such as 2024-10-01-preview."
+  }
+}
+
 variable "alert_email_addresses" {
-  description = "Email addresses the action group notifies when an alert fires. Empty by default, which leaves the action group with no receiver: the alerts still deploy and fire, but an alert with no receiver only shows in the Azure portal (Monitor, Alerts) and notifies nobody. Set the addresses in a tfvars file (git ignores them) or in TF_VAR_alert_email_addresses, never in the repository."
+  description = "Email addresses both action groups notify: every SOC health alert, and every outage. Empty by default, which leaves the action groups with no email receiver: the alerts still deploy and fire, and the SOC health alerts still raise tickets once a SOAR stack has made its intake Logic App, but an outage then only shows in the Azure portal (Monitor, Alerts) and notifies nobody. Set the addresses in a tfvars file (git ignores them) or in TF_VAR_alert_email_addresses, never in the repository."
   type        = list(string)
   default     = []
   nullable    = false
@@ -40,8 +51,52 @@ variable "alert_logic_app_run_failed_enabled" {
   nullable    = false
 }
 
+variable "alert_resource_health_enabled" {
+  description = "Run the activity log alert \"The Sentinel workspace or the ledger is down\": Azure Resource Health reports either unavailable or degraded through Azure's doing. It goes to the email-only action group, and costs nothing."
+  type        = bool
+  default     = true
+  nullable    = false
+}
+
 variable "alert_sentinel_health_enabled" {
   description = "Run the severity 1 alert \"Sentinel could not run a playbook or rule\": SentinelHealth recorded an automation rule run or a playbook trigger that did not succeed."
+  type        = bool
+  default     = true
+  nullable    = false
+}
+
+variable "alert_service_health_enabled" {
+  description = "Run the activity log alert \"Azure has an incident affecting the SOC\": Azure Service Health declared an incident, in this region or a global one, on a service in alert_service_health_services. It goes to the email-only action group, and costs nothing."
+  type        = bool
+  default     = true
+  nullable    = false
+}
+
+variable "alert_service_health_services" {
+  description = "The Azure services whose incidents the Service Health alert watches, by the names Service Health uses, which can be older than a product's own: it still says \"Azure Sentinel\" and \"Azure Active Directory\". A name Service Health does not know never matches, so check a new one against its list (az rest --url https://management.azure.com/providers/Microsoft.ResourceHealth/metadata?api-version=2022-10-01, the supportedServices entry)."
+  type        = list(string)
+  default     = ["Action Groups", "Alerts", "Azure Active Directory", "Azure Monitor", "Azure Resource Manager", "Azure Sentinel", "Log Analytics", "Logic Apps", "Storage"]
+  nullable    = false
+
+  validation {
+    condition     = length(var.alert_service_health_services) > 0 && length(distinct(var.alert_service_health_services)) == length(var.alert_service_health_services)
+    error_message = "alert_service_health_services must name at least one service, and none twice."
+  }
+}
+
+variable "alert_ticket_destination" {
+  description = "The ticket destination the SOC health alerts ask the SOAR's intake Logic App for, by name, sent as the alert rule's custom property \"destination\". Null (the default) sends none, so intake raises the ticket where the SOAR raises its incidents' tickets. A name the SOAR does not know fails intake's run, and \"A ticket could not be raised\" emails."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.alert_ticket_destination == null || (can(regex("^[a-z][a-z0-9]*(-[a-z0-9]+)*$", coalesce(var.alert_ticket_destination, "unset"))) && length(coalesce(var.alert_ticket_destination, "unset")) <= 64)
+    error_message = "alert_ticket_destination must be a name from the SOAR's ticket_destinations: lower case words joined by hyphens, starting with a letter, at most 64 characters."
+  }
+}
+
+variable "alert_ticket_not_raised_enabled" {
+  description = "Run the severity 1 alert \"A ticket could not be raised\": the intake Logic App, or a run it started for an alert, did not succeed. It goes to the email-only action group, so it cannot come back through intake."
   type        = bool
   default     = true
   nullable    = false
@@ -123,9 +178,20 @@ variable "loc" {
 }
 
 variable "location" {
-  description = "Azure region for the dashboard and the scheduled query rules. The action group is global."
+  description = "Azure region for the dashboard and the scheduled query rules, and the region whose incidents the Service Health alert watches. The action groups and the activity log alerts are global."
   type        = string
   default     = "uksouth"
+}
+
+variable "logic_app_api_version" {
+  description = "api-version for the call that reads the signed URL of the intake Logic App's trigger (listCallbackUrl)."
+  type        = string
+  default     = "2019-05-01"
+
+  validation {
+    condition     = can(regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}(-preview)?$", var.logic_app_api_version))
+    error_message = "logic_app_api_version must be an Azure api-version such as 2019-05-01."
+  }
 }
 
 variable "no_ticket_accounted_stages" {

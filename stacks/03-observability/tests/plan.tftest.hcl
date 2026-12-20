@@ -1,8 +1,10 @@
 # Plans the stack with every provider mocked: no Azure sign-in and nothing created. It proves the
 # dashboard pins every resource in the estate once, in order, the SOAR's in a section of their own
 # with a row for each role, leaves out what it should, lays its tiles out without overlap inside the
-# 18 columns, and adds the Logic App metric charts only once a SOAR stack's Logic Apps exist. The
-# Resource Graph answer stands in for the estate.
+# 18 columns, and adds the Logic App metric charts only once a SOAR stack's Logic Apps exist. It
+# proves the alerting too: the SOC health alerts email and post to the SOAR's intake Logic App once
+# there is one, and what means tickets may not be raised only emails, so it cannot loop back through
+# intake. The Resource Graph answer stands in for the estate.
 
 mock_provider "azurerm" {}
 mock_provider "azapi" {}
@@ -28,14 +30,32 @@ override_data {
   }
 }
 
+override_data {
+  target = data.azurerm_location.this
+  values = {
+    display_name = "UK South"
+  }
+}
+
+# intake's trigger URL, read once intake exists. A stand-in: the real one carries a signature.
+override_data {
+  target = data.azapi_resource_action.intake_callback
+  values = {
+    sensitive_output = {
+      value = "https://example.logic.azure.com/workflows/intake/triggers/When_called/paths/invoke?sig=stand-in"
+    }
+  }
+}
+
 # The estate as Resource Graph gives it once every stack is applied: types in lower case, as it
 # writes them, and two of this stack's own resources with their ids in a different case.
 override_data {
   target = data.azapi_resource_action.estate
   values = {
     output = {
-      totalRecords = 17
+      totalRecords = 18
       data = [
+        { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-intake", name = "logic-ldo-uks-default-intake", type = "microsoft.logic/workflows" },
         { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-sweep", name = "logic-ldo-uks-default-sweep", type = "microsoft.logic/workflows" },
         { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-ticket-servicenow", name = "logic-ldo-uks-default-ticket-servicenow", type = "microsoft.logic/workflows" },
         { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-dispatcher", name = "logic-ldo-uks-default-dispatcher", type = "microsoft.logic/workflows" },
@@ -62,8 +82,8 @@ run "the_whole_estate_is_pinned_once_in_order" {
   command = plan
 
   assert {
-    condition     = length(local.pinned) == 18 && length(local.pinned_in_order) == 18
-    error_message = "Eighteen pins: the 17 resources Resource Graph found, less the dashboard and the workbook, less the action group and alert rule it found again, plus this stack's action group and four alert rules."
+    condition     = length(local.pinned) == 23 && length(local.pinned_in_order) == 23
+    error_message = "Twenty-three pins: the 18 resources Resource Graph found, less the dashboard and the workbook, less the action group and alert rule it found again, plus this stack's two action groups, five alert rules and two activity log alerts."
   }
 
   assert {
@@ -74,10 +94,14 @@ run "the_whole_estate_is_pinned_once_in_order" {
       "dcr-ldo-uks-default-001",
       "saldouksdefault001",
       "ag-ldo-uks-default-001",
+      "ag-ldo-uks-default-002",
       "sqr-ldo-uks-default-001",
       "sqr-ldo-uks-default-002",
       "sqr-ldo-uks-default-003",
       "sqr-ldo-uks-default-004",
+      "sqr-ldo-uks-default-005",
+      "ala-ldo-uks-default-001",
+      "ala-ldo-uks-default-002",
     ]
     error_message = "The estate section pins the platform resource group along the data path, then the alerting."
   }
@@ -89,15 +113,56 @@ run "the_whole_estate_is_pinned_once_in_order" {
       ["logic-ldo-uks-default-ticket-servicenow"],
       ["logic-ldo-uks-default-sync"],
       ["logic-ldo-uks-default-sweep"],
+      ["logic-ldo-uks-default-intake"],
       [],
       ["id-ldo-uks-default-001", "azuresentinel", "servicenow"],
     ]
-    error_message = "The Logic Apps section pins the SOAR resource group by role, in the order an incident meets them, then the identity and the connections."
+    error_message = "The Logic Apps section pins the SOAR resource group by role, in the order an incident meets them, then intake, then the identity and the connections."
   }
 
   assert {
-    condition     = [for b in local.role_bands : b.parts[0].metadata.settings.content.title if b.parts[0].x == 0] == ["Dispatcher", "Responders", "Ticket systems", "Sync", "Sweep", "Connections and identities"]
+    condition     = [for b in local.role_bands : b.parts[0].metadata.settings.content.title if b.parts[0].x == 0] == ["Dispatcher", "Responders", "Ticket systems", "Sync", "Sweep", "Intake", "Connections and identities"]
     error_message = "Each role's row is led by its label, and a role with nothing in it has no row."
+  }
+
+  assert {
+    condition     = length(local.intake_receivers) == 1 && local.intake_receivers[0].name == "soc-intake" && local.intake_receivers[0].resource_id == "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-intake" && local.intake_receivers[0].use_common_alert_schema
+    error_message = "Once intake exists, the first action group posts each alert to it, in the common alert schema."
+  }
+
+  assert {
+    condition     = strcontains(nonsensitive(local.intake_receivers[0].callback_url), "/triggers/When_called/") && output.intake_logic_app_id == local.intake_receivers[0].resource_id
+    error_message = "The receiver posts to the URL read from intake's When_called trigger."
+  }
+
+  assert {
+    condition     = issensitive(local.intake_receivers[0].callback_url)
+    error_message = "The trigger URL carries its signature, so it stays sensitive all the way into the action group, and this plan proves the module takes a sensitive receiver."
+  }
+
+  assert {
+    condition     = { for name, rule in local.alert_rules : name => rule.action_group } == { "sqr-ldo-uks-default-001" = "health", "sqr-ldo-uks-default-002" = "health", "sqr-ldo-uks-default-003" = "health", "sqr-ldo-uks-default-004" = "health", "sqr-ldo-uks-default-005" = "outage" }
+    error_message = "Every SOC health alert goes to the group that emails and raises a ticket; A ticket could not be raised goes to the email-only group."
+  }
+
+  assert {
+    condition     = alltrue([for name, props in local.alert_custom_properties : props == null])
+    error_message = "With no destination set, no alert asks for one, and intake raises the ticket where the SOAR raises its incidents'."
+  }
+
+  assert {
+    condition     = endswith(local.alert_rules["sqr-ldo-uks-default-003"].query, "\n| where not(Workflow =~ 'logic-ldo-uks-default-intake' or CorrelationId startswith 'alert-')") && endswith(local.alert_rules["sqr-ldo-uks-default-005"].query, "\n| where Workflow =~ 'logic-ldo-uks-default-intake' or CorrelationId startswith 'alert-'")
+    error_message = "The runs that raise tickets for alerts are kept out of A Logic App run failed, which would send their failure back to intake, and are what A ticket could not be raised reads."
+  }
+
+  assert {
+    condition     = local.activity_log_alerts["ala-ldo-uks-default-001"].criteria.service_health.locations == ["UK South", "Global"] && contains(local.activity_log_alerts["ala-ldo-uks-default-001"].criteria.service_health.services, "Azure Sentinel") && local.activity_log_alerts["ala-ldo-uks-default-001"].criteria.service_health.events == ["Incident"]
+    error_message = "The Service Health alert watches incidents in this region and global ones, on the services the SOC runs on, by Service Health's own names."
+  }
+
+  assert {
+    condition     = local.activity_log_alerts["ala-ldo-uks-default-002"].criteria.resource_ids == ["/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-001/providers/Microsoft.OperationalInsights/workspaces/log-ldo-uks-default-001", "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-001/providers/Microsoft.Storage/storageAccounts/saldouksdefault001"]
+    error_message = "The Resource Health alert watches the Sentinel workspace and the ledger's storage account."
   }
 
   assert {
@@ -124,7 +189,7 @@ run "the_whole_estate_is_pinned_once_in_order" {
   }
 
   assert {
-    condition     = [for m in local.metric_metadata.logic_app_runs_failed.inputs[0].value.chart.metrics : m.metricVisualization.displayName] == ["dispatcher", "responder-default", "ticket-servicenow", "sync", "sweep"]
+    condition     = [for m in local.metric_metadata.logic_app_runs_failed.inputs[0].value.chart.metrics : m.metricVisualization.displayName] == ["dispatcher", "responder-default", "ticket-servicenow", "sync", "sweep", "intake"]
     error_message = "Each Logic App chart has a series for every Logic App, named without the shared prefix."
   }
 
@@ -171,8 +236,13 @@ run "before_a_soar_stack" {
   }
 
   assert {
-    condition     = [for r in local.pinned : r.name] == ["log-ldo-uks-default-001", "ag-ldo-uks-default-001", "sqr-ldo-uks-default-001", "sqr-ldo-uks-default-002", "sqr-ldo-uks-default-003", "sqr-ldo-uks-default-004"]
+    condition     = [for r in local.pinned : r.name] == ["log-ldo-uks-default-001", "ag-ldo-uks-default-001", "ag-ldo-uks-default-002", "sqr-ldo-uks-default-001", "sqr-ldo-uks-default-002", "sqr-ldo-uks-default-003", "sqr-ldo-uks-default-004", "sqr-ldo-uks-default-005", "ala-ldo-uks-default-001", "ala-ldo-uks-default-002"]
     error_message = "With no SOAR stack, the platform's resources and this stack's own are pinned."
+  }
+
+  assert {
+    condition     = length(local.intake_receivers) == 0 && output.intake_logic_app_id == null
+    error_message = "With no intake Logic App, the first action group only emails, and its trigger URL is not read."
   }
 
   assert {
@@ -207,6 +277,34 @@ run "the_soar_resource_group_can_be_named" {
     condition     = strcontains(local.inventory_query, "resourceGroup in~ ('rg-ldo-uks-default-001', 'rg-soar-elsewhere')")
     error_message = "The SOAR resource group can be named, as in 01-platform."
   }
+}
+
+run "a_ticket_destination_is_asked_for_by_the_health_alerts_only" {
+  command = plan
+
+  variables {
+    alert_ticket_destination = "operations"
+  }
+
+  assert {
+    condition     = alltrue([for name in ["sqr-ldo-uks-default-001", "sqr-ldo-uks-default-002", "sqr-ldo-uks-default-003", "sqr-ldo-uks-default-004"] : local.alert_custom_properties[name] == { destination = "operations" }])
+    error_message = "Every SOC health alert asks intake for the destination, as its custom property."
+  }
+
+  assert {
+    condition     = local.alert_custom_properties["sqr-ldo-uks-default-005"] == null
+    error_message = "A ticket could not be raised carries no destination: it only emails, and never reaches intake."
+  }
+}
+
+run "a_destination_that_is_not_a_name_is_refused" {
+  command = plan
+
+  variables {
+    alert_ticket_destination = "Operations Team"
+  }
+
+  expect_failures = [var.alert_ticket_destination]
 }
 
 run "a_role_with_more_than_seven_wraps_and_a_logic_app_with_no_role_has_its_own_row" {

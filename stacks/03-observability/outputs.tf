@@ -1,6 +1,21 @@
 output "action_group_id" {
-  description = "Resource id of the action group every alert notifies, for any other alert that should reach the same people."
+  description = "Resource id of the action group the SOC health alerts notify: it emails, and raises a ticket through the SOAR's intake Logic App. For any other alert that should do the same."
   value       = module.action_group.ids[local.action_group_name]
+}
+
+output "action_group_principal_ids" {
+  description = "Map of action group name to the principal id of its system-assigned managed identity (an Azure Monitor preview), for a role a receiver will one day sign in with."
+  value       = module.action_group.identity_principal_ids
+}
+
+output "activity_log_alert_ids" {
+  description = "Map of activity log alert name to its resource id: the Service Health and Resource Health alerts."
+  value       = module.alerts.activity_log_alert_ids
+}
+
+output "intake_logic_app_id" {
+  description = "Resource id of the SOAR's intake Logic App the first action group posts each alert to, or null when no SOAR stack has made one, and the alerts only email."
+  value       = try(local.intake.id, null)
 }
 
 output "dashboard_id" {
@@ -11,6 +26,11 @@ output "dashboard_id" {
 output "dashboard_name" {
   description = "Resource name of the SOC health dashboard."
   value       = module.dashboard.names[local.dashboard_name]
+}
+
+output "outage_action_group_id" {
+  description = "Resource id of the email-only action group the outages notify: Azure incidents, the workspace or the ledger going down, and a ticket that could not be raised."
+  value       = module.action_group.ids[local.outage_action_group_name]
 }
 
 output "pinned_resource_ids" {

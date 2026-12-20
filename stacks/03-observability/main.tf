@@ -79,24 +79,65 @@ locals {
   }
 }
 
-# One action group for every alert. With no address in alert_email_addresses it has no receiver: the
-# alerts still fire and show in the portal, and the module's check warns at plan.
+locals {
+  # The SOAR's intake Logic App, as the first action group's receiver, once a SOAR stack has made it.
+  # The common alert schema is the shape intake reads.
+  intake_receivers = [
+    for intake in(local.intake == null ? [] : [local.intake]) : {
+      name                    = "soc-intake"
+      resource_id             = intake.id
+      callback_url            = data.azapi_resource_action.intake_callback[0].sensitive_output.value
+      use_common_alert_schema = true
+    }
+  ]
+}
+
+# Two action groups, both emailing alert_email_addresses.
+#
+# The first takes the SOC health alerts, and also posts each one to the SOAR's intake Logic App,
+# which raises a ticket when the alert fires and closes it when the alert resolves. The email still
+# goes when the ticket cannot be raised.
+#
+# The second takes what means tickets may not be raised at all: an Azure incident on a service the SOC
+# runs on, the workspace or the ledger going down, and intake itself failing. It only emails, so
+# nothing it sends can come back through intake: a ticket system outage would otherwise fail intake,
+# fire an alert, and send that alert to intake again.
+#
+# From the azapi module, because the azurerm module cannot give an action group a managed identity:
+# each group has a system-assigned one, an Azure Monitor preview, which no receiver uses yet. With no
+# address in alert_email_addresses the groups have no email receiver, and the module warns at plan.
 module "action_group" {
-  source  = "libre-devops/monitor-action-group/azurerm"
+  source  = "libre-devops/monitor-action-group/azapi"
   version = "~> 5.0"
 
   resource_group_id = local.upstream.platform_rg_id
   tags              = module.tags.tags
 
+  action_group_api_version = var.action_group_api_version
+
   # The module puts an entry's own tags in place of the call's, so the title is merged into them.
   action_groups = {
     (local.action_group_name) = {
       short_name = "soc-health"
-      tags       = merge(module.tags.tags, { "hidden-title" = "Action group for SOAR alerts" })
+      tags       = merge(module.tags.tags, { "hidden-title" = "Action group for SOC health alerts: email and a ticket" })
 
       email_receivers = [
         for i, address in var.alert_email_addresses : {
           name          = "soc-health-email-${i + 1}"
+          email_address = address
+        }
+      ]
+
+      logic_app_receivers = local.intake_receivers
+    }
+
+    (local.outage_action_group_name) = {
+      short_name = "soc-outage"
+      tags       = merge(module.tags.tags, { "hidden-title" = "Action group for outages: email only" })
+
+      email_receivers = [
+        for i, address in var.alert_email_addresses : {
+          name          = "soc-outage-email-${i + 1}"
           email_address = address
         }
       ]
@@ -105,9 +146,15 @@ module "action_group" {
 }
 
 locals {
+  # The runs that raise tickets for alerts: intake's own, and any other Logic App's run for an alert,
+  # whose correlation id intake starts with "alert-". Their failures go to the email-only action
+  # group, and are kept out of "A Logic App run failed", which raises a ticket through intake.
+  ticket_raising_runs = "Workflow =~ '${local.intake_name}' or CorrelationId startswith 'alert-'"
+
   # open_items marks the two alerts about incidents still waiting: they read open_item_lookback rather
-  # than the window, because an incident waits for longer than one evaluation. The other two count
-  # events in the window.
+  # than the window, because an incident waits for longer than one evaluation. The others count events
+  # in the window. action_group says which group an alert goes to: health emails and raises a ticket,
+  # outage only emails.
   alert_rules = {
     (local.sqr_incident_without_ticket_name) = {
       display_name = "An incident has no ticket"
@@ -116,6 +163,7 @@ locals {
       enabled      = var.alert_incident_without_ticket_enabled
       query        = local.queries.incidents_without_ticket
       open_items   = true
+      action_group = "health"
     }
 
     (local.sqr_unfinished_claim_name) = {
@@ -125,15 +173,17 @@ locals {
       enabled      = var.alert_unfinished_claim_enabled
       query        = local.queries.unfinished_claims
       open_items   = true
+      action_group = "health"
     }
 
     (local.sqr_logic_app_run_failed_name) = {
       display_name = "A Logic App run failed"
-      description  = "A Logic App run ended Failed, TimedOut or Aborted, from the Logic Apps' own runtime diagnostics. The client tracking id on each run is the incident's correlation id."
+      description  = "A Logic App run ended Failed, TimedOut or Aborted, from the Logic Apps' own runtime diagnostics. The client tracking id on each run is the incident's correlation id. The runs that raise tickets for alerts are left out: they have an alert of their own, A ticket could not be raised."
       severity     = 2
       enabled      = var.alert_logic_app_run_failed_enabled
-      query        = local.queries.logic_app_failed_runs
+      query        = "${local.queries.logic_app_failed_runs}\n| where not(${local.ticket_raising_runs})"
       open_items   = false
+      action_group = "health"
     }
 
     (local.sqr_sentinel_health_name) = {
@@ -143,6 +193,63 @@ locals {
       enabled      = var.alert_sentinel_health_enabled
       query        = local.queries.sentinel_health
       open_items   = false
+      action_group = "health"
+    }
+
+    (local.sqr_ticket_not_raised_name) = {
+      display_name = "A ticket could not be raised"
+      description  = "The intake Logic App, or a run it started for an alert, ended Failed, TimedOut or Aborted, so a ticket an alert or another caller asked for may not exist: the ticket system may be down. This alert only emails, so it cannot come back through intake. The logic-app-failed-runs query lists the runs."
+      severity     = 1
+      enabled      = var.alert_ticket_not_raised_enabled
+      query        = "${local.queries.logic_app_failed_runs}\n| where ${local.ticket_raising_runs}"
+      open_items   = false
+      action_group = "outage"
+    }
+  }
+
+  action_group_ids = {
+    health = module.action_group.ids[local.action_group_name]
+    outage = module.action_group.ids[local.outage_action_group_name]
+  }
+
+  # Where intake raises each SOC health alert's ticket: the alert's custom property "destination",
+  # which intake reads from the alert. None when alert_ticket_destination is null, and intake then
+  # raises it where the SOAR raises its incidents' tickets. The outages never reach intake.
+  alert_custom_properties = {
+    for name, rule in local.alert_rules : name => (
+      rule.action_group == "health" && var.alert_ticket_destination != null ? { destination = var.alert_ticket_destination } : null
+    )
+  }
+
+  # The outages, from the Azure activity log, which costs nothing to alert on. Both go to the
+  # email-only action group: an Azure incident or a resource that is down may stop tickets too.
+  activity_log_alerts = {
+    (local.ala_service_health_name) = {
+      title       = "Azure has an incident affecting the SOC"
+      description = "Azure Service Health declared an incident in this region, or a global one, on a service the SOC runs on (alert_service_health_services)."
+      enabled     = var.alert_service_health_enabled
+      criteria = {
+        category = "ServiceHealth"
+        service_health = {
+          events    = ["Incident"]
+          locations = [data.azurerm_location.this.display_name, "Global"]
+          services  = var.alert_service_health_services
+        }
+      }
+    }
+
+    (local.ala_resource_health_name) = {
+      title       = "The Sentinel workspace or the ledger is down"
+      description = "Azure Resource Health reports the Microsoft Sentinel workspace or the ledger's storage account unavailable or degraded, through Azure's doing rather than a change of ours."
+      enabled     = var.alert_resource_health_enabled
+      criteria = {
+        category     = "ResourceHealth"
+        resource_ids = [local.upstream.workspace_id, local.upstream.ledger_account_id]
+        resource_health = {
+          current = ["Unavailable", "Degraded"]
+          reason  = ["PlatformInitiated", "Unknown"]
+        }
+      }
     }
   }
 }
@@ -178,7 +285,8 @@ module "alerts" {
         time_aggregation_method = "Count"
       }
 
-      action_group_ids = [module.action_group.ids[local.action_group_name]]
+      action_group_ids  = [local.action_group_ids[rule.action_group]]
+      custom_properties = local.alert_custom_properties[name]
 
       identity = { type = "SystemAssigned" }
 
@@ -187,6 +295,19 @@ module "alerts" {
       # per evaluation.
       auto_mitigation_enabled   = true
       query_time_range_override = rule.open_items ? var.open_item_lookback : null
+    }
+  }
+
+  # Activity log alerts are scoped to the subscription and filtered by their criteria. The module
+  # makes them global, as Azure requires.
+  activity_log_alerts = {
+    for name, alert in local.activity_log_alerts : name => {
+      scopes           = ["/subscriptions/${local.subscription_id}"]
+      description      = alert.description
+      enabled          = alert.enabled
+      tags             = merge(module.tags.tags, { "hidden-title" = alert.title })
+      action_group_ids = [local.action_group_ids.outage]
+      criteria         = alert.criteria
     }
   }
 }
@@ -211,20 +332,25 @@ module "alert_rule_reader" {
 
 locals {
   # The dashboard's pins: a tile that opens the resource, for every resource in the platform and
-  # SOAR resource groups when the stack is applied. This stack's own action group and alert rules
+  # SOAR resource groups when the stack is applied. This stack's own action groups and alert rules
   # are added by name, so they are pinned on the first apply too, before Resource Graph has them.
   # Left out: the dashboard itself, and workbooks, whose resource names are GUIDs (the inventory
   # tile lists them by title).
   own_resources = concat(
-    [{
-      id   = "${local.upstream.platform_rg_id}/providers/Microsoft.Insights/actionGroups/${local.action_group_name}"
-      name = local.action_group_name
+    [for name in [local.action_group_name, local.outage_action_group_name] : {
+      id   = "${local.upstream.platform_rg_id}/providers/Microsoft.Insights/actionGroups/${name}"
+      name = name
       type = "microsoft.insights/actiongroups"
     }],
     [for name in keys(local.alert_rules) : {
       id   = "${local.upstream.platform_rg_id}/providers/Microsoft.Insights/scheduledQueryRules/${name}"
       name = name
       type = "microsoft.insights/scheduledqueryrules"
+    }],
+    [for name in keys(local.activity_log_alerts) : {
+      id   = "${local.upstream.platform_rg_id}/providers/Microsoft.Insights/activityLogAlerts/${name}"
+      name = name
+      type = "microsoft.insights/activitylogalerts"
     }],
   )
 
@@ -248,6 +374,7 @@ locals {
     "microsoft.network/privateendpoints"               = 41
     "microsoft.insights/actiongroups"                  = 50
     "microsoft.insights/scheduledqueryrules"           = 51
+    "microsoft.insights/activitylogalerts"             = 52
     "microsoft.logic/workflows"                        = 60
     "microsoft.managedidentity/userassignedidentities" = 70
     "microsoft.web/connections"                        = 71
@@ -284,6 +411,7 @@ locals {
     { key = "ticket", title = "Ticket systems", subtitle = "One for each system: opens, notes and closes tickets" },
     { key = "sync", title = "Sync", subtitle = "Carries an incident's changes to its ticket" },
     { key = "sweep", title = "Sweep", subtitle = "Sends incidents left behind through again" },
+    { key = "intake", title = "Intake", subtitle = "Raises a ticket for whatever posts to it: alerts, or any caller" },
     { key = "workflow", title = "Other Logic Apps", subtitle = "In the SOAR resource group, in no role above" },
     { key = "supporting", title = "Connections and identities", subtitle = "What the Logic Apps sign in with" },
   ]
@@ -293,7 +421,7 @@ locals {
   soar_role_of = {
     for r in local.soar_pinned : lower(r.id) => (
       r.type != "microsoft.logic/workflows" ? "supporting" :
-      try(regex("^(dispatcher|responder|ticket|sync|sweep)(?:-|$)", trimprefix(lower(r.name), local.workflow_name_prefix))[0], "workflow")
+      try(regex("^(dispatcher|responder|ticket|sync|sweep|intake)(?:-|$)", trimprefix(lower(r.name), local.workflow_name_prefix))[0], "workflow")
     )
   }
 
