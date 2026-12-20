@@ -24,6 +24,13 @@ override_data {
 }
 
 override_data {
+  target = module.soar.data.azuread_service_principals.unified_actions[0]
+  values = {
+    object_ids = ["55555555-5555-5555-5555-555555555555"]
+  }
+}
+
+override_data {
   target = data.azurerm_resource_group.platform
   values = {
     id   = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-001"

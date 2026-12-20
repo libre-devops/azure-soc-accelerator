@@ -9,6 +9,10 @@ locals {
   ledger_sa_name   = "sa${var.short}${var.loc}${local.env}001"
   nsp_name         = "nsp-${var.short}-${var.loc}-${local.env}-001"
 
+  # The SOAR stack's resource group, named by the same convention the SOAR stacks use. The ledger's
+  # firewall admits the Logic Apps in it before they exist, so it is named here, not looked up.
+  soar_rg_name = coalesce(var.soar_resource_group_name, "rg-${var.short}-${var.loc}-${local.env}-002")
+
   # The custom log table every Logic App writes to, one row per step in an incident's journey, and
   # the stream the data collection rule takes those rows on. The schema is part of the product:
   # the dashboard, the alerts and the sweep all read these columns.

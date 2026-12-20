@@ -14,7 +14,7 @@ group of its own.
 
 | Resource | Name | What it is for |
 | --- | --- | --- |
-| Resource group | `resource_group_name`; the stacks name it `rg-<short>-<loc>-<env>-002` | Holds everything below. Microsoft Sentinel is given the right to run playbooks in it and nowhere else. |
+| Resource group | `resource_group_name`; the stacks name it `rg-<short>-<loc>-<env>-002` | Holds everything below. Microsoft Sentinel and the Defender portal are given their roles over playbooks here and nowhere else. |
 | Logic App | `logic-<short>-<loc>-<env>-dispatcher` | The one way in. Sentinel runs it for every incident it creates or changes. |
 | Logic Apps | `logic-<short>-<loc>-<env>-responder-<key>` | One for each product. Builds the ticket for an incident that product raised. |
 | Logic Apps | `logic-<short>-<loc>-<env>-ticket-<system>` | One for each ticket system given settings: `ticket-servicenow`, `ticket-jira`. The only ones that know a ticket system. |
@@ -244,6 +244,12 @@ What to expect once a workspace is onboarded to the Defender portal:
   are reached through a Microsoft Graph API that is still in beta, or a connector that is in
   preview. They are not used here.
 
+The Defender portal has a newer permission model for playbooks, which works through a Microsoft
+service principal called UnifiedActions. The module gives it Logic App Contributor on this stack's
+resource group. It has to be in the tenant first: some tenants have it already, and where it is
+missing the plan stops and says so. [docs/defender.md](../../docs/defender.md) has the one step an
+admin runs, once per tenant.
+
 Microsoft's pages: [cases in the Defender portal](https://learn.microsoft.com/defender-xdr/cases-overview),
 [moving Microsoft Sentinel to the Defender portal](https://learn.microsoft.com/en-us/azure/sentinel/move-to-defender),
 [playbooks](https://learn.microsoft.com/en-us/azure/sentinel/automation/create-playbooks) and
@@ -258,6 +264,7 @@ Microsoft's pages: [cases in the Defender portal](https://learn.microsoft.com/de
 | dispatcher, responders, sync, sweep | Microsoft Sentinel Responder | the Sentinel workspace | Read incidents and comment on them; for the sweep, query the workspace and ask Sentinel to run the dispatcher. |
 | sweep | Microsoft Sentinel Playbook Operator | dispatcher | Name the dispatcher as the playbook to run. |
 | Microsoft Sentinel's own service principal | Microsoft Sentinel Automation Contributor | this stack's resource group | Run the dispatcher when an automation rule fires. |
+| Microsoft's UnifiedActions service principal | Logic App Contributor | this stack's resource group | The Defender portal's newer permission model for playbooks. The role for Consumption Logic Apps; Logic App Standard would need Website Contributor too. `defender_unified_actions = false` leaves it out. |
 | the ticket identities | none | | Each signs in to its own ticket system and to nothing in Azure. |
 
 A ticket system trusts whatever holds its ticket identity, so the identity is fenced in two ways.
@@ -275,9 +282,12 @@ trigger is open to any address by default, with the signed address Sentinel hold
 because the addresses Sentinel calls from are a long list that changes;
 `dispatcher_allowed_caller_ips` narrows it.
 
-The ledger's storage account refuses shared keys and public network access, and sits inside the
-network security perimeter `01-platform` builds. The Logic Apps reach it with their identities
-through the perimeter's rule for the subscription.
+The ledger's storage account refuses shared keys, and its firewall turns every network away. It
+lets in the Logic Apps of this stack's resource group by their own managed identities, through a
+resource instance rule `01-platform` sets, so no address needs to be allowed for them. When
+`01-platform` is applied with `network_security_perimeter` on, the ledger sits in a network security
+perimeter instead, which lets in managed identities from this subscription. Either way, a caller
+still needs a data role on the table.
 
 ## Variables
 
@@ -310,6 +320,8 @@ The ones most often changed:
 | `ticket_identity_assignment_restrictions` | `["Microsoft.Logic/workflows"]` | The resource types a ticket identity can be assigned to. Empty lifts the restriction. |
 | `dispatcher_allowed_caller_ips` | `[]` | Address ranges allowed to call the dispatcher. |
 | `sentinel_automation_principal_object_id` | looked up | Object id of Microsoft Sentinel's service principal, for a deploying identity that may not read Microsoft Entra ID. |
+| `defender_unified_actions` | `true` | Give Microsoft's UnifiedActions service principal Logic App Contributor here, for the Defender portal. |
+| `defender_unified_actions_object_id` | looked up | Object id of the UnifiedActions service principal, for a deploying identity that may not read Microsoft Entra ID. |
 | `automation_rule_order` | `100` | Where the three rules run among the workspace's automation rules. |
 
 `variables.tf` describes every one. The SOAR stacks take the same settings as flat variables
@@ -348,8 +360,11 @@ just test-app    # the Jira app's own tests
 Everything above is checked offline. These are the points only a deployment settles, and the first
 one is where each will be confirmed or corrected:
 
-- the ledger claim through the Table storage REST API with a managed identity, from inside the
-  network security perimeter;
+- the ledger claim through the Table storage REST API with a managed identity, let in by the
+  firewall's resource instance rule (its wildcard over this resource group's Logic Apps, called
+  from the same region), and by the network security perimeter when it is on;
+- the Defender portal accepting Logic App Contributor alone for UnifiedActions on Consumption Logic
+  Apps, and where its calls to a playbook come from;
 - the correlation id as the client tracking id of a run started by the Sentinel trigger;
 - the sweep asking Sentinel to run the dispatcher as a managed identity;
 - the failure comment being replaced, not repeated, when a run fails twice;

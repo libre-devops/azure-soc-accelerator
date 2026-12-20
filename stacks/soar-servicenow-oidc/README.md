@@ -22,6 +22,11 @@ Everything else has a default. The ServiceNow ones (`servicenow_table`, `service
 `servicenow_close_fields` and the rest) are described in `variables.tf` and in the guide; a value
 left unset takes the module's own default.
 
+Microsoft's UnifiedActions service principal, which the Defender portal's newer permission model
+for playbooks works through, has to be in the tenant before the first apply. Some tenants have it
+already; `just defender-unified-actions` adds it where it is missing, run once by an admin. See
+[docs/defender.md](../../docs/defender.md). `defender_unified_actions = false` leaves its role out.
+
 ## Applying it
 
 After the numbered stacks, with the deploy workflow (`stack` set to `soar` or `all`, and `soar` to

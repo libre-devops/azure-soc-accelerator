@@ -22,6 +22,18 @@ variable "default_responder" {
   default     = null
 }
 
+variable "defender_unified_actions" {
+  description = "Give Microsoft's UnifiedActions service principal Logic App Contributor on this stack's resource group: the Defender portal's newer permission model for running playbooks. The service principal must already be in the tenant; where it is missing, an admin runs `just defender-unified-actions` once (docs/defender.md). Unset means true; set false to leave the role out."
+  type        = bool
+  default     = null
+}
+
+variable "defender_unified_actions_object_id" {
+  description = "Object id, in this tenant, of Microsoft's UnifiedActions service principal. Left unset, it is looked up in Microsoft Entra ID, which the deploying identity must be allowed to read; set it when it is not."
+  type        = string
+  default     = null
+}
+
 variable "deployed_branch" {
   description = "Branch this was deployed from, for the tag module."
   type        = string

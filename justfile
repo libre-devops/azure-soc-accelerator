@@ -191,6 +191,14 @@ clean:
 update-ldo-pwsh:
     pwsh -NoProfile -Command "if (Get-Module -ListAvailable LibreDevOpsHelpers) { Update-Module LibreDevOpsHelpers -Force } else { Install-Module LibreDevOpsHelpers -Scope CurrentUser -Force -AllowClobber }; (Get-Module -ListAvailable LibreDevOpsHelpers | Sort-Object Version -Descending | Select-Object -First 1).Version.ToString()"
 
+# Run once per tenant, before the first SOAR apply, by someone signed in to the Azure CLI as a Cloud
+# Application Administrator or Application Administrator. Safe to run again: when the service
+# principal is already there it says so and changes nothing. docs/defender.md says why it is needed.
+[doc("Add Microsoft's UnifiedActions service principal to the signed-in tenant, if it is missing")]
+[group('deploy')]
+defender-unified-actions:
+    bash scripts/defender_unified_actions.sh
+
 # stack is all, platform, content, observability or soar (the SOAR `soar` names). Changes nothing
 # in the estate: it opens the state account's firewall to this machine for the run, and shuts it.
 [doc('Plan a stack, or all of them in order, against the remote state. Example: just plan platform')]

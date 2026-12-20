@@ -23,6 +23,13 @@ override_data {
   }
 }
 
+override_data {
+  target = data.azuread_service_principals.unified_actions[0]
+  values = {
+    object_ids = ["55555555-5555-5555-5555-555555555555"]
+  }
+}
+
 variables {
   location            = "uksouth"
   name_prefix         = "logic-ldo-uks-default"
@@ -126,6 +133,55 @@ run "plans_from_nothing" {
     condition     = length(module.definitions.workflows["logic-ldo-uks-default-responder-identity"].access_control.trigger.allowed_ips) == 0
     error_message = "A responder's trigger takes calls from other Logic Apps only."
   }
+
+  # The scope is the resource group's id, which is not known until it is created.
+  assert {
+    condition = (
+      toset(keys(local.defender_role_assignments)) == toset(["defender_runs_playbooks"])
+      && tolist(local.defender_role_assignments.defender_runs_playbooks.principal_ids) == tolist(["55555555-5555-5555-5555-555555555555"])
+      && tolist(local.defender_role_assignments.defender_runs_playbooks.role_names) == tolist(["Logic App Contributor"])
+    )
+    error_message = "Microsoft's UnifiedActions service principal, as looked up, gets Logic App Contributor and no other role."
+  }
+}
+
+run "the_defender_role_can_be_left_out" {
+  command = plan
+
+  variables {
+    defender_unified_actions = false
+  }
+
+  assert {
+    condition     = length(local.defender_role_assignments) == 0 && length(data.azuread_service_principals.unified_actions) == 0
+    error_message = "With the Defender role left out, nothing is looked up and nothing is assigned."
+  }
+}
+
+run "a_given_unified_actions_object_id_is_not_looked_up" {
+  command = plan
+
+  variables {
+    defender_unified_actions_object_id = "66666666-6666-6666-6666-666666666666"
+  }
+
+  assert {
+    condition     = tolist(local.defender_role_assignments.defender_runs_playbooks.principal_ids) == tolist(["66666666-6666-6666-6666-666666666666"]) && length(data.azuread_service_principals.unified_actions) == 0
+    error_message = "An object id given for UnifiedActions is used as it is, without reading Microsoft Entra ID."
+  }
+}
+
+run "a_tenant_without_unified_actions_stops_the_plan" {
+  command = plan
+
+  override_data {
+    target = data.azuread_service_principals.unified_actions[0]
+    values = {
+      object_ids = []
+    }
+  }
+
+  expect_failures = [data.azuread_service_principals.unified_actions]
 }
 
 run "the_sweep_must_leave_a_run_in_progress_alone" {

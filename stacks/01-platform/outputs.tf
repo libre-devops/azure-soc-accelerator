@@ -48,14 +48,19 @@ output "logs_ingestion_uri" {
   )
 }
 
+output "ledger_allowed_logic_apps" {
+  description = "The resource instance rule on the ledger's firewall: the Logic Apps it lets in, by their own managed identities."
+  value       = local.ledger_logic_apps
+}
+
 output "network_security_perimeter_id" {
-  description = "Resource id of the network security perimeter around the ledger."
-  value       = module.nsp.ids[local.nsp_name]
+  description = "Resource id of the network security perimeter around the ledger. Null unless network_security_perimeter is on."
+  value       = var.network_security_perimeter ? module.nsp[0].ids[local.nsp_name] : null
 }
 
 output "perimeter_workspace_id" {
-  description = "Resource id of the workspace inside the perimeter, which holds the perimeter's access logs and the ledger's resource logs."
-  value       = module.log_analytics.workspace_ids[local.nsp_law_name]
+  description = "Resource id of the workspace inside the perimeter, which holds the perimeter's access logs and the ledger's resource logs. Null unless network_security_perimeter is on."
+  value       = local.nsp_law_id
 }
 
 output "resource_group_id" {

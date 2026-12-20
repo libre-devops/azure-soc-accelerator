@@ -57,4 +57,7 @@ module "soar" {
   sentinel_automation_principal_object_id = var.sentinel_automation_principal_object_id
   sentinel_api_version                    = var.sentinel_api_version
   storage_api_version                     = var.storage_api_version
+
+  defender_unified_actions           = var.defender_unified_actions
+  defender_unified_actions_object_id = var.defender_unified_actions_object_id
 }

@@ -14,6 +14,25 @@ data "azuread_service_principal" "sentinel" {
   client_id = "98785600-1bb7-4fb9-b9fa-19afe2c8a360"
 }
 
+# The Defender portal's newer permission model for playbooks works through Microsoft's UnifiedActions
+# service principal, which has the same application id in every tenant. It is looked up here, never
+# created: creating it needs a Microsoft Entra admin role the deploying identity should not hold, so
+# an admin runs `just defender-unified-actions` once where it is missing. ignore_missing keeps a
+# missing one from failing the lookup itself, so the check below can say what to do about it.
+data "azuread_service_principals" "unified_actions" {
+  count = var.defender_unified_actions && var.defender_unified_actions_object_id == null ? 1 : 0
+
+  client_ids     = ["58131f34-bef7-4935-999e-0c16b96a1de9"]
+  ignore_missing = true
+
+  lifecycle {
+    postcondition {
+      condition     = length(self.object_ids) == 1
+      error_message = "Microsoft's UnifiedActions service principal (application id 58131f34-bef7-4935-999e-0c16b96a1de9) is not in this tenant. Have an admin run `just defender-unified-actions` once (see docs/defender.md), or set defender_unified_actions = false."
+    }
+  }
+}
+
 locals {
   # A ticket system is part of the SOAR when it is given settings.
   ticket_systems = concat(
@@ -51,6 +70,22 @@ locals {
     var.sentinel_automation_principal_object_id,
     try(data.azuread_service_principal.sentinel[0].object_id, null),
   )
+
+  # The Defender portal's newer permission model: Microsoft's UnifiedActions service principal on the
+  # resource group that holds the playbooks. Logic App Contributor is the role for Consumption Logic
+  # Apps, the only kind this module builds.
+  defender_role_assignments = var.defender_unified_actions ? {
+    defender_runs_playbooks = {
+      scope = module.rg.ids[var.resource_group_name]
+      principal_ids = (
+        var.defender_unified_actions_object_id != null
+        ? [var.defender_unified_actions_object_id]
+        : data.azuread_service_principals.unified_actions[0].object_ids
+      )
+      role_names     = ["Logic App Contributor"]
+      principal_type = "ServicePrincipal"
+    }
+  } : {}
 }
 
 module "rg" {
@@ -198,7 +233,7 @@ module "role_assignments" {
   source  = "libre-devops/role-assignment/azurerm"
   version = "~> 5.1"
 
-  role_assignments = {
+  role_assignments = merge({
     # Claim, read and update ledger rows. The scope is the one table, not the storage account.
     ledger = {
       scope          = var.platform.ledger_table_id
@@ -240,7 +275,7 @@ module "role_assignments" {
       role_names     = ["Microsoft Sentinel Automation Contributor"]
       principal_type = "ServicePrincipal"
     }
-  }
+  }, local.defender_role_assignments)
 }
 
 # A new role assignment takes a little while to be honoured everywhere, and Sentinel checks that it

@@ -1,5 +1,5 @@
 variable "allow_runner_ip" {
-  description = "Let the public IP of whatever runs Terraform through the network security perimeter, to read the ledger table and query the perimeter's access logs while testing. Off by default: nothing in the estate needs it."
+  description = "Let the public IP of whatever runs Terraform reach the ledger, through its firewall (or the perimeter, when network_security_perimeter is on), to read the table while testing. Off by default: nothing in the estate needs it."
   type        = bool
   default     = false
 }
@@ -20,6 +20,22 @@ variable "deployed_repo" {
   description = "Repository this was deployed from, for the tag module."
   type        = string
   default     = "azure-soc-accelerator"
+}
+
+variable "ledger_allowed_address_prefixes" {
+  description = "Public address prefixes (CIDR, or single addresses) let through to the ledger for people who read it from a known network: through its firewall, or the perimeter when network_security_perimeter is on, where they may also query the perimeter's workspace. Empty by default."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for p in var.ledger_allowed_address_prefixes : can(cidrhost(strcontains(p, "/") ? p : "${p}/32", 0))])
+    error_message = "Every entry in ledger_allowed_address_prefixes must be an address or a CIDR prefix, for example 203.0.113.7 or 203.0.113.0/24."
+  }
+
+  validation {
+    condition     = alltrue([for p in var.ledger_allowed_address_prefixes : !endswith(p, "/31")])
+    error_message = "A storage firewall refuses /31 prefixes: give the two addresses as separate entries."
+  }
 }
 
 variable "ledger_table_name" {
@@ -45,8 +61,14 @@ variable "location" {
   default     = "uksouth"
 }
 
+variable "network_security_perimeter" {
+  description = "Put the ledger in a network security perimeter. Off by default. A perimeter keeps its members' resource logs and its own access logs inside it, and a workspace with Microsoft Sentinel on it cannot join one, so turning this on adds a second workspace, inside the perimeter, that Sentinel cannot query. Off, the ledger's own firewall admits only the SOAR's Logic Apps and every log goes to the one Sentinel workspace."
+  type        = bool
+  default     = false
+}
+
 variable "nsp_access_mode" {
-  description = "Access mode of every network security perimeter association. Enforced (the default) obeys only the perimeter's rules; Learning falls back to each resource's own firewall for anything the rules do not admit, and logs what Enforced would refuse."
+  description = "Access mode of every network security perimeter association, when network_security_perimeter is on. Enforced (the default) obeys only the perimeter's rules; Learning falls back to each resource's own firewall for anything the rules do not admit, and logs what Enforced would refuse."
   type        = string
   default     = "Enforced"
 
@@ -62,21 +84,16 @@ variable "owner" {
   default     = "soc"
 }
 
-variable "perimeter_allowed_address_prefixes" {
-  description = "Public address prefixes (CIDR) let through the network security perimeter, for people who read the ledger or the perimeter's access logs from a known network. Empty by default."
-  type        = list(string)
-  default     = []
-
-  validation {
-    condition     = alltrue([for p in var.perimeter_allowed_address_prefixes : can(cidrhost(p, 0))])
-    error_message = "Every entry in perimeter_allowed_address_prefixes must be a CIDR prefix, for example 203.0.113.0/24."
-  }
-}
-
 variable "perimeter_log_retention_days" {
-  description = "Retention, in days, of the workspace inside the perimeter that holds the perimeter's access logs and the ledger's resource logs."
+  description = "Retention, in days, of the workspace inside the perimeter that holds the perimeter's access logs and the ledger's resource logs, when network_security_perimeter is on."
   type        = number
   default     = 30
+}
+
+variable "soar_resource_group_name" {
+  description = "Resource group whose Logic Apps the ledger's firewall lets in, by their own managed identities. Null (the default) is the SOAR stack's resource group, by the naming convention."
+  type        = string
+  default     = null
 }
 
 variable "short" {

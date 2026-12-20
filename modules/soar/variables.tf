@@ -34,6 +34,24 @@ variable "default_responder" {
   }
 }
 
+variable "defender_unified_actions" {
+  description = "Give Microsoft's UnifiedActions service principal Logic App Contributor on the SOAR resource group: the Defender portal's newer permission model for running playbooks. The service principal must already be in the tenant. Some tenants have it; where it is missing, `just defender-unified-actions` creates it (docs/defender.md). Set false to leave the role out."
+  type        = bool
+  default     = true
+  nullable    = false
+}
+
+variable "defender_unified_actions_object_id" {
+  description = "Object id, in this tenant, of Microsoft's UnifiedActions service principal. Left unset, it is looked up in Microsoft Entra ID, which the deploying identity must be allowed to read; set it when it is not."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.defender_unified_actions_object_id == null || can(regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", var.defender_unified_actions_object_id))
+    error_message = "defender_unified_actions_object_id must be an object id (a GUID)."
+  }
+}
+
 variable "dispatcher_allowed_caller_ips" {
   description = "Address ranges allowed to call the dispatcher's trigger. Empty (the default) leaves it open to any address, with the signed callback URL as the gate: Microsoft Sentinel calls from the AzureSentinel service tag, which is global and several hundred ranges long."
   type        = list(string)

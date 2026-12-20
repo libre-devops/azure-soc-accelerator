@@ -39,8 +39,9 @@ Built and checked offline; not yet applied to Azure.
   `soar-servicenow-oidc` (ServiceNow, signed in to with a managed identity) and `soar-jira` (Jira
   Cloud, through a small Forge app). ServiceNow signed in to with an OAuth client, and GitHub
   Issues, are to come as two more stacks on the same module.
-- The Logic Apps are Consumption first, as the cheapest way to run them. Running the same
-  definitions on Logic App Standard in an App Service Environment is to come.
+- The Logic Apps run on Consumption: the get-started tier, the cheapest way in, but not an
+  enterprise design. The enterprise tier, the same definitions on Logic App Standard in an App
+  Service Environment, is to come. See [Two tiers](#two-tiers).
 
 ## How it works
 
@@ -61,7 +62,8 @@ Built and checked offline; not yet applied to Azure.
 
 [modules/soar](modules/soar/README.md) has the design in full.
 [docs/servicenow.md](docs/servicenow.md) connects a ServiceNow instance, and
-[docs/jira.md](docs/jira.md) a Jira Cloud site.
+[docs/jira.md](docs/jira.md) a Jira Cloud site. [docs/defender.md](docs/defender.md) covers the
+Microsoft Defender portal, and the one step an admin runs there before the first SOAR apply.
 
 ![Libre DevOps - SOC Accelerator Diagram](docs/diagrams/export/soc-accelerator-SOC-Accelerator.svg)
 
@@ -71,7 +73,7 @@ An environment has the three numbered stacks and one SOAR stack.
 
 | Stack | What it deploys |
 | --- | --- |
-| `stacks/01-platform` | Resource group, the Microsoft Sentinel workspace with the `SocIncidents_CL` table, data collection endpoint and rule, the ledger storage account and table, a network security perimeter and its access log workspace |
+| `stacks/01-platform` | Resource group, the Microsoft Sentinel workspace with the `SocIncidents_CL` table, data collection endpoint and rule, the ledger storage account and table behind its firewall, and the diagnostic settings that send every log to the Sentinel workspace. Optional: a network security perimeter around the ledger |
 | `stacks/02-content` | Content Hub solutions, workbooks, data connectors, analytics rules and watchlists |
 | `stacks/03-observability` | A portal dashboard and Azure Monitor alerts over `SocIncidents_CL`, the Logic App run logs and `SentinelHealth` |
 | `stacks/soar-servicenow-oidc` | The whole SOAR, raising its tickets in ServiceNow and signing in to it with a managed identity |
@@ -96,15 +98,55 @@ in `dev`, the platform's resource group is `rg-ldo-uks-dev-001` and the Sentinel
 
 ![Libre DevOps - SOC Stacks Diagram](docs/diagrams/export/soc-accelerator-Stacks.svg)
 
+## Two tiers
+
+The same SOAR is meant to run on either of two kinds of Logic App. Only the first is built so far.
+
+| | Get started (built) | Enterprise (to come) |
+| --- | --- | --- |
+| Logic Apps | Consumption, on Microsoft's shared service | Logic App Standard, on an App Service Environment in your virtual network |
+| Cost | Each action that runs: next to nothing while no incident arrives | At least one Isolated v2 instance, around the clock |
+| Inbound | Public endpoints that take only Microsoft Entra ID sign-ins; the ledger behind a firewall that lets in only the SOAR's Logic Apps; the dispatcher open to any address, with its signed address as the gate | The dispatcher open only to Microsoft Sentinel's addresses; the ledger and the Logic Apps' own storage on private endpoints, with public access off |
+| Outbound | Microsoft's shared addresses for the region, which cannot be narrowed | Through your network: a network security group, and your own firewall |
+| Use it for | Learning, trials and small estates | An estate that needs its traffic on its own network |
+
+The get-started tier is the cheap way in, not an enterprise design. Its Logic Apps call out from
+addresses every Consumption Logic App in the region shares, so nothing on the network can tell them
+apart, and what keeps anyone else out is identity alone. Both tiers keep the same rules, which
+shrink what can be attacked without costing a working estate anything:
+
+- no storage account keys and no workspace keys, so the data is reached only by signing in with
+  Microsoft Entra ID;
+- every Logic App has its own managed identity, holding only the roles it needs, at the narrowest
+  scope that holds them, and no secret is stored;
+- each ticket identity can be assigned only in its own region, and only to the kind of resource its
+  Logic App runs on;
+- every log and metric goes to the one Sentinel workspace.
+
+Two options are off by default, in either tier, because an estate that does not use them already
+cannot simply turn them on:
+
+- `network_security_perimeter` puts the ledger in a network security perimeter: see below.
+- An Azure Monitor private link scope, for the enterprise tier, is to come. It changes how every
+  network that shares its DNS reaches Azure Monitor, so it joins a scope the estate already has, or
+  stays off.
+
 ## The network boundary
 
-No resource in the platform takes a key: every caller signs in with Microsoft Entra ID. The ledger
-is in a network security perimeter, in Enforced mode, which admits only managed identities from this
-subscription, and a caller still needs a data role on the table. A workspace onboarded to Microsoft
-Sentinel cannot join a perimeter, so it and the data collection endpoint stay on public endpoints.
-A second workspace, inside the perimeter, takes the perimeter's access logs and the ledger's own
-logs, since a member's logs reach only a destination in the same perimeter. An analytics rule cannot
-query that workspace: Sentinel refuses the rule when it is saved.
+No resource in the platform takes a key: every caller signs in with Microsoft Entra ID. The Sentinel
+workspace and the data collection endpoint stay on public endpoints, which take nothing that is not
+signed in. The ledger's storage account turns every network away, and lets in the SOAR's Logic Apps
+by their own managed identities, through a resource instance rule over the SOAR's resource group; a
+caller still needs a data role on the table. Every log goes to the one Sentinel workspace, the
+ledger's own storage logs included.
+
+`network_security_perimeter = true` puts the ledger in a network security perimeter instead, in
+Enforced mode, which lets in managed identities from this subscription. It comes with a cost. A
+workspace onboarded to Microsoft Sentinel cannot join a perimeter, and a member's logs reach only
+a destination in the same perimeter, so the perimeter brings a second workspace, inside it, for its
+access logs and the ledger's own logs. An analytics rule cannot query that workspace: Sentinel
+refuses the rule when it is saved. It is there for an estate that already runs its storage inside
+perimeters.
 
 ![Libre DevOps - SOC Network Boundary Diagram](docs/diagrams/export/soc-accelerator-Network-boundary.svg)
 
@@ -149,6 +191,7 @@ just check     # every stack and module formatted, initialised without its backe
 | `just diagrams` | Exports each page of the draw.io diagrams as an SVG, with podman (or `just container=docker diagrams`) |
 | `just clean` | Removes what Terraform and the recipes leave behind: `.terraform` folders, plan files, rendered definitions |
 | `just update-ldo-pwsh` | Installs LibreDevOpsHelpers, or updates it to the newest |
+| `just defender-unified-actions` | Adds Microsoft's UnifiedActions service principal to the signed-in tenant if it is missing, once per tenant: see [docs/defender.md](docs/defender.md) |
 | `just plan`, `just apply`, `just destroy` | Plans, applies or destroys a stack, or all of them in order: see below |
 
 The checks walk `stacks/*/` and `modules/*/`, so a new stack or module needs no change to the
@@ -289,14 +332,15 @@ with the diagram embedded, which GitHub shows and draw.io still opens.
 | --- | --- |
 | [SOC Accelerator](docs/diagrams/export/soc-accelerator-SOC-Accelerator.svg) | What each stack builds, where it sits, and the paths between them. |
 | [Incident to ticket](docs/diagrams/export/soc-accelerator-Incident-to-ticket.svg) | What happens to one incident, in order, and what the dispatcher decides. |
-| [Network boundary](docs/diagrams/export/soc-accelerator-Network-boundary.svg) | What reaches the platform, and what is refused. |
+| [Network boundary](docs/diagrams/export/soc-accelerator-Network-boundary.svg) | What reaches the platform by default, and what is refused. |
+| [Perimeter option](docs/diagrams/export/soc-accelerator-Perimeter-option.svg) | The ledger in a network security perimeter, when it is turned on, and the second workspace it brings. |
 | [Ticket sign-in](docs/diagrams/export/soc-accelerator-Ticket-sign-in.svg) | How a ticket Logic App signs in with no secret, and what keeps its identity in place. |
 | [Stacks](docs/diagrams/export/soc-accelerator-Stacks.svg) | The stacks of one environment, the order they run in, and the SOAR stacks to choose from. |
 
 ## Layout
 
 ```text
-stacks/01-platform/           the Sentinel workspace, data collection, the ledger and the perimeter
+stacks/01-platform/           the Sentinel workspace, data collection, the ledger, the optional perimeter
 stacks/02-content/            what raises incidents: solutions, rules, connectors, watchlists, workbooks
 stacks/03-observability/      the dashboard and the alerts
 stacks/soar-servicenow-oidc/  the SOAR for ServiceNow, signed in to with a managed identity
@@ -304,9 +348,9 @@ stacks/soar-jira/             the SOAR for Jira Cloud
 modules/soar/                 the SOAR itself: the Logic Apps, the identities and how Sentinel runs them
 modules/soar/workflows/       the Logic App definitions, as a module that creates nothing
 apps/jira/                    the Forge app that lets the Jira ticket Logic App sign in with its identity
-docs/                         connecting a ticket system
+docs/                         connecting a ticket system, and the Defender portal
 docs/diagrams/                the draw.io diagrams, and each page exported as an SVG
-scripts/                      rendering the definitions, deploying, renaming, and setting ServiceNow up
+scripts/                      rendering the definitions, deploying, renaming, and the one-time setup steps
 tests/                        the scenario tests for the definitions, and the scripts' tests
 .github/workflows/            CI, CodeQL, dependency review, Scorecard, and the manual deploy and destroy
 brand.toml                    the names the estate goes by, which just rebrand changes
