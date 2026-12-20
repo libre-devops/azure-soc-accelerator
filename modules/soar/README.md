@@ -292,6 +292,8 @@ Like the dispatcher's, intake's trigger is open to any address by default, with 
 the gate, and `intake_allowed_caller_ips` narrows it (for action groups, to the ranges of the
 `ActionGroup` service tag). An action group can also sign its calls with a managed identity, which
 would let intake take a Microsoft Entra ID token instead; that is in preview, and not used here.
+[docs/intake-secure-webhook.md](../../docs/intake-secure-webhook.md) shows how to do the same now
+with a secure webhook, and switch the signed URL off.
 
 A failed intake run is reported by `03-observability`, as "A ticket could not be raised"
 ([When something fails](#when-something-fails)).

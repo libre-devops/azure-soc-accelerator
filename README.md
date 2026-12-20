@@ -132,6 +132,8 @@ instead, follow [docs/jira.md](docs/jira.md), and name it before each recipe, as
 [docs/servicenow.md](docs/servicenow.md) connects a ServiceNow instance, and
 [docs/jira.md](docs/jira.md) a Jira Cloud site. [docs/defender.md](docs/defender.md) covers the
 Microsoft Defender portal, and the one step an admin runs there before the first SOAR apply.
+[docs/intake-secure-webhook.md](docs/intake-secure-webhook.md) shows how to switch off intake's
+signed URL, and have the action group sign in instead.
 
 ![Libre DevOps - SOC Accelerator Diagram](docs/diagrams/export/soc-accelerator-SOC-Accelerator.svg)
 

@@ -178,7 +178,9 @@ the SOC. The URL changes if intake is recreated, so apply this stack again after
 Each action group also has a system-assigned managed identity, an Azure Monitor preview that needs
 api-version 2024-10-01-preview or later (`action_group_api_version`). Nothing uses it yet: once it is
 generally available, intake can take the action group's Microsoft Entra ID token in place of the
-signed URL, and the URL the action group gives back will open nothing on its own.
+signed URL, and the URL the action group gives back will open nothing on its own. An estate that
+wants that now can use a secure webhook instead:
+[docs/intake-secure-webhook.md](../../docs/intake-secure-webhook.md) shows how.
 
 The four SOC health alerts: the tables each reads, and the action group that emails and raises a ticket through intake.
 
