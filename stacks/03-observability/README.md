@@ -3,17 +3,41 @@
 The SOC's own health, watched from outside the Logic Apps. If a Logic App breaks, something that does
 not depend on a Logic App has to say so, so this stack builds two things that run in Azure itself:
 
-- a shared Azure portal dashboard over `SocIncidents_CL`, keyed on the correlation id;
+- a shared Azure portal dashboard that pins every resource in the estate and reads `SocIncidents_CL`,
+  keyed on the correlation id, beside the platform's own metrics and logs;
 - four Azure Monitor log search alerts (scheduled query rules), all sent to one action group.
 
 It runs after `01-platform`, whose resource group and Microsoft Sentinel workspace it finds by name,
 and it puts its resources in that resource group. It reads the run logs the SOAR stack sends to the
-same workspace, but every query names only tables, so it applies with or without a SOAR stack.
+same workspace, and finds the SOAR stack's resources through Azure Resource Graph, but it needs
+nothing from a SOAR stack, so it applies with or without one. `just apply all` takes it last, after
+the SOAR, so its first apply pins the SOAR's resources too.
 
 ## The dashboard
 
-`dshbrd-<short>-<loc>-<env>-001`, titled "SOC health (<env>)". Every tile is a Log Analytics query
-over the Sentinel workspace; the query behind each one is in `queries/`.
+`dshbrd-<short>-<loc>-<env>-001`, titled "SOC health (<env>)": 18 columns wide, a header, four
+sections, and the journey tile at the foot. The Log Analytics tiles run the queries in `queries/`
+over the Sentinel workspace, each over its own time range. The metric charts follow the dashboard's
+time range, 24 hours in UTC unless it is changed in the portal ("dashboard" below).
+
+### Estate
+
+A tile for every resource in the platform and SOAR resource groups, nine to a row, each opening its
+resource: the workspace and Microsoft Sentinel, the data collection endpoint and rule, the ledger's
+storage account, this stack's action group and alert rules, then the Logic Apps in the order an
+incident meets them (dispatcher, responders, ticket, sync, sweep), their identity and their API
+connections. Two kinds are left out: the dashboard itself, and the workbooks, whose resource names
+are GUIDs; the inventory lists those by title.
+
+The tiles are the resources Resource Graph found when the stack was last applied, and the
+`pinned_resource_ids` output lists them. Apply the stack again after adding or removing a SOAR
+stack, a responder or a ticket system, and the tiles follow. Under them, "Every resource in the
+estate" is a Resource Graph query that runs each time the dashboard loads, so it is never out of
+date: each resource's state (a Logic App's Enabled or Disabled), whether it takes traffic from
+public networks (with the storage firewall's default action), whether access keys or local
+authentication are still on, and its identity.
+
+### Incidents
 
 | Tile | What it shows | Time range |
 | --- | --- | --- |
@@ -23,9 +47,33 @@ over the Sentinel workspace; the query behind each one is in `queries/`.
 | Claims that never finished | Incidents whose latest row is `claimed` or `dispatched` and older than the grace period. Should be empty. | `open_item_lookback` |
 | Minutes from incident to ticket, by responder | Median and 95th percentile wait from Sentinel creating the incident to the ticket being opened. | 7 days |
 | Failures by Logic App | `failed` rows, by the Logic App that wrote them and the reason it gave. | 7 days |
-| Logic App runs that failed | Runs that ended Failed, TimedOut or Aborted, from the Logic Apps' own diagnostics. | 1 day |
-| Sentinel automation that did not succeed | `SentinelHealth` rows for automation rules and playbooks with any status but Success. | 1 day |
-| One incident's journey | Every `SocIncidents_CL` row and every Logic App run for one correlation id, oldest first. | 30 days |
+
+### Automation
+
+| Tile | What it shows | Time range |
+| --- | --- | --- |
+| Runs by Logic App | Every Logic App that finished a run: runs, succeeded, failed, cancelled, its last run and its last failure, from the Logic Apps' own diagnostics. A Logic App added later shows without a change here. | 1 day |
+| Logic App runs that failed | Runs that ended Failed, TimedOut or Aborted, with the error code and the correlation id. Should be empty. | 1 day |
+| Runs started, Runs failed, Billable executions, by Logic App | Azure Monitor metrics, a line for each Logic App. Metrics arrive within minutes, ahead of the diagnostics; billable executions are what a Consumption Logic App is charged for. Left out until a SOAR stack has been applied. | dashboard |
+| Sentinel automation that did not succeed | `SentinelHealth` rows for automation rules and playbooks with any status but Success. Should be empty. | 1 day |
+| Ledger requests, by outcome | The ledger's own request log (`StorageTableLogs`). "Refused by design" is the ledger's concurrency answer: a 409 on an insert is a second claim for an incident already claimed, a 412 a row version that moved on, and the Logic Apps read the row back and settle both. "Failed" should be empty: an `AuthorizationFailure` means a Logic App's identity lost its role, or the firewall stopped letting it in. | 1 day |
+| Ledger table requests, by response type | The table service's transactions metric, split by response type. | dashboard |
+
+### Data in
+
+| Tile | What it shows | Time range |
+| --- | --- | --- |
+| Rows the data collection rule took in, dropped and could not transform | The rule's metrics. Rows dropped and transformation errors should stay at nought. | dashboard |
+| Requests to the data collection rule, by response code | Every Logs Ingestion API call sent through the data collection endpoint, by HTTP response code: 204 is accepted, anything else refused. The endpoint has no metrics of its own, so this is where it shows. | dashboard |
+| Billable megabytes per day, by table | From `Usage`: what the daily cap and the bill are spent on. | 7 days |
+| Custom tables | Every `_CL` table: rows in the last day, the newest row, minutes since it arrived, and billable megabytes in the last day. A table that has gone quiet stays listed with nought rows. | 7 days |
+| Rows the data collection rule refused | The rule's own error log (`DCRLogErrors`): a caller with no role on the rule, a row that does not match the stream, a transformation that failed. Should be empty. | 7 days |
+| Workspace warnings and errors | What the workspace records about itself (`_LogOperation`): the daily cap reached, ingestion throttled, a query that failed. Should be empty; a daily cap warning means rows were dropped until the next reset. | 7 days |
+
+### One incident's journey
+
+Every `SocIncidents_CL` row and every Logic App run for one correlation id, oldest first, over 30
+days.
 
 The journey tile ships with a placeholder correlation id and returns nothing until it is edited:
 open the tile's query, put a correlation id from any other tile in place of
@@ -76,6 +124,12 @@ warning and no rows rather than an error. The `datatable` columns must keep the 
 has (`IncidentNumber` is `int` in both `SocIncidents_CL` and `SecurityIncident`), or the union splits
 the column in two.
 
+One query is the exception: `custom-tables.kql` reads every `_CL` table through a wildcard, which
+takes neither `isfuzzy` (Log Analytics refuses it with a wildcard) nor a `datatable` leg (which hides
+the wildcard's tables). It always resolves, because `01-platform` creates `SocIncidents_CL` before
+any row arrives, and no alert runs it. The estate inventory is a Resource Graph query rather than
+Log Analytics, so it is written in `main.tf`, where the resource group names are filled in.
+
 ## Variables
 
 | Variable | Default | Meaning |
@@ -91,6 +145,8 @@ the column in two.
 | `alert_logic_app_run_failed_enabled` | `true` | Run "A Logic App run failed". |
 | `alert_sentinel_health_enabled` | `true` | Run "Sentinel could not run a playbook or rule". |
 | `dashboard_api_version` | `2025-04-01-preview` | api-version for the dashboard. |
+| `resource_graph_api_version` | `2024-04-01` | api-version for the Resource Graph query that finds the resources to pin. |
+| `soar_resource_group_name` | `null` | The SOAR stack's resource group, whose resources are pinned beside the platform's. Null is the naming convention's; set it to the same value as `01-platform`'s. |
 | `short`, `loc`, `location` | `ldo`, `uks`, `uksouth` | Names and region. The environment is the Terraform workspace. |
 | `cost_centre`, `owner`, `deployed_branch`, `deployed_repo` | `soc`, `soc`, `local`, `azure-soc-accelerator` | Tags. |
 
@@ -108,5 +164,6 @@ Azure retail price list for Azure Monitor alerts in UK South, read on 19 Decembe
 | 1 minute (not offered here) | about £2.29 (USD 3.00) |
 
 All four alerts at the default frequency come to about £1.53 (USD 2.00) a month. The price list
-has meters only for these four frequencies. The dashboard has no meter of its own, and the action
-group's emails are billed separately as notifications.
+has meters only for these four frequencies. The dashboard has no meter of its own, and neither its
+Resource Graph query nor its queries of Analytics tables are charged. The action group's emails are
+billed separately as notifications.

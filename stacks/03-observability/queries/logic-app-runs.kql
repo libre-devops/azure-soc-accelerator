@@ -1,0 +1,22 @@
+// Every Logic App that finished a run in the time range, from the Logic Apps' own runtime
+// diagnostics: runs, how many succeeded, how many failed (Failed, TimedOut or Aborted), how many were
+// cancelled, and when each last ran and last failed. It is read from the workspace when the tile
+// loads, so a Logic App added later shows without any change here.
+//
+// The empty datatable gives the union a typed leg, so the query returns no rows rather than an error
+// while AzureDiagnostics, or its Logic Apps columns, do not exist yet.
+let LogicAppEvents = union isfuzzy=true
+    (datatable (TimeGenerated: datetime, ResourceProvider: string, Category: string, OperationName: string, status_s: string, resource_workflowName_s: string) []),
+    (AzureDiagnostics | where ResourceProvider == "MICROSOFT.LOGIC");
+LogicAppEvents
+| where Category == "WorkflowRuntime"
+| where OperationName has "workflowRunCompleted"
+| summarize
+    Runs = count(),
+    Succeeded = countif(status_s == "Succeeded"),
+    Failed = countif(status_s in ("Failed", "TimedOut", "Aborted")),
+    Cancelled = countif(status_s == "Cancelled"),
+    LastRun = max(TimeGenerated),
+    LastFailure = maxif(TimeGenerated, status_s in ("Failed", "TimedOut", "Aborted"))
+    by LogicApp = resource_workflowName_s
+| order by Failed desc, LogicApp asc

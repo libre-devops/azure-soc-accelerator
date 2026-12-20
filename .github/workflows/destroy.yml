@@ -10,7 +10,7 @@ on:
       stack:
         description: The stack to destroy, or all of them in reverse order. soar is the one the next box names.
         type: choice
-        options: [all, soar, observability, content, platform]
+        options: [all, observability, soar, content, platform]
         default: all
       soar:
         description: The SOAR the environment has, which all and soar take.
@@ -75,8 +75,8 @@ jobs:
         id: terraform
         run: echo "version=$(tr -d '[:space:]' < .terraform-version)" >> "$GITHUB_OUTPUT"
 
-      # The stacks, by name, in the order they are taken. all is the numbered stacks and the one SOAR
-      # the environment has, the SOAR first and the platform last, since the SOAR reads the platform.
+      # The stacks, by name, in the order they are taken. all is the deploy's order the other way round:
+      # the dashboard and alerts first, then the SOAR, and the platform last, since the SOAR reads it.
       - name: Work out the stacks
         id: stacks
         env:
@@ -84,7 +84,7 @@ jobs:
           SOAR: soar-${{ inputs.soar }}
         run: |
           case "$STACK" in
-            all) stacks="[\"$SOAR\",\"observability\",\"content\",\"platform\"]" ;;
+            all) stacks="[\"observability\",\"$SOAR\",\"content\",\"platform\"]" ;;
             soar) stacks="[\"$SOAR\"]" ;;
             *) stacks="[\"$STACK\"]" ;;
           esac

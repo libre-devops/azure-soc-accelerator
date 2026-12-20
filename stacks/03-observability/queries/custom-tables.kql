@@ -1,0 +1,32 @@
+// Every custom log table (the _CL tables) in the workspace: rows in the last day, the newest row, how
+// many minutes ago the newest row was received, and the billable megabytes the table took in over
+// the last day. A table that has gone quiet stays on the list with no rows in the last day, as long
+// as it had a row inside the tile's time range, so the time range is longer than a day.
+//
+// The wildcard union takes no typed datatable leg and no isfuzzy, unlike the other queries: Log
+// Analytics rejects isfuzzy with a wildcard, and a datatable leg hides the wildcard's tables. It
+// always resolves here, because 01-platform creates SocIncidents_CL before any row arrives.
+// _TimeReceived is read rather than ingestion_time(), which a wildcard union does not carry.
+let Day = 1d;
+let Rows = union withsource=Table *_CL
+    | summarize
+        RowsLastDay = countif(TimeGenerated > ago(Day)),
+        NewestRow = max(TimeGenerated),
+        NewestReceived = max(_TimeReceived)
+        by Table;
+let Billable = union isfuzzy=true
+        (datatable (TimeGenerated: datetime, DataType: string, Quantity: real, IsBillable: bool) []),
+        (Usage)
+    | where TimeGenerated > ago(Day)
+    | where IsBillable
+    | where DataType endswith "_CL"
+    | summarize BillableMB = sum(Quantity) by Table = DataType;
+Rows
+| join kind=leftouter Billable on Table
+| project
+    Table,
+    RowsLastDay,
+    NewestRow,
+    MinutesSinceLastRow = datetime_diff("minute", now(), NewestReceived),
+    BillableMBLastDay = round(coalesce(BillableMB, 0.0), 3)
+| order by Table asc

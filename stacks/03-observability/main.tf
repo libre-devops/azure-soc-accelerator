@@ -1,7 +1,9 @@
-# The SOC's own health, watched from outside the Logic Apps: a portal dashboard over SocIncidents_CL,
-# keyed on the correlation id, and Azure Monitor alerts that run in Azure Monitor rather than in a
-# Logic App, so a broken Logic App cannot silence them. Every query names only tables, so the stack
-# needs 01-platform's workspace and nothing from the SOAR stacks.
+# The SOC's own health, watched from outside the Logic Apps: a portal dashboard that pins every
+# resource in the estate and reads SocIncidents_CL, keyed on the correlation id, beside the platform's
+# metrics and logs; and Azure Monitor alerts that run in Azure Monitor rather than in a Logic App, so
+# a broken Logic App cannot silence them. Every query names only tables, and the dashboard finds the
+# SOAR stack's resources through Azure Resource Graph, so the stack needs 01-platform and nothing from
+# the SOAR stacks. It is applied after the SOAR, so its first apply pins the SOAR's resources too.
 
 module "tags" {
   source  = "libre-devops/tags/azurerm"
@@ -51,15 +53,21 @@ locals {
   }
 
   query_files = [
+    "custom-tables",
+    "dcr-errors",
     "decisions-over-time",
     "failures",
     "incident-journey",
     "incidents-over-time",
     "incidents-without-ticket",
+    "ingestion-by-table",
+    "ledger-requests",
     "logic-app-failed-runs",
+    "logic-app-runs",
     "sentinel-health",
     "time-to-ticket",
     "unfinished-claims",
+    "workspace-operations",
   ]
 
   queries = {
@@ -199,23 +207,241 @@ module "alert_rule_reader" {
 }
 
 locals {
+  # The dashboard's pins: a tile that opens the resource, for every resource in the platform and
+  # SOAR resource groups when the stack is applied. This stack's own action group and alert rules
+  # are added by name, so they are pinned on the first apply too, before Resource Graph has them.
+  # Left out: the dashboard itself, and workbooks, whose resource names are GUIDs (the inventory
+  # tile lists them by title).
+  own_resources = concat(
+    [{
+      id   = "${local.upstream.platform_rg_id}/providers/Microsoft.Insights/actionGroups/${local.action_group_name}"
+      name = local.action_group_name
+      type = "microsoft.insights/actiongroups"
+    }],
+    [for name in keys(local.alert_rules) : {
+      id   = "${local.upstream.platform_rg_id}/providers/Microsoft.Insights/scheduledQueryRules/${name}"
+      name = name
+      type = "microsoft.insights/scheduledqueryrules"
+    }],
+  )
+
+  own_resource_ids = [for r in local.own_resources : lower(r.id)]
+  unpinned_types   = ["microsoft.portal/dashboards", "microsoft.insights/workbooks"]
+
+  discovered_resources = [
+    for r in local.upstream.estate : { id = r.id, name = r.name, type = lower(r.type) }
+    if !contains(local.unpinned_types, lower(r.type)) && !contains(local.own_resource_ids, lower(r.id))
+  ]
+
+  # The order of the pins: the data path, this stack's alerting, then the automation, with the Logic
+  # Apps in the order an incident meets them. A type not listed goes last.
+  pin_rank = {
+    "microsoft.operationalinsights/workspaces"         = 10
+    "microsoft.operationsmanagement/solutions"         = 11
+    "microsoft.insights/datacollectionendpoints"       = 20
+    "microsoft.insights/datacollectionrules"           = 21
+    "microsoft.storage/storageaccounts"                = 30
+    "microsoft.insights/privatelinkscopes"             = 40
+    "microsoft.network/privateendpoints"               = 41
+    "microsoft.insights/actiongroups"                  = 50
+    "microsoft.insights/scheduledqueryrules"           = 51
+    "microsoft.logic/workflows"                        = 60
+    "microsoft.managedidentity/userassignedidentities" = 70
+    "microsoft.web/connections"                        = 71
+  }
+
+  workflow_rank = { dispatcher = 1, responder = 2, ticket = 3, sync = 4, sweep = 5 }
+
+  pins_by_key = {
+    for r in concat(local.own_resources, local.discovered_resources) : format(
+      "%02d-%d-%s",
+      lookup(local.pin_rank, r.type, 90),
+      r.type == "microsoft.logic/workflows" ? try(local.workflow_rank[regex("-(dispatcher|responder|ticket|sync|sweep)(?:-[a-z0-9-]+)?$", lower(r.name))[0]], 9) : 0,
+      lower(r.id),
+    ) => r
+  }
+
+  pinned           = [for k in sort(keys(local.pins_by_key)) : local.pins_by_key[k]]
+  pinned_workflows = [for r in local.pinned : r if r.type == "microsoft.logic/workflows"]
+
+  # Nine resource tiles of two columns to a row.
+  pins_per_row = 9
+  pin_rows     = ceil(length(local.pinned) / local.pins_per_row)
+
+  pin_parts = [
+    for i, r in local.pinned : {
+      row = floor(i / local.pins_per_row)
+      x   = (i % local.pins_per_row) * 2
+      metadata = {
+        inputs = [{ name = "id", value = r.id }]
+        type   = "Extension/HubsExtension/PartType/ResourcePart"
+        asset  = { idInputName = "id" }
+      }
+    }
+  ]
+
+  # Every resource in the two resource groups, read from Azure Resource Graph each time the tile
+  # loads, so it is never out of date: its state, whether it takes traffic from public networks,
+  # whether access keys or local authentication are still on, and its identity. Workbooks are listed
+  # by title.
+  inventory_query = <<-KQL
+    resources
+    | where subscriptionId =~ '${local.subscription_id}'
+    | where resourceGroup in~ ('${local.platform_rg_name}', '${local.soar_rg_name}')
+    | extend Title = coalesce(tostring(properties.displayName), name)
+    | extend State = iff(type =~ 'microsoft.logic/workflows', tostring(properties.state), tostring(properties.provisioningState))
+    | extend PublicNetworkAccess = case(
+        type =~ 'microsoft.operationalinsights/workspaces', strcat('Ingestion ', tostring(properties.publicNetworkAccessForIngestion), ', query ', tostring(properties.publicNetworkAccessForQuery)),
+        type =~ 'microsoft.insights/datacollectionendpoints', tostring(properties.networkAcls.publicNetworkAccess),
+        type =~ 'microsoft.storage/storageaccounts', strcat(tostring(properties.publicNetworkAccess), ', firewall default ', tostring(properties.networkAcls.defaultAction)),
+        tostring(properties.publicNetworkAccess))
+    | extend KeysOrLocalAuth = case(
+        type =~ 'microsoft.storage/storageaccounts', iff(tobool(properties.allowSharedKeyAccess) == false, 'Off', 'On'),
+        type =~ 'microsoft.operationalinsights/workspaces', iff(tobool(properties.features.disableLocalAuth) == true, 'Off', 'On'),
+        '')
+    | extend Identity = tostring(identity.type)
+    | project id, Title, type, resourceGroup, location, State, PublicNetworkAccess, KeysOrLocalAuth, Identity
+    | order by resourceGroup asc, type asc, Title asc
+  KQL
+
+  # In the ArgQueryGridTile form of the dashboards Microsoft publishes in its sql-server-samples
+  # repository (azure-arc/dashboard).
+  inventory_metadata = {
+    inputs = [
+      { name = "chartType", isOptional = true },
+      { name = "isShared", isOptional = true },
+      { name = "queryId", isOptional = true },
+      { name = "formatResults", value = true, isOptional = true },
+      { name = "partTitle", value = "Every resource in the estate", isOptional = true },
+      { name = "queryScope", value = { scope = 0, values = [] }, isOptional = true },
+      { name = "query", value = local.inventory_query, isOptional = true },
+    ]
+    type     = "Extension/HubsExtension/PartType/ArgQueryGridTile"
+    settings = {}
+    partHeader = {
+      title    = "Every resource in the estate"
+      subtitle = "Read live from Azure Resource Graph: state, public network access, access keys or local authentication, and identity"
+    }
+  }
+
+  # Azure Monitor metric charts, in the MonitorChartPart form of the dashboard the Azure Developer CLI
+  # templates deploy. They follow the dashboard's time range, 24 hours unless it is changed in the
+  # portal. aggregationType is the portal's: 1 is the total, 7 the count. The data collection
+  # endpoint has no metrics of its own; what is sent through it is counted on the rule.
+  metric_charts = {
+    dcr_rows = {
+      title    = "Rows the data collection rule took in, dropped and could not transform"
+      split_by = null
+      metrics = [
+        { id = local.upstream.dcr_id, namespace = "microsoft.insights/datacollectionrules", name = "RowsReceived_Count", aggregation = 1, label = "Rows received" },
+        { id = local.upstream.dcr_id, namespace = "microsoft.insights/datacollectionrules", name = "RowsDropped_Count", aggregation = 1, label = "Rows dropped" },
+        { id = local.upstream.dcr_id, namespace = "microsoft.insights/datacollectionrules", name = "TransformationErrors_Count", aggregation = 7, label = "Transformation errors" },
+      ]
+    }
+
+    dcr_requests = {
+      title    = "Requests to the data collection rule, by response code"
+      split_by = "ResponseCode"
+      metrics = [
+        { id = local.upstream.dcr_id, namespace = "microsoft.insights/datacollectionrules", name = "ApiCallReceived_Count", aggregation = 7, label = "Requests" },
+      ]
+    }
+
+    ledger_transactions = {
+      title    = "Ledger table requests, by response type"
+      split_by = "ResponseType"
+      metrics = [
+        { id = local.upstream.ledger_table_service_id, namespace = "microsoft.storage/storageaccounts/tableservices", name = "Transactions", aggregation = 1, label = "Requests" },
+      ]
+    }
+
+    logic_app_runs_started = {
+      title    = "Runs started, by Logic App"
+      split_by = null
+      metrics = [
+        for w in local.pinned_workflows : { id = w.id, namespace = "microsoft.logic/workflows", name = "RunsStarted", aggregation = 1, label = trimprefix(w.name, local.workflow_name_prefix) }
+      ]
+    }
+
+    logic_app_runs_failed = {
+      title    = "Runs failed, by Logic App"
+      split_by = null
+      metrics = [
+        for w in local.pinned_workflows : { id = w.id, namespace = "microsoft.logic/workflows", name = "RunsFailed", aggregation = 1, label = trimprefix(w.name, local.workflow_name_prefix) }
+      ]
+    }
+
+    logic_app_billable = {
+      title    = "Billable executions, by Logic App"
+      split_by = null
+      metrics = [
+        for w in local.pinned_workflows : { id = w.id, namespace = "microsoft.logic/workflows", name = "TotalBillableExecutions", aggregation = 1, label = trimprefix(w.name, local.workflow_name_prefix) }
+      ]
+    }
+  }
+
+  metric_metadata = {
+    for key, c in local.metric_charts : key => {
+      inputs = [
+        {
+          name = "options"
+          value = {
+            chart = merge(
+              {
+                metrics = [
+                  for m in c.metrics : {
+                    resourceMetadata    = { id = m.id }
+                    name                = m.name
+                    aggregationType     = m.aggregation
+                    namespace           = m.namespace
+                    metricVisualization = { displayName = m.label }
+                  }
+                ]
+                title     = c.title
+                titleKind = 2
+                visualization = {
+                  chartType           = 2
+                  legendVisualization = { isVisible = true, position = 2, hideSubtitle = false }
+                  axisVisualization   = { x = { isVisible = true, axisType = 2 }, y = { isVisible = true, axisType = 1 } }
+                }
+              },
+              [for d in compact([c.split_by]) : { grouping = { dimension = d, sort = 2, top = 10 } }]...
+            )
+          }
+        },
+        { name = "sharedTimeRange", isOptional = true },
+      ]
+      type     = "Extension/HubsExtension/PartType/MonitorChartPart"
+      settings = {}
+    }
+  }
+
   # Log Analytics query tiles, in the LogsDashboardPart form of the dashboards Microsoft publishes in
-  # its azure-quickstart-templates repository (machine-learning-workspace-monitoring-dashboard). The
-  # grid is 18 columns wide: a Markdown header, then two tiles of 9 to a row, then the journey tile
-  # across the whole width.
+  # its azure-quickstart-templates repository (machine-learning-workspace-monitoring-dashboard). Each
+  # keeps its own time range.
   chart_tiles = {
     incidents_over_time = {
       title      = "Incidents received and tickets opened"
       query      = local.queries.incidents_over_time
       time_range = "P1D"
-      position   = { x = 0, y = 2, colSpan = 9, rowSpan = 4 }
+      chart      = "Line"
+      y_axis     = { name = "Count", type = "long" }
     }
 
     decisions_over_time = {
       title      = "Decisions, and tickets by responder"
       query      = local.queries.decisions_over_time
       time_range = "P1D"
-      position   = { x = 9, y = 2, colSpan = 9, rowSpan = 4 }
+      chart      = "Line"
+      y_axis     = { name = "Count", type = "long" }
+    }
+
+    ingestion_by_table = {
+      title      = "Billable megabytes per day, by table"
+      query      = local.queries.ingestion_by_table
+      time_range = "P7D"
+      chart      = "StackedColumn"
+      y_axis     = { name = "MB", type = "real" }
     }
   }
 
@@ -225,140 +451,288 @@ locals {
       title      = "Incidents with no ticket"
       query      = local.queries.incidents_without_ticket
       time_range = var.open_item_lookback
-      position   = { x = 0, y = 6, colSpan = 9, rowSpan = 4 }
     }
 
     unfinished_claims = {
       title      = "Claims that never finished"
       query      = local.queries.unfinished_claims
       time_range = var.open_item_lookback
-      position   = { x = 9, y = 6, colSpan = 9, rowSpan = 4 }
     }
 
     time_to_ticket = {
       title      = "Minutes from incident to ticket, by responder"
       query      = local.queries.time_to_ticket
       time_range = "P7D"
-      position   = { x = 0, y = 10, colSpan = 9, rowSpan = 4 }
     }
 
     failures = {
       title      = "Failures by Logic App"
       query      = local.queries.failures
       time_range = "P7D"
-      position   = { x = 9, y = 10, colSpan = 9, rowSpan = 4 }
+    }
+
+    logic_app_runs = {
+      title      = "Runs by Logic App"
+      query      = local.queries.logic_app_runs
+      time_range = "P1D"
     }
 
     logic_app_failed_runs = {
       title      = "Logic App runs that failed"
       query      = local.queries.logic_app_failed_runs
       time_range = "P1D"
-      position   = { x = 0, y = 14, colSpan = 9, rowSpan = 4 }
     }
 
     sentinel_health = {
       title      = "Sentinel automation that did not succeed"
       query      = local.queries.sentinel_health
       time_range = "P1D"
-      position   = { x = 9, y = 14, colSpan = 9, rowSpan = 4 }
+    }
+
+    ledger_requests = {
+      title      = "Ledger requests, by outcome"
+      query      = local.queries.ledger_requests
+      time_range = "P1D"
+    }
+
+    custom_tables = {
+      title      = "Custom tables"
+      query      = local.queries.custom_tables
+      time_range = "P7D"
+    }
+
+    dcr_errors = {
+      title      = "Rows the data collection rule refused"
+      query      = local.queries.dcr_errors
+      time_range = "P7D"
+    }
+
+    workspace_operations = {
+      title      = "Workspace warnings and errors"
+      query      = local.queries.workspace_operations
+      time_range = "P7D"
     }
 
     incident_journey = {
       title      = "One incident's journey (edit the query)"
       query      = local.queries.incident_journey
       time_range = "P30D"
-      position   = { x = 0, y = 18, colSpan = 18, rowSpan = 6 }
     }
   }
 
-  header_part = {
-    position = { x = 0, y = 0, colSpan = 18, rowSpan = 2 }
-    metadata = {
+  chart_metadata = {
+    for key, t in local.chart_tiles : key => {
+      inputs = [
+        { name = "resourceTypeMode", isOptional = true },
+        { name = "ComponentId", isOptional = true },
+        { name = "Scope", value = { resourceIds = [local.upstream.workspace_id] }, isOptional = true },
+        { name = "PartId", value = uuidv5("url", "${local.dashboard_name}/${key}"), isOptional = true },
+        { name = "Version", value = "2.0", isOptional = true },
+        { name = "TimeRange", value = t.time_range, isOptional = true },
+        { name = "DashboardId", isOptional = true },
+        { name = "DraftRequestParameters", isOptional = true },
+        { name = "Query", value = t.query, isOptional = true },
+        { name = "ControlType", value = "FrameControlChart", isOptional = true },
+        { name = "SpecificChart", value = t.chart, isOptional = true },
+        { name = "PartTitle", value = t.title, isOptional = true },
+        {
+          name = "Dimensions"
+          value = {
+            xAxis       = { name = "TimeGenerated", type = "datetime" }
+            yAxis       = [t.y_axis]
+            splitBy     = [{ name = "Series", type = "string" }]
+            aggregation = "Sum"
+          }
+          isOptional = true
+        },
+        { name = "LegendOptions", value = { isEnabled = true, position = "Bottom" }, isOptional = true },
+        { name = "IsQueryContainTimeRange", value = false, isOptional = true },
+      ]
+      type = "Extension/Microsoft_OperationsManagementSuite_Workspace/PartType/LogsDashboardPart"
+      settings = {
+        content = {
+          PartTitle               = t.title
+          IsQueryContainTimeRange = false
+        }
+      }
+    }
+  }
+
+  grid_metadata = {
+    for key, t in local.grid_tiles : key => {
+      inputs = [
+        { name = "resourceTypeMode", isOptional = true },
+        { name = "ComponentId", isOptional = true },
+        { name = "Scope", value = { resourceIds = [local.upstream.workspace_id] }, isOptional = true },
+        { name = "PartId", value = uuidv5("url", "${local.dashboard_name}/${key}"), isOptional = true },
+        { name = "Version", value = "2.0", isOptional = true },
+        { name = "TimeRange", value = t.time_range, isOptional = true },
+        { name = "DashboardId", isOptional = true },
+        { name = "DraftRequestParameters", isOptional = true },
+        { name = "Query", value = t.query, isOptional = true },
+        { name = "ControlType", value = "AnalyticsGrid", isOptional = true },
+        { name = "SpecificChart", isOptional = true },
+        { name = "PartTitle", value = t.title, isOptional = true },
+        { name = "Dimensions", isOptional = true },
+        { name = "LegendOptions", isOptional = true },
+        { name = "IsQueryContainTimeRange", value = false, isOptional = true },
+      ]
+      type = "Extension/Microsoft_OperationsManagementSuite_Workspace/PartType/LogsDashboardPart"
+      settings = {
+        content = {
+          PartTitle               = t.title
+          IsQueryContainTimeRange = false
+        }
+      }
+    }
+  }
+
+  header_metadata = {
+    inputs = []
+    type   = "Extension/HubsExtension/PartType/MarkdownPart"
+    settings = {
+      content = {
+        content        = "The estate first: a tile for every resource in the platform and SOAR resource groups, as they were when this dashboard was last applied, and under them an inventory read live. Then the incidents, the automation and the data coming in. Every step an incident takes writes a row to SocIncidents_CL, keyed on its correlation id (the Microsoft Sentinel incident's resource name). A tile named for a problem should be empty. To follow one incident, open the journey tile's query at the foot, put a correlation id from any tile in place of the placeholder and run it; Terraform puts the placeholder back on its next apply."
+        title          = "SOC health"
+        subtitle       = local.env
+        markdownSource = 1
+      }
+    }
+  }
+
+  sections = {
+    estate = {
+      title    = "Estate"
+      subtitle = "Every resource in the platform and SOAR resource groups: each tile opens its resource"
+    }
+    incidents = {
+      title    = "Incidents"
+      subtitle = "Each incident's way to a ticket, from SocIncidents_CL: the second and third tiles should be empty"
+    }
+    automation = {
+      title    = "Automation"
+      subtitle = "The Logic Apps, Microsoft Sentinel's automation rules and playbooks, and the ledger"
+    }
+    data_in = {
+      title    = "Data in"
+      subtitle = "What reaches the workspace through the data collection endpoint and rule, and what the workspace takes in"
+    }
+  }
+
+  section_metadata = {
+    for key, s in local.sections : key => {
       inputs = []
       type   = "Extension/HubsExtension/PartType/MarkdownPart"
       settings = {
         content = {
-          content        = "Every step an incident takes writes a row to SocIncidents_CL, keyed on its correlation id (the Microsoft Sentinel incident's resource name). The top row is volume. The middle rows are work that is stuck or failing, and each should be empty. To follow one incident, open the journey tile's query, put a correlation id from any tile in place of the placeholder and run it. Terraform puts the placeholder back on its next apply."
-          title          = "SOC health"
-          subtitle       = local.env
+          content        = ""
+          title          = s.title
+          subtitle       = s.subtitle
           markdownSource = 1
         }
       }
     }
   }
 
-  chart_parts = [
-    for key, t in local.chart_tiles : {
-      position = t.position
-      metadata = {
-        inputs = [
-          { name = "resourceTypeMode", isOptional = true },
-          { name = "ComponentId", isOptional = true },
-          { name = "Scope", value = { resourceIds = [local.upstream.workspace_id] }, isOptional = true },
-          { name = "PartId", value = uuidv5("url", "${local.dashboard_name}/${key}"), isOptional = true },
-          { name = "Version", value = "2.0", isOptional = true },
-          { name = "TimeRange", value = t.time_range, isOptional = true },
-          { name = "DashboardId", isOptional = true },
-          { name = "DraftRequestParameters", isOptional = true },
-          { name = "Query", value = t.query, isOptional = true },
-          { name = "ControlType", value = "FrameControlChart", isOptional = true },
-          { name = "SpecificChart", value = "Line", isOptional = true },
-          { name = "PartTitle", value = t.title, isOptional = true },
-          {
-            name = "Dimensions"
-            value = {
-              xAxis       = { name = "TimeGenerated", type = "datetime" }
-              yAxis       = [{ name = "Count", type = "long" }]
-              splitBy     = [{ name = "Series", type = "string" }]
-              aggregation = "Sum"
-            }
-            isOptional = true
-          },
-          { name = "LegendOptions", value = { isEnabled = true, position = "Bottom" }, isOptional = true },
-          { name = "IsQueryContainTimeRange", value = false, isOptional = true },
-        ]
-        type = "Extension/Microsoft_OperationsManagementSuite_Workspace/PartType/LogsDashboardPart"
-        settings = {
-          content = {
-            PartTitle               = t.title
-            IsQueryContainTimeRange = false
-          }
-        }
+  # The grid is 18 columns wide and built in bands from the top. Each band's y is the sum of the
+  # heights above it, so a band can grow (more pins, the Logic App metrics once a SOAR stack exists)
+  # without anything below it being renumbered by hand. The Logic App metric charts need the Logic
+  # Apps' resource ids, so their band is left out until a SOAR stack has been applied.
+  bands = concat(
+    [
+      { height = 2, parts = [{ x = 0, w = 18, metadata = local.header_metadata }] },
+      { height = 1, parts = [{ x = 0, w = 18, metadata = local.section_metadata.estate }] },
+    ],
+    [
+      for row in range(local.pin_rows) : {
+        height = 1
+        parts  = [for p in local.pin_parts : { x = p.x, w = 2, metadata = p.metadata } if p.row == row]
       }
-    }
-  ]
+    ],
+    [
+      { height = 5, parts = [{ x = 0, w = 18, metadata = local.inventory_metadata }] },
+      { height = 1, parts = [{ x = 0, w = 18, metadata = local.section_metadata.incidents }] },
+      {
+        height = 4
+        parts = [
+          { x = 0, w = 9, metadata = local.chart_metadata.incidents_over_time },
+          { x = 9, w = 9, metadata = local.chart_metadata.decisions_over_time },
+        ]
+      },
+      {
+        height = 4
+        parts = [
+          { x = 0, w = 9, metadata = local.grid_metadata.incidents_without_ticket },
+          { x = 9, w = 9, metadata = local.grid_metadata.unfinished_claims },
+        ]
+      },
+      {
+        height = 4
+        parts = [
+          { x = 0, w = 9, metadata = local.grid_metadata.time_to_ticket },
+          { x = 9, w = 9, metadata = local.grid_metadata.failures },
+        ]
+      },
+      { height = 1, parts = [{ x = 0, w = 18, metadata = local.section_metadata.automation }] },
+      {
+        height = 4
+        parts = [
+          { x = 0, w = 9, metadata = local.grid_metadata.logic_app_runs },
+          { x = 9, w = 9, metadata = local.grid_metadata.logic_app_failed_runs },
+        ]
+      },
+    ],
+    [
+      for band in [{
+        height = 4
+        parts = [
+          { x = 0, w = 6, metadata = local.metric_metadata.logic_app_runs_started },
+          { x = 6, w = 6, metadata = local.metric_metadata.logic_app_runs_failed },
+          { x = 12, w = 6, metadata = local.metric_metadata.logic_app_billable },
+        ]
+      }] : band if length(local.pinned_workflows) > 0
+    ],
+    [
+      {
+        height = 4
+        parts = [
+          { x = 0, w = 6, metadata = local.grid_metadata.sentinel_health },
+          { x = 6, w = 6, metadata = local.grid_metadata.ledger_requests },
+          { x = 12, w = 6, metadata = local.metric_metadata.ledger_transactions },
+        ]
+      },
+      { height = 1, parts = [{ x = 0, w = 18, metadata = local.section_metadata.data_in }] },
+      {
+        height = 4
+        parts = [
+          { x = 0, w = 6, metadata = local.metric_metadata.dcr_rows },
+          { x = 6, w = 6, metadata = local.metric_metadata.dcr_requests },
+          { x = 12, w = 6, metadata = local.chart_metadata.ingestion_by_table },
+        ]
+      },
+      {
+        height = 4
+        parts = [
+          { x = 0, w = 6, metadata = local.grid_metadata.custom_tables },
+          { x = 6, w = 6, metadata = local.grid_metadata.dcr_errors },
+          { x = 12, w = 6, metadata = local.grid_metadata.workspace_operations },
+        ]
+      },
+      { height = 6, parts = [{ x = 0, w = 18, metadata = local.grid_metadata.incident_journey }] },
+    ],
+  )
 
-  grid_parts = [
-    for key, t in local.grid_tiles : {
-      position = t.position
-      metadata = {
-        inputs = [
-          { name = "resourceTypeMode", isOptional = true },
-          { name = "ComponentId", isOptional = true },
-          { name = "Scope", value = { resourceIds = [local.upstream.workspace_id] }, isOptional = true },
-          { name = "PartId", value = uuidv5("url", "${local.dashboard_name}/${key}"), isOptional = true },
-          { name = "Version", value = "2.0", isOptional = true },
-          { name = "TimeRange", value = t.time_range, isOptional = true },
-          { name = "DashboardId", isOptional = true },
-          { name = "DraftRequestParameters", isOptional = true },
-          { name = "Query", value = t.query, isOptional = true },
-          { name = "ControlType", value = "AnalyticsGrid", isOptional = true },
-          { name = "SpecificChart", isOptional = true },
-          { name = "PartTitle", value = t.title, isOptional = true },
-          { name = "Dimensions", isOptional = true },
-          { name = "LegendOptions", isOptional = true },
-          { name = "IsQueryContainTimeRange", value = false, isOptional = true },
-        ]
-        type = "Extension/Microsoft_OperationsManagementSuite_Workspace/PartType/LogsDashboardPart"
-        settings = {
-          content = {
-            PartTitle               = t.title
-            IsQueryContainTimeRange = false
-          }
-        }
+  band_heights = [for b in local.bands : b.height]
+  band_y       = [for i in range(length(local.bands)) : sum(concat([0], slice(local.band_heights, 0, i)))]
+
+  dashboard_parts = flatten([
+    for i, b in local.bands : [
+      for p in b.parts : {
+        position = { x = p.x, y = local.band_y[i], colSpan = p.w, rowSpan = b.height }
+        metadata = p.metadata
       }
-    }
-  ]
+    ]
+  ])
 }
 
 module "dashboard" {
@@ -377,9 +751,27 @@ module "dashboard" {
       json = jsonencode({
         lenses = [{
           order = 0
-          parts = concat([local.header_part], local.chart_parts, local.grid_parts)
+          parts = local.dashboard_parts
         }]
-        metadata = { model = {} }
+
+        # The time range the metric charts follow, 24 hours, in UTC. The query tiles keep their own.
+        metadata = {
+          model = {
+            timeRange = {
+              value = { relative = { duration = 24, timeUnit = 1 } }
+              type  = "MsPortalFx.Composition.Configuration.ValueTypes.TimeRange"
+            }
+            filters = {
+              value = {
+                MsPortalFx_TimeRange = {
+                  model           = { format = "utc", granularity = "auto", relative = "24h" }
+                  displayCache    = { name = "UTC Time", value = "Past 24 hours" }
+                  filteredPartIds = []
+                }
+              }
+            }
+          }
+        }
       })
     }
   }

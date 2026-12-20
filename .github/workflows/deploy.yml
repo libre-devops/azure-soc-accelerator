@@ -62,8 +62,9 @@ jobs:
         id: terraform
         run: echo "version=$(tr -d '[:space:]' < .terraform-version)" >> "$GITHUB_OUTPUT"
 
-      # The stacks, by name, in the order they are taken. all is the numbered stacks and the one SOAR
-      # the environment has, the platform first and the SOAR last.
+      # The stacks, by name, in the order they are taken. all is the platform first, then the content,
+      # the one SOAR the environment has, and the dashboard and alerts last, so the dashboard pins the
+      # SOAR's resources.
       - name: Work out the stacks
         id: stacks
         env:
@@ -71,7 +72,7 @@ jobs:
           SOAR: soar-${{ inputs.soar }}
         run: |
           case "$STACK" in
-            all) stacks="[\"platform\",\"content\",\"observability\",\"$SOAR\"]" ;;
+            all) stacks="[\"platform\",\"content\",\"$SOAR\",\"observability\"]" ;;
             soar) stacks="[\"$SOAR\"]" ;;
             *) stacks="[\"$STACK\"]" ;;
           esac

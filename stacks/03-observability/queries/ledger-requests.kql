@@ -1,0 +1,21 @@
+// Requests to the ledger table, from the storage account's own request log (StorageTableLogs, which
+// 01-platform's diagnostic setting sends here), by outcome, operation, status and how the caller
+// signed in. "Refused by design" is the ledger's concurrency answer: a 409 on InsertEntity is a second
+// claim for an incident already claimed, and a 412 is a row version that moved on; the Logic Apps
+// read the row back and settle both. "Failed" is anything else at 400 or above and should be empty:
+// an AuthorizationFailure means a Logic App's identity has lost its role on the table, or the
+// firewall stopped letting it in.
+//
+// The empty datatable gives the union a typed leg, so the query returns no rows rather than an error
+// while StorageTableLogs does not exist yet. StatusCode is a string in this table.
+union isfuzzy=true
+    (datatable (TimeGenerated: datetime, OperationName: string, StatusCode: string, StatusText: string, AuthenticationType: string) []),
+    (StorageTableLogs)
+| extend Status = toint(StatusCode)
+| extend Outcome = case(
+    Status < 400, "Success",
+    Status == 409 and OperationName == "InsertEntity", "Refused by design",
+    Status == 412, "Refused by design",
+    "Failed")
+| summarize Requests = count(), Last = max(TimeGenerated) by Outcome, OperationName, StatusCode, StatusText, AuthenticationType
+| order by Outcome asc, Requests desc

@@ -164,8 +164,25 @@ variable "owner" {
   default     = "soc"
 }
 
+variable "resource_graph_api_version" {
+  description = "api-version for the Azure Resource Graph query that finds the resources the dashboard pins."
+  type        = string
+  default     = "2024-04-01"
+
+  validation {
+    condition     = can(regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}(-preview)?$", var.resource_graph_api_version))
+    error_message = "resource_graph_api_version must be an Azure api-version such as 2024-04-01."
+  }
+}
+
 variable "short" {
   description = "Short organisation prefix used in resource names."
   type        = string
   default     = "ldo"
+}
+
+variable "soar_resource_group_name" {
+  description = "Resource group the SOAR stack deploys its Logic Apps to, whose resources the dashboard pins beside the platform's. Null (the default) is the SOAR stack's resource group, by the naming convention; set it to the same value as 01-platform's."
+  type        = string
+  default     = null
 }

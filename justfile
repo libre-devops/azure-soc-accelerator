@@ -74,8 +74,8 @@ stacks:
     @for d in stacks/[0-9]*/; do d="${d%/}"; d="${d#stacks/}"; printf '  %-28s stack=%s\n' "$d" "${d#*-}"; done
     @echo "SOAR stacks, of which an environment has one (now soar={{ soar }}):"
     @for d in stacks/soar-*/; do d="${d%/}"; d="${d#stacks/}"; printf '  %-28s soar=%s\n' "$d" "${d#soar-}"; done
-    @echo "all, for a plan or an apply: platform, content, observability, soar-{{ soar }}"
-    @echo "all, for a destroy:          soar-{{ soar }}, observability, content, platform"
+    @echo "all, for a plan or an apply: platform, content, soar-{{ soar }}, observability"
+    @echo "all, for a destroy:          observability, soar-{{ soar }}, content, platform"
     @echo "SOAR prerequisites, applied by name once before the SOAR and destroyed after it (stack=prerequisites):"
     @for d in stacks/soar-*/prerequisites/; do [ -d "$d" ] || continue; d="${d%/prerequisites/}"; d="${d#stacks/}"; printf '  %-36s soar=%s\n' "$d/prerequisites" "${d#soar-}"; done
 
@@ -248,7 +248,7 @@ plan stack="all": (_stack "plan" stack)
 [group('deploy')]
 apply stack="all": (_stack "apply" stack)
 
-# The plan is shown, then applied without a second question. `all` takes the SOAR first and the platform last.
+# The plan is shown, then applied without a second question. `all` takes the dashboard and alerts first and the platform last.
 [doc('Plan and destroy a stack, or all of them in reverse. Example: just workspace=tst destroy all')]
 [group('deploy')]
 destroy stack="all": (_stack "destroy" stack)

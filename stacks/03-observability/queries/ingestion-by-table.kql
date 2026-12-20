@@ -1,0 +1,11 @@
+// Billable data the workspace took in, in megabytes per day, by table: what the daily cap and the
+// bill are spent on. Usage is written about once an hour, so the current day fills in as it goes.
+//
+// The empty datatable gives the union a typed leg, so the query returns no rows rather than an error
+// while the workspace has no Usage rows yet.
+union isfuzzy=true
+    (datatable (TimeGenerated: datetime, DataType: string, Quantity: real, IsBillable: bool) []),
+    (Usage)
+| where IsBillable
+| summarize MB = round(sum(Quantity), 3) by TimeGenerated = bin(TimeGenerated, 1d), Series = DataType
+| order by TimeGenerated asc, Series asc

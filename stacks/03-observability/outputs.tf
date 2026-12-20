@@ -13,6 +13,11 @@ output "dashboard_name" {
   value       = module.dashboard.names[local.dashboard_name]
 }
 
+output "pinned_resource_ids" {
+  description = "Resource ids the dashboard pins a tile for, in the order it shows them: every resource in the platform and SOAR resource groups when the stack was applied, but the dashboard and the workbooks."
+  value       = [for r in local.pinned : r.id]
+}
+
 output "queries" {
   description = "Map of query name (the file name under queries/, with underscores) to the KQL the dashboard and the alerts run, parameters filled in."
   value       = local.queries

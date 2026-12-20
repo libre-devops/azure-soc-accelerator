@@ -1,0 +1,13 @@
+// Rows the data collection rule refused or could not transform, from its own error log
+// (DCRLogErrors, which 01-platform's diagnostic setting sends here): a caller whose identity has no
+// role on the rule, a row that does not match the stream's columns, a transformation that failed.
+// Should be empty. The data collection endpoint has no metrics or logs of its own; everything sent
+// through it is counted on the rule.
+//
+// The empty datatable gives the union a typed leg, so the query returns no rows rather than an error
+// while DCRLogErrors does not exist yet.
+union isfuzzy=true
+    (datatable (TimeGenerated: datetime, InputStreamId: string, OperationName: string, Message: string) []),
+    (DCRLogErrors)
+| summarize Errors = count(), Last = max(TimeGenerated), Message = take_any(Message) by InputStreamId, OperationName
+| order by Last desc

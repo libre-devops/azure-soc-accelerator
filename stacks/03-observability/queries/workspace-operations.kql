@@ -1,0 +1,8 @@
+// Warnings and errors the workspace records about itself: the daily cap reached (data is dropped
+// until the next reset), rows a data collection rule's transformation rejected, ingestion throttled,
+// a query that failed. Should be empty. _LogOperation is the function every workspace has over its
+// Operation table.
+_LogOperation
+| where Level in~ ("Warning", "Error")
+| summarize Events = count(), Last = max(TimeGenerated), Detail = take_any(Detail) by Level, Category, Operation
+| order by Last desc

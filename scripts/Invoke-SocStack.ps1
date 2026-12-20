@@ -76,12 +76,13 @@ if (-not (Test-Path (Join-Path $stacksRoot $soarStack))) {
     throw "There is no stack $soarStack. The SOAR stacks are: $soarStacks."
 }
 
-# all is the platform, what raises incidents, the dashboard and alerts, then the one SOAR. A destroy
-# takes them the other way round: the SOAR reads the platform, so it has to go first.
+# all is the platform, what raises incidents, the one SOAR, then the dashboard and alerts, last so
+# that the dashboard pins the SOAR's resources. A destroy takes them the other way round: the SOAR
+# reads the platform, so it has to go before it.
 $names = switch ($Stack) {
     'all' {
-        if ($Operation -eq 'destroy') { @($soarStack, 'observability', 'content', 'platform') }
-        else { @('platform', 'content', 'observability', $soarStack) }
+        if ($Operation -eq 'destroy') { @('observability', $soarStack, 'content', 'platform') }
+        else { @('platform', 'content', $soarStack, 'observability') }
     }
     'soar' { @($soarStack) }
     default { @($Stack) }
