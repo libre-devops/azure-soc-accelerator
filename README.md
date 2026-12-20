@@ -102,10 +102,11 @@ just destroy all
 just destroy prerequisites
 ```
 
-Everything runs in the `dev` workspace unless `workspace=` names another.
-[docs/servicenow.md](docs/servicenow.md) explains each ServiceNow step, what to do when one fails, and
-how to remove what `just servicenow-setup` wrote. For Jira instead, follow
-[docs/jira.md](docs/jira.md) and add `soar=jira` to the recipes.
+Everything runs in the `dev` workspace unless one is named before the recipe, as in
+`just workspace=tst apply all`. [docs/servicenow.md](docs/servicenow.md) explains each ServiceNow
+step, what to do when one fails, and how to remove what `just servicenow-setup` wrote. For Jira
+instead, follow [docs/jira.md](docs/jira.md), and name it before each recipe, as in
+`just soar=jira apply all`.
 
 ## How it works
 
