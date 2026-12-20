@@ -30,18 +30,82 @@ Libre DevOps modules. The Logic Apps sign in with managed identities, and no sec
 
 ## Status
 
-Built and checked offline; not yet applied to Azure.
+Running in a dev environment since December 2026: the three numbered stacks and the ServiceNow SOAR
+are applied, and a Sentinel incident has raised a ServiceNow security incident through the SOAR,
+which closed when the incident did.
 
-- The checks below run on your own machine and in CI with no sign-in. Nothing in this repository
-  has been deployed or tested against a real subscription, ServiceNow instance or Jira site yet,
-  and the deploy and destroy workflows have not been run.
+- It is a whole SOC, not only its automation. More detection content is to come in `02-content`,
+  and responders for Microsoft Purview Data Loss Prevention, Insider Risk Management and Defender
+  XDR incidents.
 - Each ticket system is a SOAR stack of its own, a whole SOAR built from one module:
   `soar-servicenow-oidc` (ServiceNow, signed in to with a managed identity) and `soar-jira` (Jira
-  Cloud, through a small Forge app). ServiceNow signed in to with an OAuth client, and GitHub
-  Issues, are to come as two more stacks on the same module.
+  Cloud, through a small Forge app). The Jira SOAR is built and checked offline, and not yet run
+  against a Jira site. ServiceNow signed in to with an OAuth client, and GitHub Issues, are to come
+  as two more stacks on the same module.
 - The Logic Apps run on Consumption: the get-started tier, the cheapest way in, but not an
   enterprise design. The enterprise tier, the same definitions on Logic App Standard in an App
-  Service Environment, is to come. See [Two tiers](#two-tiers).
+  Service Environment, is a design for now. See [Two tiers](#two-tiers).
+
+## Get started
+
+Try it in a dev tenant first, with a free ServiceNow developer instance, so nothing reaches
+production. You need:
+
+- An Azure subscription in that tenant, where you are Owner (the stacks assign roles) and may create
+  an app registration.
+- A storage account for Terraform state, with a blob container, where you hold Storage Blob Data
+  Contributor. State is read and written with your Microsoft Entra ID sign-in, so the account can
+  keep shared keys off.
+- A [ServiceNow Personal Developer Instance](https://developer.servicenow.com), with the Security
+  Incident Response plugin installed (System Definition > Plugins, without its demo data), and the
+  instance's `admin` password.
+- Terraform 1.17.3, [just](https://just.systems), the Azure CLI, PowerShell 7 and Python 3.
+  `just tools` says what is missing; [Running it](#running-it) lists every tool.
+
+Then:
+
+```sh
+# 1. Clone it, and check it builds
+git clone https://github.com/libre-devops/azure-soc-accelerator.git
+cd azure-soc-accelerator
+just tools && just check
+
+# 2. Sign in to the dev tenant, and say where the state goes
+az login --tenant <tenant id>
+az account set --subscription <subscription id>
+export TFSTATE_RESOURCE_GROUP=<resource group> TFSTATE_STORAGE_ACCOUNT=<account> TFSTATE_BLOB_CONTAINER=<container>
+
+# 3. The dev settings, kept out of the repository
+export TF_VAR_workspace_daily_quota_gb=1                     # caps what the workspace takes in each day
+export TF_VAR_alert_email_addresses='["you@example.com"]'   # who the SOC health alerts email
+export TF_VAR_servicenow_instance_url=https://<instance>.service-now.com
+
+# 4. Once per tenant, as a Cloud Application Administrator (docs/defender.md says why)
+just defender-unified-actions
+
+# 5. The app registration ServiceNow trusts, then every stack, in order
+just apply prerequisites
+export TF_VAR_servicenow_audience=<the servicenow_audience output it printed>
+just apply all
+
+# 6. As the ServiceNow admin: let the ticket identity in
+export SERVICENOW_INSTANCE_URL="$TF_VAR_servicenow_instance_url"
+read -rs SERVICENOW_PASSWORD && export SERVICENOW_PASSWORD   # the admin password, kept out of history
+just servicenow-setup --dry-run
+just servicenow-setup
+
+# 7. Prove it: a test incident opens a security incident in ServiceNow, and closing it closes that
+just e2e
+
+# 8. Take it away when you are done
+just destroy all
+just destroy prerequisites
+```
+
+Everything runs in the `dev` workspace unless `workspace=` names another.
+[docs/servicenow.md](docs/servicenow.md) explains each ServiceNow step, what to do when one fails, and
+how to remove what `just servicenow-setup` wrote. For Jira instead, follow
+[docs/jira.md](docs/jira.md) and add `soar=jira` to the recipes.
 
 ## How it works
 
@@ -169,7 +233,7 @@ portal's automation calls from.
 
 ![Libre DevOps - SOC Enterprise Egress Diagram](docs/diagrams/export/soc-accelerator-Enterprise-egress.svg)
 
-## Quick start
+## Running it
 
 You need bash, Python 3, Node.js 22 or later, [just](https://just.systems), Terraform 1.17.3 (with
 [tenv](https://github.com/tofuutils/tenv) or [tfenv](https://github.com/tfutils/tfenv), which read
