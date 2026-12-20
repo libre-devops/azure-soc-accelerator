@@ -64,8 +64,26 @@ override_data {
 override_data {
   target = data.azapi_resource.ledger
   values = {
-    id     = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-001/providers/Microsoft.Storage/storageAccounts/saldouksdefault001"
-    output = { properties = { primaryEndpoints = { table = "https://saldouksdefault001.table.core.windows.net/" } } }
+    id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-001/providers/Microsoft.Storage/storageAccounts/saldouksdefault001"
+    output = {
+      properties = {
+        primaryEndpoints = { table = "https://saldouksdefault001.table.core.windows.net/" }
+
+        # The firewall 01-platform builds by default: one rule for each Logic App that uses the ledger.
+        networkAcls = {
+          defaultAction = "Deny"
+          resourceAccessRules = [
+            { tenantId = "11111111-1111-1111-1111-111111111111", resourceId = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-dispatcher" },
+            { tenantId = "11111111-1111-1111-1111-111111111111", resourceId = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-sync" },
+            { tenantId = "11111111-1111-1111-1111-111111111111", resourceId = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-responder-cloud" },
+            { tenantId = "11111111-1111-1111-1111-111111111111", resourceId = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-responder-default" },
+            { tenantId = "11111111-1111-1111-1111-111111111111", resourceId = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-responder-email" },
+            { tenantId = "11111111-1111-1111-1111-111111111111", resourceId = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-responder-endpoint" },
+            { tenantId = "11111111-1111-1111-1111-111111111111", resourceId = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-responder-identity" },
+          ]
+        }
+      }
+    }
   }
 }
 
@@ -106,6 +124,11 @@ run "plans_from_nothing" {
   assert {
     condition     = local.upstream.ledger_table_id == "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-001/providers/Microsoft.Storage/storageAccounts/saldouksdefault001/tableServices/default/tables/ledger"
     error_message = "The ledger role is assigned at the one table, not the storage account."
+  }
+
+  assert {
+    condition     = length(local.upstream.ledger_firewall_resource_ids) == 7 && alltrue([for id in local.upstream.ledger_firewall_resource_ids : strcontains(id, "/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-")])
+    error_message = "The ledger firewall's rules are read from the storage account and passed to the SOAR, which checks its Logic Apps against them."
   }
 
   assert {

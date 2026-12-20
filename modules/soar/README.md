@@ -298,9 +298,13 @@ because the addresses Sentinel calls from are a long list that changes;
 `dispatcher_allowed_caller_ips` narrows it.
 
 The ledger's storage account refuses shared keys, and its firewall turns every network away. It
-lets in the Logic Apps of this stack's resource group by their own managed identities, through a
-resource instance rule `01-platform` sets, so no address needs to be allowed for them. A caller
-still needs a data role on the table.
+lets in each Logic App that reads or writes the ledger (the dispatcher, `sync` and every responder)
+by its own managed identity, through a resource instance rule naming that Logic App, which
+`01-platform` sets from its `ledger_logic_apps`; no address needs to be allowed for them, and no
+other Logic App gets through. A caller still needs a data role on the table. Given the firewall's
+rules in `platform.ledger_firewall_resource_ids`, as both SOAR stacks give them, the module stops
+the plan if one of those Logic Apps is not named, and says what to add: a responder added here is
+added to `ledger_logic_apps` and `01-platform` applied first.
 
 ## Variables
 
@@ -374,8 +378,7 @@ Everything above is checked offline. These are the points only a deployment sett
 one is where each will be confirmed or corrected:
 
 - the ledger claim through the Table storage REST API with a managed identity, let in by the
-  firewall's resource instance rule (its wildcard over this resource group's Logic Apps, called
-  from the same region);
+  firewall's resource instance rule naming the Logic App, called from the same region;
 - the Defender portal accepting Logic App Contributor alone for UnifiedActions on Consumption Logic
   Apps, and where its calls to a playbook come from;
 - the correlation id as the client tracking id of a run started by the Sentinel trigger;

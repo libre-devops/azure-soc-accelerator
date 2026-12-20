@@ -510,3 +510,73 @@ run "the_default_responder_must_exist" {
 
   expect_failures = [var.default_responder]
 }
+
+run "the_ledger_firewall_is_not_checked_unless_its_rules_are_given" {
+  command = plan
+
+  assert {
+    condition     = length(terraform_data.ledger_firewall) == 0
+    error_message = "A caller that does not pass the ledger firewall's rules is not checked against them."
+  }
+}
+
+run "the_ledger_firewall_lets_in_every_ledger_logic_app" {
+  command = plan
+
+  variables {
+    platform = {
+      workspace_id       = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-001/providers/Microsoft.OperationalInsights/workspaces/log-ldo-uks-default-001"
+      workspace_guid     = "22222222-2222-2222-2222-222222222222"
+      dcr_id             = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-001/providers/Microsoft.Insights/dataCollectionRules/dcr-ldo-uks-default-001"
+      ledger_table_id    = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-001/providers/Microsoft.Storage/storageAccounts/saldouksdefault001/tableServices/default/tables/ledger"
+      ledger_table_url   = "https://saldouksdefault001.table.core.windows.net/ledger"
+      logs_ingestion_uri = "https://dce-ldo-uks-default-001-abcd.uksouth-1.ingest.monitor.azure.com/dataCollectionRules/dcr-0123456789abcdef0123456789abcdef/streams/Custom-SocIncidents_CL?api-version=2023-01-01"
+
+      ledger_firewall_resource_ids = [
+        "/subscriptions/00000000-0000-0000-0000-000000000000/resourcegroups/RG-LDO-UKS-DEFAULT-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-dispatcher",
+        "/subscriptions/00000000-0000-0000-0000-000000000000/resourcegroups/RG-LDO-UKS-DEFAULT-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-sync",
+        "/subscriptions/00000000-0000-0000-0000-000000000000/resourcegroups/RG-LDO-UKS-DEFAULT-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-responder-cloud",
+        "/subscriptions/00000000-0000-0000-0000-000000000000/resourcegroups/RG-LDO-UKS-DEFAULT-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-responder-default",
+        "/subscriptions/00000000-0000-0000-0000-000000000000/resourcegroups/RG-LDO-UKS-DEFAULT-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-responder-email",
+        "/subscriptions/00000000-0000-0000-0000-000000000000/resourcegroups/RG-LDO-UKS-DEFAULT-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-responder-endpoint",
+        "/subscriptions/00000000-0000-0000-0000-000000000000/resourcegroups/RG-LDO-UKS-DEFAULT-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-responder-identity",
+      ]
+    }
+  }
+
+  assert {
+    condition     = length(terraform_data.ledger_firewall) == 1 && length(local.ledger_workflows_refused) == 0
+    error_message = "Every Logic App that reads or writes the ledger is let in, and resource ids are compared without regard to case, as Azure compares them."
+  }
+
+  assert {
+    condition     = toset(keys(local.ledger_workflow_ids)) == toset([for n in ["dispatcher", "sync", "responder-cloud", "responder-default", "responder-email", "responder-endpoint", "responder-identity"] : "logic-ldo-uks-default-${n}"])
+    error_message = "The dispatcher, sync and every responder use the ledger; the sweep and the ticket Logic Apps do not, so the firewall need not let them in."
+  }
+}
+
+run "a_ledger_logic_app_the_firewall_would_refuse_stops_the_plan" {
+  command = plan
+
+  variables {
+    platform = {
+      workspace_id       = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-001/providers/Microsoft.OperationalInsights/workspaces/log-ldo-uks-default-001"
+      workspace_guid     = "22222222-2222-2222-2222-222222222222"
+      dcr_id             = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-001/providers/Microsoft.Insights/dataCollectionRules/dcr-ldo-uks-default-001"
+      ledger_table_id    = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-001/providers/Microsoft.Storage/storageAccounts/saldouksdefault001/tableServices/default/tables/ledger"
+      ledger_table_url   = "https://saldouksdefault001.table.core.windows.net/ledger"
+      logs_ingestion_uri = "https://dce-ldo-uks-default-001-abcd.uksouth-1.ingest.monitor.azure.com/dataCollectionRules/dcr-0123456789abcdef0123456789abcdef/streams/Custom-SocIncidents_CL?api-version=2023-01-01"
+
+      ledger_firewall_resource_ids = [
+        "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-dispatcher",
+        "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-sync",
+        "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-responder-default",
+        "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-responder-email",
+        "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-responder-endpoint",
+        "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-responder-identity",
+      ]
+    }
+  }
+
+  expect_failures = [terraform_data.ledger_firewall]
+}

@@ -49,8 +49,8 @@ output "logs_ingestion_uri" {
 }
 
 output "ledger_allowed_logic_apps" {
-  description = "The resource instance rule on the ledger's firewall: the Logic Apps it lets in, by their own managed identities."
-  value       = local.ledger_logic_apps
+  description = "The ledger firewall's resource instance rules: the resource id of each Logic App it lets in, by its own managed identity."
+  value       = local.ledger_logic_app_ids
 }
 
 output "resource_group_id" {

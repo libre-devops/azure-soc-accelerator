@@ -20,13 +20,18 @@ data "azurerm_monitor_data_collection_rule" "soc" {
 }
 
 # The ledger's storage account is read through Azure Resource Manager. Its own endpoints sit behind
-# its firewall, and nothing here needs to pass it.
+# its firewall, and nothing here needs to pass it. Its firewall's rules are read too, so the plan
+# stops before a Logic App the firewall would turn away is deployed. No key is read.
 data "azapi_resource" "ledger" {
   type      = "Microsoft.Storage/storageAccounts@${var.storage_arm_api_version}"
   name      = local.ledger_sa_name
   parent_id = data.azurerm_resource_group.platform.id
 
-  response_export_values = ["properties.primaryEndpoints.table"]
+  response_export_values = [
+    "properties.primaryEndpoints.table",
+    "properties.networkAcls.defaultAction",
+    "properties.networkAcls.resourceAccessRules",
+  ]
 }
 
 locals {
@@ -37,6 +42,13 @@ locals {
     dcr_id           = data.azurerm_monitor_data_collection_rule.soc.id
     ledger_table_id  = "${data.azapi_resource.ledger.id}/tableServices/default/tables/${var.ledger_table_name}"
     ledger_table_url = "${trimsuffix(data.azapi_resource.ledger.output.properties.primaryEndpoints.table, "/")}/${var.ledger_table_name}"
+
+    # The Logic Apps the ledger's firewall lets in. A firewall that turns nobody away is not checked.
+    ledger_firewall_resource_ids = (
+      try(data.azapi_resource.ledger.output.properties.networkAcls.defaultAction, "Allow") == "Deny"
+      ? [for r in try(data.azapi_resource.ledger.output.properties.networkAcls.resourceAccessRules, []) : r.resourceId]
+      : null
+    )
     logs_ingestion_uri = format(
       "%s/dataCollectionRules/%s/streams/Custom-%s?api-version=%s",
       data.azurerm_monitor_data_collection_endpoint.soc.logs_ingestion_endpoint,

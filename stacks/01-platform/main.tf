@@ -6,9 +6,9 @@
 # network, so a public endpoint is how they reach anything):
 #   - The Sentinel workspace and the data collection endpoint take data on their public endpoints,
 #     Microsoft Entra ID only (no workspace keys, no shared keys).
-#   - The ledger storage account's firewall refuses every caller except the Logic Apps in the SOAR
-#     resource group, which it knows by their own managed identities. Keys are off, so each of them
-#     still needs a data role on the table.
+#   - The ledger storage account's firewall refuses every caller except the SOAR Logic Apps that
+#     read or write it, each named in a resource instance rule of its own and known by its own
+#     managed identity. Keys are off, so each of them still needs a data role on the table.
 #   - Every resource log and metric goes to the one Sentinel workspace.
 data "azurerm_client_config" "current" {}
 
@@ -156,9 +156,9 @@ module "data_collection" {
 # incident is refused), so no decision ever depends on searching a ticket system.
 #
 # Shared key access is off (the module default), so every call is a Microsoft Entra one and needs a
-# data role on the table. The account's firewall refuses every caller except the Logic Apps in the
-# SOAR resource group, which it knows by their own (system-assigned) managed identities through a
-# resource instance rule, and the people let through below. It names no trusted services. The table
+# data role on the table. The account's firewall refuses every caller except the Logic Apps named
+# below, which it knows by their own (system-assigned) managed identities through one resource
+# instance rule each, and the people let through below. It names no trusted services. The table
 # is created through the management plane, so whatever runs Terraform needs no network path to the
 # account.
 module "ledger_storage" {
@@ -177,8 +177,8 @@ module "ledger_storage" {
         ip_rules       = local.ledger_ip_rules
 
         private_link_access = [
-          {
-            endpoint_resource_id = local.ledger_logic_apps
+          for id in local.ledger_logic_app_ids : {
+            endpoint_resource_id = id
             endpoint_tenant_id   = data.azurerm_client_config.current.tenant_id
           }
         ]
@@ -192,13 +192,20 @@ module "ledger_storage" {
 }
 
 # Who may reach the ledger.
-#   - The Logic Apps in the SOAR resource group, by their own managed identities. The workflow name
-#     is a wildcard, so the rule is in place before the SOAR stack builds them. The SOAR stack grants
-#     each the data role it needs; a Logic App with no role gets through the firewall and no further.
+#   - Each Logic App that reads or writes it, by its own managed identity: one resource instance rule
+#     per Logic App, by its full resource id, never a wildcard over the resource group, so a Logic
+#     App nobody named here is refused at the firewall whatever role it is given. The ids follow the
+#     SOAR stacks' naming convention, so the rules are in place before the Logic Apps exist (storage
+#     does not ask whether a rule's resource exists), and a SOAR stack refuses to plan while one of
+#     its ledger Logic Apps is missing here. The SOAR stack grants each the data role it needs; a
+#     Logic App with no role gets through the firewall and no further.
 #   - People and the Terraform runner, by address, optional and off by default. A storage firewall
 #     takes a single address without its /32.
 locals {
-  ledger_logic_apps = "/subscriptions/${data.azurerm_client_config.current.subscription_id}/resourceGroups/${local.soar_rg_name}/providers/Microsoft.Logic/workflows/*"
+  ledger_logic_app_ids = [
+    for name in var.ledger_logic_apps :
+    "/subscriptions/${data.azurerm_client_config.current.subscription_id}/resourceGroups/${local.soar_rg_name}/providers/Microsoft.Logic/workflows/${local.workflow_name_prefix}-${name}"
+  ]
 
   people_prefixes = concat(
     var.allow_runner_ip ? ["${module.runner_ip[0].public_ip_address}/32"] : [],

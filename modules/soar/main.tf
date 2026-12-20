@@ -248,6 +248,35 @@ locals {
   row_writers = concat(local.ledger_workflows, [local.names.sweep])
 
   principal_ids = { for name in local.row_writers : name => module.workflows.identities[name].principal_id }
+
+  # Each ledger Logic App's resource id, built from its parts so it is known before the resource
+  # group exists, and the ones the ledger's firewall does not name.
+  ledger_workflow_ids = {
+    for name in local.ledger_workflows :
+    name => "/subscriptions/${data.azurerm_client_config.current.subscription_id}/resourceGroups/${var.resource_group_name}/providers/Microsoft.Logic/workflows/${name}"
+  }
+  ledger_firewall_ids = [for id in coalesce(var.platform.ledger_firewall_resource_ids, []) : lower(id)]
+  ledger_workflows_refused = sort([
+    for name, id in local.ledger_workflow_ids : name if !contains(local.ledger_firewall_ids, lower(id))
+  ])
+}
+
+# The ledger's firewall lets in only the Logic Apps it names, one resource instance rule each
+# (stacks/01-platform, ledger_logic_apps). A Logic App that reads or writes the ledger and is not
+# named would be turned away on every call, so the plan stops here and says what to add, rather than
+# the first incident failing. It holds nothing and costs nothing, and a destroy does not check it.
+# A caller that does not pass the firewall's rules is not checked.
+resource "terraform_data" "ledger_firewall" {
+  count = var.platform.ledger_firewall_resource_ids == null ? 0 : 1
+
+  input = sort(values(local.ledger_workflow_ids))
+
+  lifecycle {
+    precondition {
+      condition     = length(local.ledger_workflows_refused) == 0
+      error_message = "The ledger's firewall does not let in ${join(", ", local.ledger_workflows_refused)}. Add ${join(", ", [for name in local.ledger_workflows_refused : trimprefix(name, "${var.name_prefix}-")])} to ledger_logic_apps in stacks/01-platform, apply that stack, then plan this one again."
+    }
+  }
 }
 
 # Each workflow's own identity gets only what that workflow does, at the narrowest scope that holds it.

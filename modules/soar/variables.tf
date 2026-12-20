@@ -143,6 +143,11 @@ variable "platform" {
                           https://<account>.table.<suffix>/<table>.
       logs_ingestion_uri  The Logs Ingestion API address rows for the incident table are posted to:
                           the data collection endpoint, rule and stream, with the api-version.
+      ledger_firewall_resource_ids
+                          The resource ids the ledger's firewall lets in (its resource instance
+                          rules). Given, the plan stops if a Logic App that reads or writes the
+                          ledger is not among them, rather than the firewall refusing it on every
+                          call. Null (the default) checks nothing, for a ledger reached another way.
   EOT
   type = object({
     workspace_id       = string
@@ -151,6 +156,8 @@ variable "platform" {
     ledger_table_id    = string
     ledger_table_url   = string
     logs_ingestion_uri = string
+
+    ledger_firewall_resource_ids = optional(list(string))
   })
 }
 

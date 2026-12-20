@@ -38,6 +38,37 @@ variable "ledger_allowed_address_prefixes" {
   }
 }
 
+variable "ledger_logic_apps" {
+  description = <<-EOT
+    The Logic Apps the ledger's firewall lets in, by their own managed identities, one resource
+    instance rule each. Each is named by the part of its name after logic-<short>-<loc>-<env>- in the
+    SOAR resource group. The default is every Logic App the SOAR stacks build that reads or writes
+    the ledger: the dispatcher, sync and one responder for each responder key. A SOAR stack refuses
+    to plan while one of its ledger Logic Apps is missing here, so a new responder is added here, and
+    this stack applied, first.
+  EOT
+  type        = list(string)
+  default = [
+    "dispatcher",
+    "sync",
+    "responder-cloud",
+    "responder-default",
+    "responder-email",
+    "responder-endpoint",
+    "responder-identity",
+  ]
+
+  validation {
+    condition     = alltrue([for n in var.ledger_logic_apps : can(regex("^[a-z0-9]+(-[a-z0-9]+)*$", n))])
+    error_message = "Every entry in ledger_logic_apps must be lowercase letters and digits in words joined by single hyphens, for example responder-cloud."
+  }
+
+  validation {
+    condition     = length(distinct(var.ledger_logic_apps)) == length(var.ledger_logic_apps)
+    error_message = "ledger_logic_apps names a Logic App twice."
+  }
+}
+
 variable "ledger_table_name" {
   description = "Name of the storage table that holds one row per incident: its correlation id, the claim and the ticket it became. Letters and digits only, starting with a letter."
   type        = string

@@ -33,12 +33,25 @@ run "the_ledger_firewall_by_default" {
   command = plan
 
   assert {
-    condition     = local.ledger_logic_apps == "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/*"
-    error_message = "The ledger's firewall lets in the Logic Apps of the SOAR stack's resource group, named by the convention, and no others."
+    condition = local.ledger_logic_app_ids == [
+      "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-dispatcher",
+      "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-sync",
+      "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-responder-cloud",
+      "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-responder-default",
+      "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-responder-email",
+      "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-responder-endpoint",
+      "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-responder-identity",
+    ]
+    error_message = "The ledger's firewall lets in each SOAR Logic App that reads or writes it, by its full resource id, named by the convention: the dispatcher, sync and the five responders, and no others."
   }
 
   assert {
-    condition     = output.ledger_allowed_logic_apps == local.ledger_logic_apps
+    condition     = alltrue([for id in local.ledger_logic_app_ids : !strcontains(id, "*")])
+    error_message = "No rule on the ledger's firewall is a wildcard."
+  }
+
+  assert {
+    condition     = output.ledger_allowed_logic_apps == local.ledger_logic_app_ids
     error_message = "The stack says which Logic Apps its ledger lets in."
   }
 
@@ -79,9 +92,42 @@ run "the_soar_resource_group_can_be_named" {
   }
 
   assert {
-    condition     = local.ledger_logic_apps == "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-soar-elsewhere/providers/Microsoft.Logic/workflows/*"
-    error_message = "A SOAR resource group named outside the convention is the one the ledger lets in."
+    condition     = alltrue([for id in local.ledger_logic_app_ids : startswith(id, "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-soar-elsewhere/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-")])
+    error_message = "A SOAR resource group named outside the convention is the one whose Logic Apps the ledger lets in."
   }
+}
+
+run "a_new_responder_is_let_in_by_name" {
+  command = plan
+
+  variables {
+    ledger_logic_apps = ["dispatcher", "sync", "responder-default", "responder-network"]
+  }
+
+  assert {
+    condition     = length(local.ledger_logic_app_ids) == 4 && contains(local.ledger_logic_app_ids, "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-responder-network")
+    error_message = "Each Logic App named is let in by its own rule, and only those named."
+  }
+}
+
+run "a_logic_app_named_twice_is_refused" {
+  command = plan
+
+  variables {
+    ledger_logic_apps = ["dispatcher", "sync", "dispatcher"]
+  }
+
+  expect_failures = [var.ledger_logic_apps]
+}
+
+run "a_logic_app_named_outside_the_convention_is_refused" {
+  command = plan
+
+  variables {
+    ledger_logic_apps = ["Dispatcher*"]
+  }
+
+  expect_failures = [var.ledger_logic_apps]
 }
 
 run "a_31_prefix_is_refused" {

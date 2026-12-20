@@ -11,6 +11,10 @@ locals {
   # firewall admits the Logic Apps in it before they exist, so it is named here, not looked up.
   soar_rg_name = coalesce(var.soar_resource_group_name, "rg-${var.short}-${var.loc}-${local.env}-002")
 
+  # The SOAR stacks name their Logic Apps logic-<short>-<loc>-<env>-<role>, and the ledger's firewall
+  # names each Logic App it lets in by the same convention.
+  workflow_name_prefix = "logic-${var.short}-${var.loc}-${local.env}"
+
   # The custom log table every Logic App writes to, one row per step in an incident's journey, and
   # the stream the data collection rule takes those rows on. The schema is part of the product:
   # the dashboard, the alerts and the sweep all read these columns.

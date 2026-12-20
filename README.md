@@ -139,9 +139,11 @@ their own that only the SOAR app reaches. It is a design, not built yet.
 
 No resource in the platform takes a key: every caller signs in with Microsoft Entra ID. The Sentinel
 workspace and the data collection endpoint stay on public endpoints, which take nothing that is not
-signed in. The ledger's storage account turns every network away, and lets in the SOAR's Logic Apps
-by their own managed identities, through a resource instance rule over the SOAR's resource group; a
-caller still needs a data role on the table. Every log goes to the one Sentinel workspace, the
+signed in. The ledger's storage account turns every network away, and lets in each SOAR Logic App
+that reads or writes it by its own managed identity, through a resource instance rule naming that
+Logic App (never a wildcard over the resource group); a caller still needs a data role on the table.
+`01-platform`'s `ledger_logic_apps` lists them, and a SOAR stack refuses to plan while one of its
+ledger Logic Apps is missing from the firewall. Every log goes to the one Sentinel workspace, the
 ledger's own storage logs included.
 
 There is no network security perimeter. A workspace onboarded to Microsoft Sentinel cannot join
