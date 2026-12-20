@@ -47,15 +47,17 @@ locals {
   # swapped here for a line built from the variables. The queries output refuses a plan in which a
   # parameter line was not found.
   query_parameters = {
-    grace_period     = "let GracePeriod = ${var.grace_period_minutes}m;"
-    lookback         = "let Lookback = ${local.lookback_kql};"
-    accounted_stages = "let AccountedStages = dynamic(${jsonencode(var.no_ticket_accounted_stages)});"
+    grace_period      = "let GracePeriod = ${var.grace_period_minutes}m;"
+    lookback          = "let Lookback = ${local.lookback_kql};"
+    accounted_stages  = "let AccountedStages = dynamic(${jsonencode(var.no_ticket_accounted_stages)});"
+    default_responder = "let DefaultResponder = ${jsonencode(var.default_responder)};"
   }
 
   query_files = [
     "custom-tables",
     "dcr-errors",
     "decisions-over-time",
+    "default-responder-products",
     "failures",
     "incident-journey",
     "incidents-over-time",
@@ -71,11 +73,12 @@ locals {
   ]
 
   queries = {
-    for f in local.query_files : replace(f, "-", "_") => replace(replace(replace(
+    for f in local.query_files : replace(f, "-", "_") => replace(replace(replace(replace(
       file("${path.module}/queries/${f}.kql"),
       "/let GracePeriod = [^;]*;/", local.query_parameters.grace_period),
       "/let Lookback = [^;]*;/", local.query_parameters.lookback),
-    "/let AccountedStages = [^;]*;/", local.query_parameters.accounted_stages)
+      "/let AccountedStages = [^;]*;/", local.query_parameters.accounted_stages),
+    "/let DefaultResponder = [^;]*;/", local.query_parameters.default_responder)
   }
 }
 
@@ -660,6 +663,14 @@ locals {
       time_range = "P7D"
     }
 
+    # A product that turns up here often is one no route names: worth a route, to a responder there is
+    # or to one of its own.
+    default_responder_products = {
+      title      = "Incidents the default responder took, by product"
+      query      = local.queries.default_responder_products
+      time_range = "P30D"
+    }
+
     logic_app_runs = {
       title      = "Runs by Logic App"
       query      = local.queries.logic_app_runs
@@ -796,7 +807,7 @@ locals {
     }
     incidents = {
       title    = "Incidents"
-      subtitle = "Each incident's way to a ticket, from SocIncidents_CL: the second and third tiles should be empty"
+      subtitle = "Each incident's way to a ticket, from SocIncidents_CL: the third and fourth tiles should be empty"
     }
     logic_apps = {
       title    = "Logic Apps"
@@ -869,6 +880,7 @@ locals {
           { x = 9, w = 9, metadata = local.grid_metadata.failures },
         ]
       },
+      { height = 4, parts = [{ x = 0, w = 18, metadata = local.grid_metadata.default_responder_products }] },
       { height = 1, parts = [{ x = 0, w = 18, metadata = local.section_metadata.logic_apps }] },
     ],
     local.role_bands,

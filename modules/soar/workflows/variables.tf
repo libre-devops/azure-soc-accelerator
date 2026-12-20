@@ -89,15 +89,22 @@ variable "responders" {
       enrich    The fragment under templates/enrich that builds this product's ticket sections,
                 without the .json. Left unset, the fragment named after the key is used when there
                 is one, and "default" otherwise.
-      products  The alert product names this responder takes, as Microsoft Sentinel gives them in an
-                incident's alertProductNames. Matched without regard to case.
-      priority  The order routes are tried in when an incident carries alerts from more than one
-                product: the lowest number wins, and the key breaks a tie.
+      products      The alert product names this responder takes, as Microsoft Sentinel gives them in
+                    an incident's alertProductNames. Matched without regard to case.
+      priority      The order routes are tried in when an incident carries alerts from more than one
+                    product: the first route that matches takes the incident, the lowest number
+                    first, and the key breaks a tie.
+      title_prefix  Put before the title of every ticket this responder raises. Unset puts nothing.
+      destination   The name of one of ticket_destinations, where this responder's tickets are
+                    raised, through the ticket Logic App of that destination's system. Unset, they
+                    go where new tickets go.
   EOT
   type = map(object({
-    enrich   = optional(string)
-    products = optional(list(string), [])
-    priority = optional(number, 100)
+    enrich       = optional(string)
+    products     = optional(list(string), [])
+    priority     = optional(number, 100)
+    title_prefix = optional(string)
+    destination  = optional(string)
   }))
 
   validation {
@@ -113,6 +120,11 @@ variable "responders" {
   validation {
     condition     = alltrue([for h in values(var.responders) : h.priority >= 0 && h.priority <= 9999 && floor(h.priority) == h.priority])
     error_message = "A responder's priority is a whole number from 0 to 9999."
+  }
+
+  validation {
+    condition     = alltrue([for h in values(var.responders) : h.destination == null ? true : contains(keys(var.ticket_destinations), h.destination)])
+    error_message = "A responder's destination must be the name of one of ticket_destinations, or unset for where new tickets go."
   }
 }
 
@@ -202,8 +214,9 @@ variable "tenant_id" {
 
 variable "ticket_destinations" {
   description = <<-EOT
-    The places intake may raise a ticket other than where new tickets go, keyed by the name a caller
-    gives. Each names its ticket system and its place there: a table for servicenow, a project for
+    The places a ticket can be raised other than where new tickets go, keyed by the name a caller
+    gives: intake's callers name one, and so does a responder given a destination in responders.
+    Each names its ticket system and its place there: a table for servicenow, a project for
     jira. Any other setting a destination gives is used instead of its system's own; one it leaves
     unset is its system's. The servicenow settings a destination may give are table,
     field_defaults, severity_field, severity_map, close_fields and reopen_fields; the jira ones are

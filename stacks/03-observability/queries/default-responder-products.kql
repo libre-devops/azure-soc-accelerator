@@ -1,0 +1,38 @@
+// The incidents the default responder took, by the products their alerts came from. An incident goes
+// to the default responder when no route names any of its products (or a label sends it there by
+// name), so a product that turns up here often is one to give a route: to a responder there is, or
+// to one of its own.
+//
+// A ticket counts once per incident, at its first "opened" row, when the responder that opened it is
+// the default responder. Its products are the incident's alert product names as Microsoft Sentinel
+// last recorded them (AdditionalData.alertProductNames in SecurityIncident), matched on the
+// correlation id, which is the incident's resource name (IncidentName). An incident with alerts from
+// several products counts once under each; one whose products are not recorded counts under "no
+// product recorded".
+//
+// DefaultResponder is the default responder's key. The stack sets it from its default_responder
+// variable; the value here is its default, so the query also runs as it stands in Log Analytics.
+//
+// SecurityIncident gains a row each time an incident changes, so the latest row per incident holds
+// its products. The empty datatables give each union a typed leg, so the query returns no rows rather
+// than an error while either table has no rows yet.
+let DefaultResponder = "default";
+let SocIncidents = union isfuzzy=true
+    (datatable (TimeGenerated: datetime, CorrelationId: string, Stage: string, Responder: string) []),
+    (SocIncidents_CL);
+let SentinelIncidents = union isfuzzy=true
+    (datatable (TimeGenerated: datetime, IncidentName: string, AdditionalData: dynamic) []),
+    (SecurityIncident);
+let Products = SentinelIncidents
+    | where isnotempty(IncidentName)
+    | summarize arg_max(TimeGenerated, AdditionalData) by IncidentName
+    | project IncidentName, ProductNames = AdditionalData.alertProductNames;
+SocIncidents
+| where Stage == "opened" and isnotempty(CorrelationId)
+| summarize arg_min(TimeGenerated, Responder) by CorrelationId
+| where Responder == DefaultResponder
+| join kind=leftouter Products on $left.CorrelationId == $right.IncidentName
+| extend ProductNames = iff(array_length(ProductNames) > 0, ProductNames, dynamic(["no product recorded"]))
+| mv-expand Product = ProductNames to typeof(string)
+| summarize Incidents = count(), LastTicket = max(TimeGenerated) by Product
+| order by Incidents desc, Product asc

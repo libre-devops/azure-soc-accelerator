@@ -56,6 +56,8 @@ variable "ledger_logic_apps" {
     "responder-email",
     "responder-endpoint",
     "responder-identity",
+    "responder-purview",
+    "responder-xdr",
   ]
 
   validation {

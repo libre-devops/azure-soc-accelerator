@@ -50,8 +50,9 @@ output "queries" {
       strcontains(local.queries.incidents_without_ticket, local.query_parameters.lookback),
       strcontains(local.queries.incidents_without_ticket, local.query_parameters.accounted_stages),
       strcontains(local.queries.unfinished_claims, local.query_parameters.grace_period),
+      strcontains(local.queries.default_responder_products, local.query_parameters.default_responder),
     ])
-    error_message = "A query in queries/ no longer declares the let statement the stack fills in (GracePeriod, Lookback or AccountedStages)."
+    error_message = "A query in queries/ no longer declares the let statement the stack fills in (GracePeriod, Lookback, AccountedStages or DefaultResponder)."
   }
 }
 

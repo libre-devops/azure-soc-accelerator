@@ -1,0 +1,327 @@
+{
+  "Filter_-_Subject_accounts": {
+    "type": "Query",
+    "description": "The incident's accounts: in a data loss prevention or insider risk alert, the people whose activity raised it.",
+    "inputs": {
+      "from": "@coalesce(triggerBody()?['incident']?['properties']?['relatedEntities'], json('[]'))",
+      "where": "@equals(toLower(coalesce(item()?['kind'], '')), 'account')"
+    },
+    "runAfter": {}
+  },
+  "Select_-_Subject_account_lines": {
+    "type": "Select",
+    "description": "One line per account: its name, its sign-in name when the incident carries one, and its directory object id. A sign-in name is written so that it cannot be clicked into a message to the subject: the at sign and each dot are bracketed.",
+    "inputs": {
+      "from": "@body('Filter_-_Subject_accounts')",
+      "select": "@concat(if(contains(coalesce(item()?['properties']?['friendlyName'], item()?['properties']?['accountName'], 'unnamed account'), '@'), replace(replace(coalesce(item()?['properties']?['friendlyName'], item()?['properties']?['accountName'], 'unnamed account'), '@', '[@]'), '.', '[.]'), coalesce(item()?['properties']?['friendlyName'], item()?['properties']?['accountName'], 'unnamed account')), if(empty(coalesce(item()?['properties']?['upnSuffix'], '')), '', concat(' | ', replace(replace(concat(coalesce(item()?['properties']?['accountName'], ''), '@', coalesce(item()?['properties']?['upnSuffix'], '')), '@', '[@]'), '.', '[.]'))), if(empty(coalesce(item()?['properties']?['aadUserId'], '')), '', concat(' | object id ', coalesce(item()?['properties']?['aadUserId'], ''))))"
+    },
+    "runAfter": {
+      "Filter_-_Subject_accounts": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Filter_-_Insider_risk_alerts": {
+    "type": "Query",
+    "description": "The insider risk alerts among the first 30 on the incident, the ones the ticket lists, found by the product that raised them.",
+    "inputs": {
+      "from": "@take(coalesce(triggerBody()?['incident']?['properties']?['alerts'], json('[]')), 30)",
+      "where": "@contains(toLower(coalesce(item()?['properties']?['productName'], '')), 'insider risk')"
+    },
+    "runAfter": {
+      "Select_-_Subject_account_lines": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Select_-_Insider_risk_indicator_lines": {
+    "type": "Select",
+    "description": "One line per insider risk alert: its name and its description, which is where the alert says what the subject did. Web addresses and mail addresses in the description are made safe to read, http becoming hxxp and the at sign bracketed, without bracketing the dots of ordinary sentences.",
+    "inputs": {
+      "from": "@body('Filter_-_Insider_risk_alerts')",
+      "select": "@concat(coalesce(item()?['properties']?['alertDisplayName'], 'Unnamed alert'), if(empty(coalesce(item()?['properties']?['description'], '')), '', concat(': ', replace(replace(coalesce(item()?['properties']?['description'], ''), 'http', 'hxxp'), '@', '[@]'))))"
+    },
+    "runAfter": {
+      "Filter_-_Insider_risk_alerts": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Filter_-_Data_loss_prevention_alerts": {
+    "type": "Query",
+    "description": "The data loss prevention alerts among the first 30 on the incident, the ones the ticket lists, found by the product that raised them.",
+    "inputs": {
+      "from": "@take(coalesce(triggerBody()?['incident']?['properties']?['alerts'], json('[]')), 30)",
+      "where": "@contains(toLower(coalesce(item()?['properties']?['productName'], '')), 'data loss prevention')"
+    },
+    "runAfter": {
+      "Select_-_Insider_risk_indicator_lines": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Select_-_Policy_match_lines": {
+    "type": "Select",
+    "description": "The name of each data loss prevention alert. Microsoft Purview names an alert after the policy and the rule that matched, so these names are what matched; the section below lists each once.",
+    "inputs": {
+      "from": "@body('Filter_-_Data_loss_prevention_alerts')",
+      "select": "@replace(replace(coalesce(item()?['properties']?['alertDisplayName'], 'Unnamed alert'), 'http', 'hxxp'), '@', '[@]')"
+    },
+    "runAfter": {
+      "Filter_-_Data_loss_prevention_alerts": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Filter_-_Files": {
+    "type": "Query",
+    "description": "The incident's files.",
+    "inputs": {
+      "from": "@coalesce(triggerBody()?['incident']?['properties']?['relatedEntities'], json('[]'))",
+      "where": "@equals(toLower(coalesce(item()?['kind'], '')), 'file')"
+    },
+    "runAfter": {
+      "Select_-_Policy_match_lines": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Select_-_File_lines": {
+    "type": "Select",
+    "description": "One line per file: its name and where it was. A file in SharePoint or OneDrive is where a web address says, which is made safe to read: http becomes hxxp and each dot is bracketed.",
+    "inputs": {
+      "from": "@body('Filter_-_Files')",
+      "select": "@concat(coalesce(item()?['properties']?['friendlyName'], item()?['properties']?['fileName'], 'unnamed file'), if(empty(coalesce(item()?['properties']?['directory'], '')), '', concat(' | ', if(startsWith(toLower(coalesce(item()?['properties']?['directory'], '')), 'http'), replace(replace(coalesce(item()?['properties']?['directory'], ''), 'http', 'hxxp'), '.', '[.]'), coalesce(item()?['properties']?['directory'], '')))))"
+    },
+    "runAfter": {
+      "Filter_-_Files": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Filter_-_Mail_messages": {
+    "type": "Query",
+    "description": "The incident's mail messages.",
+    "inputs": {
+      "from": "@coalesce(triggerBody()?['incident']?['properties']?['relatedEntities'], json('[]'))",
+      "where": "@equals(toLower(coalesce(item()?['kind'], '')), 'mailmessage')"
+    },
+    "runAfter": {
+      "Select_-_File_lines": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Select_-_Mail_message_lines": {
+    "type": "Select",
+    "description": "One line per mail message: sender, recipient, subject and what was done with it. The addresses are made safe to read, the at sign and each dot bracketed, and so is any web or mail address in the subject.",
+    "inputs": {
+      "from": "@body('Filter_-_Mail_messages')",
+      "select": "@concat('From ', replace(replace(coalesce(item()?['properties']?['sender'], item()?['properties']?['p2Sender'], 'an unknown sender'), '@', '[@]'), '.', '[.]'), ' to ', replace(replace(coalesce(item()?['properties']?['recipient'], 'an unknown recipient'), '@', '[@]'), '.', '[.]'), if(empty(coalesce(item()?['properties']?['subject'], '')), '', concat(' | ', replace(replace(coalesce(item()?['properties']?['subject'], ''), 'http', 'hxxp'), '@', '[@]'))), if(empty(coalesce(item()?['properties']?['deliveryAction'], '')), '', concat(' | ', coalesce(item()?['properties']?['deliveryAction'], ''))))"
+    },
+    "runAfter": {
+      "Filter_-_Mail_messages": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Filter_-_Mailboxes": {
+    "type": "Query",
+    "description": "The incident's mailboxes.",
+    "inputs": {
+      "from": "@coalesce(triggerBody()?['incident']?['properties']?['relatedEntities'], json('[]'))",
+      "where": "@equals(toLower(coalesce(item()?['kind'], '')), 'mailbox')"
+    },
+    "runAfter": {
+      "Select_-_Mail_message_lines": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Select_-_Mailbox_lines": {
+    "type": "Select",
+    "description": "One line per mailbox: its address, made safe to read, the at sign and each dot bracketed.",
+    "inputs": {
+      "from": "@body('Filter_-_Mailboxes')",
+      "select": "@replace(replace(coalesce(item()?['properties']?['mailboxPrimaryAddress'], item()?['properties']?['upn'], item()?['properties']?['friendlyName'], 'unnamed mailbox'), '@', '[@]'), '.', '[.]')"
+    },
+    "runAfter": {
+      "Filter_-_Mailboxes": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Filter_-_URLs": {
+    "type": "Query",
+    "description": "The incident's URLs.",
+    "inputs": {
+      "from": "@coalesce(triggerBody()?['incident']?['properties']?['relatedEntities'], json('[]'))",
+      "where": "@equals(toLower(coalesce(item()?['kind'], '')), 'url')"
+    },
+    "runAfter": {
+      "Select_-_Mailbox_lines": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Select_-_URL_lines": {
+    "type": "Select",
+    "description": "One line per URL, written so that it cannot be followed by a click from the ticket: http becomes hxxp and each dot is bracketed.",
+    "inputs": {
+      "from": "@body('Filter_-_URLs')",
+      "select": "@replace(replace(coalesce(item()?['properties']?['url'], item()?['properties']?['friendlyName'], 'unknown URL'), 'http', 'hxxp'), '.', '[.]')"
+    },
+    "runAfter": {
+      "Filter_-_URLs": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Filter_-_Hosts": {
+    "type": "Query",
+    "description": "The incident's devices.",
+    "inputs": {
+      "from": "@coalesce(triggerBody()?['incident']?['properties']?['relatedEntities'], json('[]'))",
+      "where": "@equals(toLower(coalesce(item()?['kind'], '')), 'host')"
+    },
+    "runAfter": {
+      "Select_-_URL_lines": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Select_-_Host_lines": {
+    "type": "Select",
+    "description": "One line per device: its name, and its full name when the incident carries the domain. A domain is made safe to read, each dot bracketed.",
+    "inputs": {
+      "from": "@body('Filter_-_Hosts')",
+      "select": "@concat(replace(coalesce(item()?['properties']?['friendlyName'], item()?['properties']?['hostName'], 'unnamed host'), '.', '[.]'), if(empty(coalesce(item()?['properties']?['dnsDomain'], '')), '', concat(' | ', replace(concat(coalesce(item()?['properties']?['hostName'], ''), '.', coalesce(item()?['properties']?['dnsDomain'], '')), '.', '[.]'))))"
+    },
+    "runAfter": {
+      "Filter_-_Hosts": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Filter_-_Cloud_applications": {
+    "type": "Query",
+    "description": "The incident's cloud applications, such as the one content was shared or uploaded through.",
+    "inputs": {
+      "from": "@coalesce(triggerBody()?['incident']?['properties']?['relatedEntities'], json('[]'))",
+      "where": "@equals(toLower(coalesce(item()?['kind'], '')), 'cloudapplication')"
+    },
+    "runAfter": {
+      "Select_-_Host_lines": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Select_-_Cloud_application_lines": {
+    "type": "Select",
+    "description": "One line per cloud application: its name.",
+    "inputs": {
+      "from": "@body('Filter_-_Cloud_applications')",
+      "select": "@coalesce(item()?['properties']?['appName'], item()?['properties']?['friendlyName'], 'unnamed application')"
+    },
+    "runAfter": {
+      "Filter_-_Cloud_applications": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Filter_-_Alerts_with_links": {
+    "type": "Query",
+    "description": "The alerts among the first 30 on the incident, the ones the ticket lists, that carry a link to the alert in the product that raised it.",
+    "inputs": {
+      "from": "@take(coalesce(triggerBody()?['incident']?['properties']?['alerts'], json('[]')), 30)",
+      "where": "@not(empty(coalesce(item()?['properties']?['alertLink'], '')))"
+    },
+    "runAfter": {
+      "Select_-_Cloud_application_lines": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Select_-_Alert_link_lines": {
+    "type": "Select",
+    "description": "One line per alert with a link: its name and the link, left as it is because it opens the alert in a Microsoft portal, where its full detail is.",
+    "inputs": {
+      "from": "@body('Filter_-_Alerts_with_links')",
+      "select": "@concat(coalesce(item()?['properties']?['alertDisplayName'], 'Unnamed alert'), ': ', coalesce(item()?['properties']?['alertLink'], ''))"
+    },
+    "runAfter": {
+      "Filter_-_Alerts_with_links": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Compose_-_Product_sections": {
+    "type": "Compose",
+    "description": "The sections this responder adds to the ticket. Every responder's enrichment ends with a step of this name that gives a list of sections, each a heading and its lines: that is the whole contract between a product and the rest of the responder. A section with no lines is left out of the ticket, so an incident with only data loss prevention alerts, or only insider risk ones, shows only its own parts. Handling comes first, because it says who may read the rest; each policy and rule is listed once, however many alerts it raised.",
+    "inputs": [
+      {
+        "heading": "Handling",
+        "lines": [
+          "Confidential: this ticket names a person and what they did with the organisation's data.",
+          "Do not contact or alert the subject, or anyone who might tell them.",
+          "Microsoft Defender XDR does not pseudonymise this data, so share this ticket only with people cleared to see it."
+        ]
+      },
+      {
+        "heading": "Subject accounts",
+        "lines": "@body('Select_-_Subject_account_lines')"
+      },
+      {
+        "heading": "Insider risk indicators",
+        "lines": "@body('Select_-_Insider_risk_indicator_lines')"
+      },
+      {
+        "heading": "Policies and rules matched",
+        "lines": "@union(body('Select_-_Policy_match_lines'), body('Select_-_Policy_match_lines'))"
+      },
+      {
+        "heading": "Files",
+        "lines": "@body('Select_-_File_lines')"
+      },
+      {
+        "heading": "Mail messages",
+        "lines": "@body('Select_-_Mail_message_lines')"
+      },
+      {
+        "heading": "Mailboxes",
+        "lines": "@body('Select_-_Mailbox_lines')"
+      },
+      {
+        "heading": "URLs (made safe)",
+        "lines": "@body('Select_-_URL_lines')"
+      },
+      {
+        "heading": "Devices",
+        "lines": "@body('Select_-_Host_lines')"
+      },
+      {
+        "heading": "Cloud applications",
+        "lines": "@body('Select_-_Cloud_application_lines')"
+      },
+      {
+        "heading": "Alert links",
+        "lines": "@body('Select_-_Alert_link_lines')"
+      },
+      {
+        "heading": "Triage",
+        "lines": [
+          "Work the ticket under the handling above, and keep its notes to facts.",
+          "Open each alert from its link and confirm what the subject did: which content, how much of it, and where it went.",
+          "Look for a business reason in the evidence and through the people who own the case, never by asking the subject.",
+          "If content left the organisation, find out whether it can be recalled, unshared or deleted, and note what was done.",
+          "If a policy matched content it should not have, say so here, so the policy can be tuned."
+        ]
+      }
+    ],
+    "runAfter": {
+      "Select_-_Alert_link_lines": [
+        "Succeeded"
+      ]
+    }
+  }
+}

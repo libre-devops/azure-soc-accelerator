@@ -1,0 +1,247 @@
+{
+  "Compose_-_Defender_incident_lines": {
+    "type": "Compose",
+    "description": "The incident as Microsoft Defender XDR knows it: its own incident id and its link in the Defender portal, each when Sentinel supplies it. Microsoft documents the link in additionalData; the top level of the incident's properties is read as well, in case a payload carries it there.",
+    "inputs": "@union(if(empty(coalesce(triggerBody()?['incident']?['properties']?['providerIncidentId'], '')), json('[]'), createArray(concat('Incident id: ', coalesce(triggerBody()?['incident']?['properties']?['providerIncidentId'], '')))), if(empty(coalesce(triggerBody()?['incident']?['properties']?['additionalData']?['providerIncidentUrl'], triggerBody()?['incident']?['properties']?['providerIncidentUrl'], '')), json('[]'), createArray(concat('Link: ', coalesce(triggerBody()?['incident']?['properties']?['additionalData']?['providerIncidentUrl'], triggerBody()?['incident']?['properties']?['providerIncidentUrl'], '')))))",
+    "runAfter": {}
+  },
+  "Compose_-_MITRE_lines": {
+    "type": "Compose",
+    "description": "The MITRE ATT&CK tactics and techniques Sentinel gives for the incident, a line each when it gives any.",
+    "inputs": "@union(if(empty(coalesce(triggerBody()?['incident']?['properties']?['additionalData']?['tactics'], json('[]'))), json('[]'), createArray(concat('Tactics: ', join(coalesce(triggerBody()?['incident']?['properties']?['additionalData']?['tactics'], json('[]')), ', ')))), if(empty(coalesce(triggerBody()?['incident']?['properties']?['additionalData']?['techniques'], json('[]'))), json('[]'), createArray(concat('Techniques: ', join(coalesce(triggerBody()?['incident']?['properties']?['additionalData']?['techniques'], json('[]')), ', ')))))",
+    "runAfter": {
+      "Compose_-_Defender_incident_lines": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Filter_-_Accounts": {
+    "type": "Query",
+    "description": "The incident's accounts.",
+    "inputs": {
+      "from": "@coalesce(triggerBody()?['incident']?['properties']?['relatedEntities'], json('[]'))",
+      "where": "@equals(toLower(coalesce(item()?['kind'], '')), 'account')"
+    },
+    "runAfter": {
+      "Compose_-_MITRE_lines": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Select_-_Account_lines": {
+    "type": "Select",
+    "description": "One line per account: its name, its sign-in name when the incident carries one, and its directory object id. A sign-in name is made safe to read: the at sign and each dot are bracketed.",
+    "inputs": {
+      "from": "@body('Filter_-_Accounts')",
+      "select": "@concat(if(contains(coalesce(item()?['properties']?['friendlyName'], item()?['properties']?['accountName'], 'unnamed account'), '@'), replace(replace(coalesce(item()?['properties']?['friendlyName'], item()?['properties']?['accountName'], 'unnamed account'), '@', '[@]'), '.', '[.]'), coalesce(item()?['properties']?['friendlyName'], item()?['properties']?['accountName'], 'unnamed account')), if(empty(coalesce(item()?['properties']?['upnSuffix'], '')), '', concat(' | ', replace(replace(concat(coalesce(item()?['properties']?['accountName'], ''), '@', coalesce(item()?['properties']?['upnSuffix'], '')), '@', '[@]'), '.', '[.]'))), if(empty(coalesce(item()?['properties']?['aadUserId'], '')), '', concat(' | object id ', coalesce(item()?['properties']?['aadUserId'], ''))))"
+    },
+    "runAfter": {
+      "Filter_-_Accounts": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Filter_-_Hosts": {
+    "type": "Query",
+    "description": "The incident's devices.",
+    "inputs": {
+      "from": "@coalesce(triggerBody()?['incident']?['properties']?['relatedEntities'], json('[]'))",
+      "where": "@equals(toLower(coalesce(item()?['kind'], '')), 'host')"
+    },
+    "runAfter": {
+      "Select_-_Account_lines": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Select_-_Host_lines": {
+    "type": "Select",
+    "description": "One line per device: its name, and its full name when the incident carries the domain. A domain is made safe to read, each dot bracketed.",
+    "inputs": {
+      "from": "@body('Filter_-_Hosts')",
+      "select": "@concat(replace(coalesce(item()?['properties']?['friendlyName'], item()?['properties']?['hostName'], 'unnamed host'), '.', '[.]'), if(empty(coalesce(item()?['properties']?['dnsDomain'], '')), '', concat(' | ', replace(concat(coalesce(item()?['properties']?['hostName'], ''), '.', coalesce(item()?['properties']?['dnsDomain'], '')), '.', '[.]'))))"
+    },
+    "runAfter": {
+      "Filter_-_Hosts": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Filter_-_IP_addresses": {
+    "type": "Query",
+    "description": "The incident's IP addresses.",
+    "inputs": {
+      "from": "@coalesce(triggerBody()?['incident']?['properties']?['relatedEntities'], json('[]'))",
+      "where": "@equals(toLower(coalesce(item()?['kind'], '')), 'ip')"
+    },
+    "runAfter": {
+      "Select_-_Host_lines": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Select_-_IP_lines": {
+    "type": "Select",
+    "description": "One line per IP address, made safe to read: each dot of an IPv4 address and each colon of an IPv6 address bracketed.",
+    "inputs": {
+      "from": "@body('Filter_-_IP_addresses')",
+      "select": "@replace(replace(coalesce(item()?['properties']?['address'], item()?['properties']?['friendlyName'], 'unknown address'), '.', '[.]'), ':', '[:]')"
+    },
+    "runAfter": {
+      "Filter_-_IP_addresses": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Filter_-_Files": {
+    "type": "Query",
+    "description": "The incident's files.",
+    "inputs": {
+      "from": "@coalesce(triggerBody()?['incident']?['properties']?['relatedEntities'], json('[]'))",
+      "where": "@equals(toLower(coalesce(item()?['kind'], '')), 'file')"
+    },
+    "runAfter": {
+      "Select_-_IP_lines": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Select_-_File_lines": {
+    "type": "Select",
+    "description": "One line per file: its name and where it was. A file in SharePoint or OneDrive is where a web address says, which is made safe to read: http becomes hxxp and each dot is bracketed.",
+    "inputs": {
+      "from": "@body('Filter_-_Files')",
+      "select": "@concat(coalesce(item()?['properties']?['friendlyName'], item()?['properties']?['fileName'], 'unnamed file'), if(empty(coalesce(item()?['properties']?['directory'], '')), '', concat(' | ', if(startsWith(toLower(coalesce(item()?['properties']?['directory'], '')), 'http'), replace(replace(coalesce(item()?['properties']?['directory'], ''), 'http', 'hxxp'), '.', '[.]'), coalesce(item()?['properties']?['directory'], '')))))"
+    },
+    "runAfter": {
+      "Filter_-_Files": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Filter_-_File_hashes": {
+    "type": "Query",
+    "description": "The incident's file hashes.",
+    "inputs": {
+      "from": "@coalesce(triggerBody()?['incident']?['properties']?['relatedEntities'], json('[]'))",
+      "where": "@equals(toLower(coalesce(item()?['kind'], '')), 'filehash')"
+    },
+    "runAfter": {
+      "Select_-_File_lines": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Select_-_File_hash_lines": {
+    "type": "Select",
+    "description": "One line per file hash: the algorithm and the value, to look the file up by.",
+    "inputs": {
+      "from": "@body('Filter_-_File_hashes')",
+      "select": "@concat(coalesce(item()?['properties']?['algorithm'], 'hash'), ': ', coalesce(item()?['properties']?['hashValue'], item()?['properties']?['friendlyName'], 'unknown'))"
+    },
+    "runAfter": {
+      "Filter_-_File_hashes": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Filter_-_URLs": {
+    "type": "Query",
+    "description": "The incident's URLs.",
+    "inputs": {
+      "from": "@coalesce(triggerBody()?['incident']?['properties']?['relatedEntities'], json('[]'))",
+      "where": "@equals(toLower(coalesce(item()?['kind'], '')), 'url')"
+    },
+    "runAfter": {
+      "Select_-_File_hash_lines": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Select_-_URL_lines": {
+    "type": "Select",
+    "description": "One line per URL, written so that it cannot be followed by a click from the ticket: http becomes hxxp and each dot is bracketed.",
+    "inputs": {
+      "from": "@body('Filter_-_URLs')",
+      "select": "@replace(replace(coalesce(item()?['properties']?['url'], item()?['properties']?['friendlyName'], 'unknown URL'), 'http', 'hxxp'), '.', '[.]')"
+    },
+    "runAfter": {
+      "Filter_-_URLs": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Filter_-_Domains": {
+    "type": "Query",
+    "description": "The incident's DNS names, the domains it looked up or reached.",
+    "inputs": {
+      "from": "@coalesce(triggerBody()?['incident']?['properties']?['relatedEntities'], json('[]'))",
+      "where": "@equals(toLower(coalesce(item()?['kind'], '')), 'dnsresolution')"
+    },
+    "runAfter": {
+      "Select_-_URL_lines": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Select_-_Domain_lines": {
+    "type": "Select",
+    "description": "One line per domain, made safe to read: each dot bracketed.",
+    "inputs": {
+      "from": "@body('Filter_-_Domains')",
+      "select": "@replace(coalesce(item()?['properties']?['domainName'], item()?['properties']?['friendlyName'], 'unknown domain'), '.', '[.]')"
+    },
+    "runAfter": {
+      "Filter_-_Domains": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Compose_-_Product_sections": {
+    "type": "Compose",
+    "description": "The sections this responder adds to the ticket. Every responder's enrichment ends with a step of this name that gives a list of sections, each a heading and its lines: that is the whole contract between a product and the rest of the responder. A section with no lines is left out of the ticket.",
+    "inputs": [
+      {
+        "heading": "Microsoft Defender XDR incident",
+        "lines": "@outputs('Compose_-_Defender_incident_lines')"
+      },
+      {
+        "heading": "MITRE ATT&CK",
+        "lines": "@outputs('Compose_-_MITRE_lines')"
+      },
+      {
+        "heading": "Accounts",
+        "lines": "@body('Select_-_Account_lines')"
+      },
+      {
+        "heading": "Devices",
+        "lines": "@body('Select_-_Host_lines')"
+      },
+      {
+        "heading": "IP addresses (made safe)",
+        "lines": "@body('Select_-_IP_lines')"
+      },
+      {
+        "heading": "Files",
+        "lines": "@body('Select_-_File_lines')"
+      },
+      {
+        "heading": "File hashes",
+        "lines": "@body('Select_-_File_hash_lines')"
+      },
+      {
+        "heading": "URLs (made safe)",
+        "lines": "@body('Select_-_URL_lines')"
+      },
+      {
+        "heading": "Domains (made safe)",
+        "lines": "@body('Select_-_Domain_lines')"
+      }
+    ],
+    "runAfter": {
+      "Select_-_Domain_lines": [
+        "Succeeded"
+      ]
+    }
+  }
+}

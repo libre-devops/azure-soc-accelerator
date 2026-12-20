@@ -218,6 +218,24 @@ run "the_whole_estate_is_pinned_once_in_order" {
     error_message = "No two tiles overlap."
   }
 
+  assert {
+    condition = slice(
+      [for p in local.dashboard_parts : try(p.metadata.settings.content.PartTitle, p.metadata.settings.content.title, "")],
+      index([for p in local.dashboard_parts : try(p.metadata.settings.content.PartTitle, p.metadata.settings.content.title, "")], "Minutes from incident to ticket, by responder"),
+      index([for p in local.dashboard_parts : try(p.metadata.settings.content.PartTitle, p.metadata.settings.content.title, "")], "Minutes from incident to ticket, by responder") + 4
+    ) == ["Minutes from incident to ticket, by responder", "Failures by Logic App", "Incidents the default responder took, by product", "Logic Apps"]
+    error_message = "The tile of incidents the default responder took closes the Incidents section, under the wait and the failures."
+  }
+
+  assert {
+    condition     = one([for p in local.dashboard_parts : p.position if try(p.metadata.settings.content.PartTitle, "") == "Incidents the default responder took, by product"]) == { x = 0, y = one([for p in local.dashboard_parts : p.position.y + p.position.rowSpan if try(p.metadata.settings.content.PartTitle, "") == "Failures by Logic App"]), colSpan = 18, rowSpan = 4 }
+    error_message = "The tile of incidents the default responder took spans the 18 columns, four rows deep, straight under the failures."
+  }
+
+  assert {
+    condition     = local.grid_tiles.default_responder_products.time_range == "P30D" && strcontains(output.queries.default_responder_products, "let DefaultResponder = \"default\";")
+    error_message = "The tile of incidents the default responder took reads 30 days of tickets opened by the responder named default."
+  }
 }
 
 run "before_a_soar_stack" {
@@ -295,6 +313,29 @@ run "a_ticket_destination_is_asked_for_by_the_health_alerts_only" {
     condition     = local.alert_custom_properties["sqr-ldo-uks-default-005"] == null
     error_message = "A ticket could not be raised carries no destination: it only emails, and never reaches intake."
   }
+}
+
+run "the_default_responder_can_be_named" {
+  command = plan
+
+  variables {
+    default_responder = "catchall"
+  }
+
+  assert {
+    condition     = strcontains(output.queries.default_responder_products, "let DefaultResponder = \"catchall\";") && !strcontains(output.queries.default_responder_products, "let DefaultResponder = \"default\";")
+    error_message = "The tile counts the tickets of the default responder the stack is told of, matching the SOAR stack's default_responder."
+  }
+}
+
+run "a_default_responder_that_is_not_a_key_is_refused" {
+  command = plan
+
+  variables {
+    default_responder = "Default; drop"
+  }
+
+  expect_failures = [var.default_responder]
 }
 
 run "a_destination_that_is_not_a_name_is_refused" {

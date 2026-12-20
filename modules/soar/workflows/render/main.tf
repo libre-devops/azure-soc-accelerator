@@ -39,6 +39,23 @@ module "workflows" {
     email    = { products = ["Microsoft Defender for Office 365", "Office 365 Advanced Threat Protection"], priority = 30 }
     endpoint = { products = ["Microsoft Defender for Endpoint", "Microsoft Defender Advanced Threat Protection"], priority = 20 }
     identity = { products = ["Microsoft Entra ID Protection", "Azure Active Directory Identity Protection"], priority = 10 }
+    xdr      = { products = ["Microsoft Defender XDR", "Microsoft 365 Defender"], priority = 90 }
+    # Confidential, and raised in a ServiceNow destination of its own in both renders. In the second,
+    # where new tickets go to Jira, it still raises them through ServiceNow's ticket Logic App: a
+    # responder's tickets go to its destination's system, not to the one new tickets go to.
+    purview = {
+      priority     = 5
+      title_prefix = "Confidential: "
+      destination  = "confidential"
+      products = [
+        "Microsoft Data Loss Prevention",
+        "Microsoft Purview Data Loss Prevention",
+        "Microsoft Insider Risk Management",
+        "Microsoft 365 Insider Risk Management",
+        "Microsoft Purview Insider Risk Management",
+        "Insider Risk Management",
+      ]
+    }
   }
   ticket_system = each.key
 
@@ -82,7 +99,8 @@ module "workflows" {
 
   # A destination in each ticket system besides the default, so intake and both ticket Logic Apps
   # are rendered with somewhere a named ticket can go. The ServiceNow one is the incident table,
-  # with that table's own fields and states.
+  # with that table's own fields and states. The confidential one is where the purview responder
+  # raises its tickets: Security Incident Response, with a made-up restricted assignment group.
   ticket_destinations = {
     platform-outages = {
       system         = "servicenow"
@@ -96,6 +114,11 @@ module "workflows" {
       system     = "jira"
       project    = "OPS"
       issue_type = "Incident"
+    }
+    confidential = {
+      system         = "servicenow"
+      table          = "sn_si_incident"
+      field_defaults = { contact_type = "integration", assignment_group = "0f0e0d0c0b0a09080706050403020100" }
     }
   }
 

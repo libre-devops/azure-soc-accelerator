@@ -34,9 +34,11 @@ Running in a dev environment since December 2026: the three numbered stacks and 
 are applied, and a Sentinel incident has raised a ServiceNow security incident through the SOAR,
 which closed when the incident did.
 
-- It is a whole SOC, not only its automation. More detection content is to come in `02-content`,
-  and responders for Microsoft Purview Data Loss Prevention, Insider Risk Management and Defender
-  XDR incidents.
+- It is a whole SOC, not only its automation. More detection content is to come in `02-content`.
+  The SOAR has seven responders: identity, endpoint, email, cloud, Microsoft Purview (data loss
+  prevention and insider risk, raised as confidential tickets), Defender XDR, and a default for
+  every other product. The Purview and Defender XDR responders are built and checked offline, and
+  not yet run against a real incident.
 - Each ticket system is a SOAR stack of its own, a whole SOAR built from one module:
   `soar-servicenow-oidc` (ServiceNow, signed in to with a managed identity) and `soar-jira` (Jira
   Cloud, through a small Forge app). The Jira SOAR is built and checked offline, and not yet run
@@ -115,10 +117,13 @@ instead, follow [docs/jira.md](docs/jira.md), and name it before each recipe, as
    GUID), reads the incident's row in an Azure Storage table (the ledger), decides what the
    incident needs (open a ticket, resume a claim that stalled, tell the ticket what changed, or
    nothing), claims the incident by inserting its row, and calls the Logic App for the product
-   that raised it, a responder.
+   that raised it, a responder: the first route, in priority order, that names one of the
+   incident's alert products, or the default responder when none does.
 3. A responder builds a ticket in a form no ticket system owns, and calls the one Logic App for the
    ticket system in use, `ticket-servicenow` or `ticket-jira`. Only that Logic App knows the ticket
-   system.
+   system. A responder can raise its tickets in a destination of their own: the Microsoft Purview
+   responder's are confidential, and belong where only the people cleared to see them can read
+   them.
 4. Every step writes a row to the custom log table `SocIncidents_CL` in the Sentinel workspace,
    and sets the Logic Apps' client tracking id to the correlation id, so one id follows an incident
    through every run, every row and the ticket.

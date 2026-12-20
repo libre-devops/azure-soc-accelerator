@@ -44,8 +44,8 @@ All are Consumption Logic Apps: they cost nothing while no incident arrives.
    | `skip` | The incident was closed before a ticket was raised, or it and its ticket are both closed. | Nothing. |
 
 3. The responder takes the claim, builds the ticket in a form no ticket system owns, and calls the
-   ticket Logic App. It writes the ticket's number to the ledger and comments on the incident with
-   the number and a link.
+   ticket Logic App, naming its destination when it has one. It writes the ticket's number and
+   destination to the ledger and comments on the incident with the number and a link.
 4. The ticket Logic App looks for a ticket that already carries the incident's correlation id, and
    creates one only when there is none.
 
@@ -72,7 +72,8 @@ has changed since.
 
 The row's partition key is the workspace's id and its row key is the correlation id. It moves
 through `claimed`, `opening`, `open` and `closed`, and holds the ticket's system, id, number and
-address, and what the ticket was last told (status, severity, owner, number of alerts).
+address, the destination it was raised in (`TicketDestination`, empty for where new tickets go),
+and what the ticket was last told (status, severity, owner, number of alerts).
 
 ### One correlation id
 
@@ -131,10 +132,92 @@ logs are their record.
   `03-observability` raises "A ticket could not be raised" when one fails, and that alert only
   emails, so it cannot come back through intake.
 
-## Adding a product
+## Routes and responders
 
 `responders` maps a short key to the alert products it takes. Every key becomes a Logic App,
-`responder-<key>`, rendered from one template (`workflows/templates/responder.json.tftpl`).
+`responder-<key>`, rendered from one template (`workflows/templates/responder.json.tftpl`), and every
+key with products is a route. The dispatcher sends each incident to one responder:
+
+1. A label `route:<key>` on the incident sends it to that responder, whatever its products.
+2. Otherwise the routes are tried by `priority`, lowest first, and the first that names one of the
+   incident's alert products (`alertProductNames`, matched whatever the case) takes the incident.
+3. An incident no route matches goes to `default_responder`.
+
+The first match takes the whole incident. An incident with alerts from several products goes to the
+first route one of them matches, never to `xdr` because it spans products: a Defender XDR incident
+holding an endpoint alert goes to `endpoint`, and one holding a data loss prevention alert goes to
+`purview`, whatever else it holds.
+
+| Priority | Responder | Products | Its sections of the ticket |
+| --- | --- | --- | --- |
+| 5 | `purview` | Microsoft Data Loss Prevention, Microsoft Purview Data Loss Prevention, Microsoft Insider Risk Management, Microsoft 365 Insider Risk Management, Microsoft Purview Insider Risk Management, Insider Risk Management | Handling first, then subject accounts, insider risk indicators, the policies and rules matched, files, mail, URLs, devices, cloud applications, each alert's link and triage steps. Titled Confidential. |
+| 10 | `identity` | Microsoft Entra ID Protection, Azure Active Directory Identity Protection, Microsoft Defender for Identity, Azure Advanced Threat Protection | Accounts and IP addresses. |
+| 20 | `endpoint` | Microsoft Defender for Endpoint, Microsoft Defender Advanced Threat Protection | Devices, accounts, files, file hashes and processes. |
+| 30 | `email` | Microsoft Defender for Office 365, Office 365 Advanced Threat Protection | Mail messages, mailboxes and URLs. |
+| 40 | `cloud` | Microsoft Defender for Cloud, Azure Security Center, Microsoft Defender for Cloud Apps, Microsoft Cloud App Security | Azure resources, cloud applications, accounts and IP addresses. |
+| 90 | `xdr` | Microsoft Defender XDR, Microsoft 365 Defender | The Defender incident's id and link, MITRE ATT&CK tactics and techniques, accounts, devices, IP addresses, files, file hashes, URLs and domains. |
+| | `default` | any other | The incident's entities and URLs. |
+
+A product's name is the one its alerts carry, and Microsoft renames products, so a route lists the
+names an incident may carry, old and new. Of the names `purview` and `xdr` add:
+
+- on record: `Microsoft 365 Insider Risk Management`, which Microsoft's own Microsoft Sentinel
+  analytics rule for insider risk alerts filters `SecurityAlert` on; `Microsoft Data Loss
+  Prevention`, which data loss prevention alerts are seen to carry in `SecurityAlert`, though no
+  Microsoft page lists it; `Microsoft 365 Defender`, which Defender XDR's own alerts carry;
+- likely: `Microsoft Purview Data Loss Prevention`, `Microsoft Insider Risk Management`,
+  `Microsoft Purview Insider Risk Management`, `Insider Risk Management` and
+  `Microsoft Defender XDR`, the names the products go by now, there so that a rename in the alerts
+  does not send their incidents to the default responder.
+
+An incident's names are in `SecurityIncident`, as `AdditionalData.alertProductNames`, and
+`03-observability`'s tile "Incidents the default responder took, by product" lists any that no
+route names.
+
+### What every ticket carries
+
+The template builds the ticket: its title, severity, summary and facts, then the product's
+sections, then an **Alerts** section, last, for every responder. It lists each alert's name,
+product, severity and time, up to 30 alerts, then how many more the incident holds, and the
+incident's link in the Microsoft Defender portal when it has one. The ticket's own link opens the
+Defender portal too when there is that link, and the Azure portal otherwise.
+
+Values a person could click or paste by mistake are made safe in the sections `purview` and `xdr`
+build, as the URLs already are in the default and email responders': `hxxp` for `http` and `[.]`
+for each dot in URLs, domains and host names; `[.]` and `[:]` in IP addresses; `[@]` and `[.]` in
+email addresses and user principal names. Free text, such as an
+alert's description, keeps its dots and loses only what makes it a link (`http` and `@`). Links into
+Microsoft's portals are left as they are, since they are how the ticket is worked.
+
+### purview
+
+Data loss prevention and insider risk management are one responder: Microsoft Purview's alerts
+about what a person did with the organisation's data. Every ticket it raises is confidential,
+whichever of the two kinds of alert the incident holds, and whatever else it holds:
+
+- the title starts `Confidential: `, the responder's `title_prefix`, before the incident's number,
+  so a ticket list says so before anyone opens it;
+- its first section is **Handling**: the ticket is confidential, the subject is not to be contacted
+  or alerted, and Microsoft Defender XDR does not pseudonymise this data, so the ticket is shared
+  only with people cleared to see it;
+- then, for whichever alerts the incident holds, the data loss prevention side (the policies and
+  rules matched, as the alerts name them, then files, mail messages, mailboxes, URLs, devices and
+  cloud applications) and the insider risk side (the subject accounts, and each alert's indicators
+  from its description), each alert's link, and triage steps. A part with nothing in it is left out.
+
+Routing alone hides nothing: a ticket raised where everyone works can be read by everyone. Give
+`purview` a `destination` that only the people cleared to see these cases can read (see
+[A destination for confidential tickets](#a-destination-for-confidential-tickets)).
+
+### xdr
+
+The last of the routes, at priority 90: an incident whose alerts Defender XDR raised itself, with
+none from a product above it. Its sections give the Defender incident's
+id and its link, the MITRE ATT&CK tactics and techniques Microsoft Sentinel recorded for the
+incident, then the accounts, devices, IP addresses, files, file hashes, URLs and domains among its
+entities.
+
+### Adding a product
 
 ```hcl
 responders = {
@@ -146,11 +229,15 @@ responders = {
 }
 ```
 
+Setting `responders` replaces the whole default, so a caller that adds one responder lists the
+others it keeps too, as `variables.tf` gives them.
+
 What differs between products is one fragment, `workflows/templates/enrich/<key>.json`: a few steps
 that read the incident's entities and end with `Compose_-_Product_sections`, a list of headings and
-lines. A key with no fragment of its own uses `default.json`. An incident with alerts from several
-products goes to the responder with the lowest `priority`; one that matches no product goes to
-`default_responder`.
+lines. A key with no fragment of its own uses `default.json`. Two settings change the ticket rather
+than its sections: `title_prefix`, put before the title of every ticket the responder raises (at
+most 40 characters), and `destination`, the name of one of `ticket_destinations` its tickets are
+raised in. Left unset, a ticket has the incident's own title and goes where new tickets go.
 
 Each product has a Logic App of its own on purpose. A failure, a change or a run history then
 belongs to one product, and the others are untouched.
@@ -187,8 +274,10 @@ and answers:
 ```
 
 or, when the ticket system refuses, HTTP 502 with `{ "error": { "code": "", "message": "" } }`, and
-for a destination it does not know, HTTP 400 with the code `UnknownDestination`. Responders and
-`sync` name no destination; [intake](#intake) is what does.
+for a destination it does not know, HTTP 400 with the code `UnknownDestination`. A responder names
+the destination its entry in `responders` gives, or none, and records it on the ledger, and `sync`
+names the same one for every note, close and reopen after, so a ticket is always looked for where
+it was raised. [Intake](#intake) names the one its caller asks for.
 
 `sync` is rendered with a case for every ticket system deployed, and the ledger records which one
 holds each ticket. So a ticket goes on being told through the system it was raised in after
@@ -326,6 +415,9 @@ ticket_destinations = {
   `project`, and each takes only its own system's settings. The plan stops on anything else.
 - Intake knows only each name and its system. The place and its settings go to that system's
   ticket Logic App, which takes a `destination` from any caller.
+- A responder given a `destination` calls the ticket Logic App of that destination's system, which
+  can differ from `ticket_system`, and the plan stops when the name is not one of
+  `ticket_destinations`.
 - A ServiceNow table's states are its own. In `incident`, 3 is On Hold and not Closed, so a
   destination there sets its own `close_fields` and `reopen_fields`, as above.
   `just servicenow-choices <table>` lists a table's values.
@@ -335,6 +427,55 @@ ticket_destinations = {
   more.
 - When the Jira app's `JIRA_ALLOWED_PROJECTS` is set, a Jira destination's project must be in it.
   [docs/jira.md](../../docs/jira.md) has more.
+
+#### A destination for confidential tickets
+
+`purview`'s tickets name a person, so they belong where only the people cleared to see such cases
+can read them. In ServiceNow, that is a table and an assignment group the instance's access rules
+keep to that group; the destination puts the group on every ticket:
+
+```hcl
+ticket_destinations = {
+  confidential = {
+    system         = "servicenow"
+    table          = "sn_si_incident"
+    field_defaults = { contact_type = "integration", assignment_group = "<sys_id of the restricted group>" }
+  }
+}
+```
+
+In Jira, it is a project whose permission scheme lets only that group browse it, or an issue
+security scheme whose default level does the same:
+
+```hcl
+ticket_destinations = {
+  confidential = {
+    system  = "jira"
+    project = "CONF"
+  }
+}
+```
+
+Then give `purview` the destination, in the whole `responders` map:
+
+```hcl
+responders = {
+  # ...the others, as variables.tf gives them...
+  purview = {
+    priority     = 5
+    title_prefix = "Confidential: "
+    destination  = "confidential"
+    products     = ["Microsoft Data Loss Prevention", "Microsoft Purview Data Loss Prevention", "Microsoft Insider Risk Management", "Microsoft 365 Insider Risk Management", "Microsoft Purview Insider Risk Management", "Insider Risk Management"]
+  }
+}
+```
+
+The assignment group, the project and their access rules are the ticket system's to keep: the
+module only sends the tickets there. The identity the ticket Logic App works as still has to read
+and write the tickets it raises, so it needs the table's role rather than membership of the group
+(see [docs/servicenow.md](../../docs/servicenow.md)), and in Jira the project's permission scheme,
+and any issue security level, must admit the app. With `JIRA_ALLOWED_PROJECTS` set, the project
+goes in it.
 
 ## The Microsoft Defender portal and cases
 
@@ -442,8 +583,8 @@ The ones most often changed:
 
 | Variable | Default | What it is |
 | --- | --- | --- |
-| `responders` | default, identity, endpoint, email, cloud | The product responders and the alert products each takes. |
-| `default_responder` | `default` | Where an incident goes when no responder names its product. |
+| `responders` | default, purview, identity, endpoint, email, cloud, xdr | The product responders, the alert products each takes and its priority among the routes; a responder's optional `title_prefix` and `destination`. See [Routes and responders](#routes-and-responders). |
+| `default_responder` | `default` | Where an incident goes when no route names one of its products. |
 | `claim_stale_minutes` | `15` | How long a claim may sit with no ticket before another run takes it over. |
 | `sweep` | every 15 minutes, 7 days back, 20 minutes' grace, 20 a run | The sweep's timer and limits. `grace_minutes` must be longer than `claim_stale_minutes`. |
 | `servicenow.table` | `sn_si_incident` | The table tickets are raised in. |
@@ -458,7 +599,7 @@ The ones most often changed:
 | `ticket_identity_assignment_restrictions` | `["Microsoft.Logic/workflows"]` | The resource types a ticket identity can be assigned to. Empty lifts the restriction. |
 | `dispatcher_allowed_caller_ips` | `[]` | Address ranges allowed to call the dispatcher. |
 | `intake_allowed_caller_ips` | `[]` | Address ranges allowed to call intake. |
-| `ticket_destinations` | `{}` | Other places a ticket can be raised, by name: see [Destinations](#destinations). |
+| `ticket_destinations` | `{}` | Other places a ticket can be raised, by name, by intake's callers and by responders: see [Destinations](#destinations). |
 | `sentinel_automation_principal_object_id` | looked up | Object id of Microsoft Sentinel's service principal, for a deploying identity that may not read Microsoft Entra ID. |
 | `defender_unified_actions` | `true` | Give Microsoft's UnifiedActions service principal Logic App Contributor here, for the Defender portal. |
 | `defender_unified_actions_object_id` | looked up | Object id of the UnifiedActions service principal, for a deploying identity that may not read Microsoft Entra ID. |
@@ -521,7 +662,19 @@ one is where each will be confirmed or corrected:
   request that is neither;
 - an action group's call reaching intake in the common alert schema, with the alert rule's
   `destination` custom property in it;
-- the portal link intake builds for an alert that gives no link of its own.
+- the portal link intake builds for an alert that gives no link of its own;
+- the alert product names real incidents carry, and so whether each route catches its product (the
+  names `purview` and `xdr` list as likely above);
+- the Defender incident's link arriving in `additionalData`, where Microsoft documents it, and each
+  alert's time, link and description arriving with the alert in the trigger's payload, for
+  Microsoft Purview's alerts in particular;
+- a data loss prevention alert being named after the policy and rule that matched, which the
+  "Policies and rules matched" section takes it to be, and an insider risk alert's description
+  holding its indicators;
+- the trigger's payload holding every alert of an incident with very many;
+- the destination a ticket was raised in, written to the ledger and read back by `sync`;
+- a restricted assignment group or Jira project keeping `purview`'s tickets from everyone else,
+  which is the ticket system's access rules, not the module, to prove.
 
 ## Cost
 

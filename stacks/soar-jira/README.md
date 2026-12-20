@@ -26,6 +26,14 @@ to the issue; `responder-default` takes everything else:
 
 ![Libre DevOps - SOAR with Jira Responders Diagram](docs/diagrams/export/soar-jira-Responders.svg)
 
+There are seven: `purview` first (Microsoft Purview's data loss prevention and insider risk
+alerts), then identity, endpoint, email and cloud, `xdr` last, and the default.
+[Routes and responders](../../modules/soar/README.md#routes-and-responders) lists the products each
+takes and what it adds. A `purview` issue is titled "Confidential: " and opens with how to handle
+it; give it a project only the people cleared to see it can browse, as
+[A destination for confidential tickets](../../modules/soar/README.md#a-destination-for-confidential-tickets)
+shows.
+
 Once the issue exists, a change of status or severity reaches it through `sync`, and the sweep
 drives any incident whose issue is missing or out of step:
 
@@ -44,7 +52,9 @@ values from it:
 
 Everything else has a default. The Jira ones (`jira_issue_type`, `jira_priority_map`, `jira_labels`,
 the statuses and the resolution) are described in `variables.tf` and in the guide; a value left
-unset takes the module's own default.
+unset takes the module's own default. So do `responders`, the routes and what each responder does
+with its tickets, and `ticket_destinations`, the other projects a responder or an intake caller can
+raise an issue in by name, which the module passes to `ticket-jira`.
 
 `ticket-jira` signs in to the Forge app as the ticket identity, which is fenced to Logic Apps in its
 own region and holds no Azure role:

@@ -61,6 +61,8 @@ run "plans_from_nothing" {
       "logic-ldo-uks-default-responder-email",
       "logic-ldo-uks-default-responder-endpoint",
       "logic-ldo-uks-default-responder-identity",
+      "logic-ldo-uks-default-responder-purview",
+      "logic-ldo-uks-default-responder-xdr",
       "logic-ldo-uks-default-dispatcher",
       "logic-ldo-uks-default-intake",
       "logic-ldo-uks-default-sweep",
@@ -231,6 +233,8 @@ run "jira_alone" {
       "logic-ldo-uks-default-responder-email",
       "logic-ldo-uks-default-responder-endpoint",
       "logic-ldo-uks-default-responder-identity",
+      "logic-ldo-uks-default-responder-purview",
+      "logic-ldo-uks-default-responder-xdr",
       "logic-ldo-uks-default-dispatcher",
       "logic-ldo-uks-default-intake",
       "logic-ldo-uks-default-sweep",
@@ -308,7 +312,7 @@ run "both_ticket_systems" {
   }
 
   assert {
-    condition     = length(keys(module.definitions.workflows)) == 11 && alltrue([for system in ["servicenow", "jira"] : contains(keys(module.definitions.workflows), "logic-ldo-uks-default-ticket-${system}")])
+    condition     = length(keys(module.definitions.workflows)) == 13 && alltrue([for system in ["servicenow", "jira"] : contains(keys(module.definitions.workflows), "logic-ldo-uks-default-ticket-${system}")])
     error_message = "With both given settings, each ticket system has its ticket Logic App."
   }
 
@@ -718,6 +722,121 @@ run "the_default_responder_must_exist" {
   expect_failures = [var.default_responder]
 }
 
+# First match wins: purview is tried before every other route and xdr after them all, so an incident
+# that spans products goes to the first route one of them matches and never to xdr for spanning them.
+run "the_routes_are_tried_purview_first_and_xdr_last" {
+  command = plan
+
+  assert {
+    condition     = [for route in jsondecode(module.definitions.workflows["logic-ldo-uks-default-dispatcher"].parameters.routes.value) : route.responder] == ["purview", "identity", "endpoint", "email", "cloud", "xdr"]
+    error_message = "The dispatcher tries purview first and xdr last, the others in between by priority; the default responder has no route of its own."
+  }
+
+  assert {
+    condition = jsondecode(module.definitions.workflows["logic-ldo-uks-default-dispatcher"].parameters.routes.value)[0].products == [
+      "microsoft data loss prevention",
+      "microsoft purview data loss prevention",
+      "microsoft insider risk management",
+      "microsoft 365 insider risk management",
+      "microsoft purview insider risk management",
+      "insider risk management",
+    ]
+    error_message = "Purview takes both data loss prevention and insider risk alerts, under every name they are known by."
+  }
+}
+
+run "purview_tickets_are_confidential_and_the_others_are_not" {
+  command = plan
+
+  assert {
+    condition     = module.definitions.workflows["logic-ldo-uks-default-responder-purview"].parameters.title_prefix.value == "Confidential: "
+    error_message = "Every ticket the purview responder raises has a title that starts Confidential."
+  }
+
+  assert {
+    condition = alltrue([
+      for k in ["default", "identity", "endpoint", "email", "cloud", "xdr"] :
+      module.definitions.workflows["logic-ldo-uks-default-responder-${k}"].parameters.title_prefix.value == "" && module.definitions.workflows["logic-ldo-uks-default-responder-${k}"].parameters.destination.value == ""
+    ])
+    error_message = "A responder with no title_prefix and no destination is given both empty: no prefix, and where new tickets go."
+  }
+
+  assert {
+    condition     = module.definitions.workflows["logic-ldo-uks-default-responder-purview"].parameters.destination.value == ""
+    error_message = "With no destination given, the purview responder raises its tickets where new tickets go."
+  }
+}
+
+# A destination is a place in one ticket system, so a responder that names one raises its tickets
+# through that system's ticket Logic App, with that system's retries, whichever system new tickets
+# go to.
+run "a_responder_raises_its_tickets_through_its_destinations_system" {
+  command = plan
+
+  variables {
+    jira = {
+      web_trigger_url = "https://example.invalid/x1/made-up"
+      audience        = "api://55555555-5555-5555-5555-555555555555"
+      identity_name   = "id-ldo-uks-default-002"
+      project         = "SOC"
+    }
+    ticket_system = "servicenow"
+    ticket_destinations = {
+      confidential = { system = "jira", project = "SEC" }
+    }
+    responders = {
+      default = {}
+      purview = { priority = 5, title_prefix = "Confidential: ", destination = "confidential", products = ["Microsoft Data Loss Prevention"] }
+    }
+  }
+
+  assert {
+    condition     = endswith(jsondecode(module.definitions.workflows["logic-ldo-uks-default-responder-purview"].definition).actions["Scope_-_Responder"].actions["Switch_-_Take_state"].cases.Ours.actions["Workflow_-_Open_ticket"].inputs.host.workflow.id, "/logic-ldo-uks-default-ticket-jira")
+    error_message = "A responder whose destination is in Jira raises its tickets through the Jira ticket Logic App."
+  }
+
+  assert {
+    condition     = jsondecode(module.definitions.workflows["logic-ldo-uks-default-responder-purview"].definition).actions["Scope_-_Responder"].actions["Switch_-_Take_state"].cases.Ours.actions["Workflow_-_Open_ticket"].inputs.retryPolicy.type == "none"
+    error_message = "A responder raising its tickets in Jira does not try a failed open again at once, as with Jira for new tickets."
+  }
+
+  assert {
+    condition     = module.definitions.workflows["logic-ldo-uks-default-responder-purview"].parameters.destination.value == "confidential"
+    error_message = "The responder is given its destination's name, which it sends with the open and records on the ledger."
+  }
+
+  assert {
+    condition     = endswith(jsondecode(module.definitions.workflows["logic-ldo-uks-default-responder-default"].definition).actions["Scope_-_Responder"].actions["Switch_-_Take_state"].cases.Ours.actions["Workflow_-_Open_ticket"].inputs.host.workflow.id, "/logic-ldo-uks-default-ticket-servicenow")
+    error_message = "A responder with no destination raises its tickets where new tickets go."
+  }
+}
+
+run "a_responder_destination_must_be_one_of_ticket_destinations" {
+  command = plan
+
+  variables {
+    responders = {
+      default = {}
+      purview = { destination = "nowhere", products = ["Microsoft Data Loss Prevention"] }
+    }
+  }
+
+  expect_failures = [var.responders]
+}
+
+run "a_title_prefix_is_short" {
+  command = plan
+
+  variables {
+    responders = {
+      default = {}
+      purview = { title_prefix = "Confidential, insider risk and data loss prevention: ", products = ["Microsoft Data Loss Prevention"] }
+    }
+  }
+
+  expect_failures = [var.responders]
+}
+
 run "the_ledger_firewall_is_not_checked_unless_its_rules_are_given" {
   command = plan
 
@@ -747,6 +866,8 @@ run "the_ledger_firewall_lets_in_every_ledger_logic_app" {
         "/subscriptions/00000000-0000-0000-0000-000000000000/resourcegroups/RG-LDO-UKS-DEFAULT-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-responder-email",
         "/subscriptions/00000000-0000-0000-0000-000000000000/resourcegroups/RG-LDO-UKS-DEFAULT-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-responder-endpoint",
         "/subscriptions/00000000-0000-0000-0000-000000000000/resourcegroups/RG-LDO-UKS-DEFAULT-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-responder-identity",
+        "/subscriptions/00000000-0000-0000-0000-000000000000/resourcegroups/RG-LDO-UKS-DEFAULT-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-responder-purview",
+        "/subscriptions/00000000-0000-0000-0000-000000000000/resourcegroups/RG-LDO-UKS-DEFAULT-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-responder-xdr",
       ]
     }
   }
@@ -757,7 +878,7 @@ run "the_ledger_firewall_lets_in_every_ledger_logic_app" {
   }
 
   assert {
-    condition     = toset(keys(local.ledger_workflow_ids)) == toset([for n in ["dispatcher", "sync", "responder-cloud", "responder-default", "responder-email", "responder-endpoint", "responder-identity"] : "logic-ldo-uks-default-${n}"])
+    condition     = toset(keys(local.ledger_workflow_ids)) == toset([for n in ["dispatcher", "sync", "responder-cloud", "responder-default", "responder-email", "responder-endpoint", "responder-identity", "responder-purview", "responder-xdr"] : "logic-ldo-uks-default-${n}"])
     error_message = "The dispatcher, sync and every responder use the ledger; the sweep and the ticket Logic Apps do not, so the firewall need not let them in."
   }
 }

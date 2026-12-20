@@ -178,18 +178,40 @@ variable "responders" {
     The product responders, keyed by a short name that becomes part of the Logic App's name. Each is its
     own Logic App. products lists the alert product names a responder takes, as Microsoft Sentinel gives
     them in an incident (both the current name and the one it replaced, since incidents carry either);
-    priority decides between responders when an incident has alerts from more than one product, lowest
-    first; enrich names the fragment under workflows/templates/enrich that builds its ticket
-    sections, and defaults to the fragment named after the key.
+    priority decides between responders when an incident has alerts from more than one product: the
+    incident goes to the first that matches, lowest number first; enrich names the fragment under
+    workflows/templates/enrich that builds its ticket sections, and defaults to the fragment named
+    after the key; title_prefix is put before the title of every ticket the responder raises, such as
+    "Confidential: "; destination names one of ticket_destinations for its tickets, and unset, they
+    go where new tickets go. The ledger keeps the destination a ticket was raised in, so every later
+    change to that ticket is told to the same place.
   EOT
   type = map(object({
-    enrich   = optional(string)
-    products = optional(list(string), [])
-    priority = optional(number, 100)
+    enrich       = optional(string)
+    products     = optional(list(string), [])
+    priority     = optional(number, 100)
+    title_prefix = optional(string)
+    destination  = optional(string)
   }))
   nullable = false
   default = {
     default = {}
+    # Microsoft Purview comes first: data loss prevention and insider risk alerts name a person and
+    # what they did with the organisation's data, so an incident that holds one is confidential,
+    # whatever else it holds, and every ticket raised for it says so in its title. Give it a
+    # destination only people cleared to see such cases can read (see the README).
+    purview = {
+      priority     = 5
+      title_prefix = "Confidential: "
+      products = [
+        "Microsoft Data Loss Prevention",
+        "Microsoft Purview Data Loss Prevention",
+        "Microsoft Insider Risk Management",
+        "Microsoft 365 Insider Risk Management",
+        "Microsoft Purview Insider Risk Management",
+        "Insider Risk Management",
+      ]
+    }
     identity = {
       priority = 10
       products = [
@@ -222,6 +244,26 @@ variable "responders" {
         "Microsoft Cloud App Security",
       ]
     }
+    # Last of the routes: an incident from Defender XDR itself, with no alert from a product above.
+    # An incident is never sent here because it spans several products; it goes to the first route
+    # one of its products matches.
+    xdr = {
+      priority = 90
+      products = [
+        "Microsoft Defender XDR",
+        "Microsoft 365 Defender",
+      ]
+    }
+  }
+
+  validation {
+    condition     = alltrue([for h in values(var.responders) : h.destination == null ? true : contains(keys(var.ticket_destinations), h.destination)])
+    error_message = "A responder's destination must be the name of one of ticket_destinations, or unset for where new tickets go."
+  }
+
+  validation {
+    condition     = alltrue([for h in values(var.responders) : h.title_prefix == null ? true : length(h.title_prefix) <= 40])
+    error_message = "A responder's title_prefix is at most 40 characters: the incident's own title follows it, and ServiceNow keeps only the first 160 characters of a title."
   }
 }
 
@@ -363,10 +405,11 @@ variable "tags" {
 
 variable "ticket_destinations" {
   description = <<-EOT
-    The places intake may raise a ticket other than where new tickets go, keyed by the name a caller
-    gives, such as platform-outages. A caller names a destination, never a table or a project, so
-    callers stay the same when the ticket system changes and nothing is raised anywhere the
-    deployment did not choose. Empty (the default) leaves the one place new tickets go.
+    The places a ticket can be raised other than where new tickets go, keyed by the name a caller
+    gives, such as platform-outages: intake's callers name one, and so does a responder given a
+    destination in responders. A caller names a destination, never a table or a project, so callers
+    stay the same when the ticket system changes and nothing is raised anywhere the deployment did
+    not choose. Empty (the default) leaves the one place new tickets go.
       system            servicenow or jira: a ticket system this module has settings for.
     For servicenow:
       table             The table, such as incident. The ServiceNow user the ticket identity signs

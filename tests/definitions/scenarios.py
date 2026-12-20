@@ -38,6 +38,9 @@ ARM = (
     f"/providers/Microsoft.SecurityInsights/Incidents/{CID}"
 )
 PRODUCT = "Azure Active Directory Identity Protection"
+DEFENDER = "https://security.microsoft.com/incident2/7001/overview"
+# The Defender portal's link is in additionalData, where Microsoft documents it (IncidentAdditionalData
+# in the Microsoft Sentinel REST API and connector references), not at the top of the properties.
 INCIDENT = {
     "id": ARM,
     "name": CID,
@@ -51,13 +54,12 @@ INCIDENT = {
         "createdTimeUtc": "2026-01-09T22:00:00Z",
         "providerIncidentId": "7001",
         "incidentUrl": "https://portal.azure.com/#asset/Microsoft_Azure_Security_Insights/Incident" + ARM,
-        "providerIncidentUrl": "https://security.microsoft.com/incident2/7001/overview",
         "owner": {"objectId": None, "email": None, "assignedTo": None, "userPrincipalName": None},
         "labels": [],
-        "additionalData": {"alertsCount": 2, "alertProductNames": [PRODUCT], "tactics": ["InitialAccess"]},
+        "additionalData": {"alertsCount": 2, "alertProductNames": [PRODUCT], "tactics": ["InitialAccess"], "providerIncidentUrl": DEFENDER},
         "alerts": [
-            {"properties": {"alertDisplayName": "Unfamiliar sign-in properties", "severity": "High", "productName": PRODUCT}},
-            {"properties": {"alertDisplayName": "Atypical travel", "severity": "Medium", "productName": PRODUCT}},
+            {"properties": {"alertDisplayName": "Unfamiliar sign-in properties", "severity": "High", "productName": PRODUCT, "timeGenerated": "2026-01-09T21:58:00Z"}},
+            {"properties": {"alertDisplayName": "Atypical travel", "severity": "Medium", "productName": PRODUCT, "timeGenerated": "2026-01-09T21:59:00Z"}},
         ],
         "relatedEntities": [
             {"kind": "Account", "properties": {"accountName": "alex", "upnSuffix": "example.com", "aadUserId": "aaaaaaaa-0000-0000-0000-000000000001", "friendlyName": "alex"}},
@@ -293,6 +295,52 @@ scenario("two products: the route with the lower priority number wins", "dispatc
         ("responder", lambda run: same(run.gave("Compose_-_Responder"), "email")),
     ])
 
+
+def routed(*products):
+    """A new incident whose alerts came from these products, claimed and ready to route."""
+    return webhook(additionalData={"alertProductNames": list(products)})
+
+
+def claimed(responder):
+    """The calls a new incident's dispatch makes, with the one responder it is expected to reach."""
+    return {"HTTP_-_Read_ledger_row": rows(), "HTTP_-_Claim_incident": ok(204), "HTTP_-_Confirm_claim": OURS, f"Workflow_-_Responder_{responder}": ok(202, {}), "HTTP_-_Record_dispatch": ok(204)}
+
+
+for product in ("Microsoft Data Loss Prevention", "Microsoft Purview Data Loss Prevention", "Microsoft 365 Insider Risk Management", "Insider Risk Management"):
+    scenario(f"an incident from {product} goes to the purview responder", "dispatcher", routed(product), claimed("purview"), "Succeeded", [
+        ("responder", lambda run: same(run.gave("Compose_-_Responder"), "purview")),
+        ("rows", lambda run: same(run.body("HTTP_-_Record_dispatch")[-1]["Responder"], "purview")),
+    ])
+
+for product in ("Microsoft Defender XDR", "Microsoft 365 Defender"):
+    scenario(f"an incident from {product} goes to the xdr responder", "dispatcher", routed(product), claimed("xdr"), "Succeeded", [
+        ("responder", lambda run: same(run.gave("Compose_-_Responder"), "xdr")),
+    ])
+
+scenario("a product name in another case still matches its route", "dispatcher", routed("MICROSOFT PURVIEW DATA LOSS PREVENTION"), claimed("purview"), "Succeeded", [
+    ("responder", lambda run: same(run.gave("Compose_-_Responder"), "purview")),
+])
+
+# First match wins: an incident that spans products goes to the first route one of its products
+# matches, and is never sent to xdr because it spans them.
+scenario("an incident spanning Defender XDR, Defender for Endpoint and Purview goes to purview, its first match", "dispatcher",
+    routed("Microsoft Defender XDR", "Microsoft Defender for Endpoint", "Microsoft Data Loss Prevention"), claimed("purview"), "Succeeded", [
+    ("responder", lambda run: same(run.gave("Compose_-_Responder"), "purview")),
+    ("xdr is not called", lambda run: idle(run, "Workflow_-_Responder_xdr")),
+])
+
+scenario("an incident spanning Defender XDR and Defender for Endpoint goes to endpoint, not to xdr", "dispatcher",
+    routed("Microsoft 365 Defender", "Microsoft Defender for Endpoint"), claimed("endpoint"), "Succeeded", [
+    ("responder", lambda run: same(run.gave("Compose_-_Responder"), "endpoint")),
+    ("xdr is not called", lambda run: idle(run, "Workflow_-_Responder_xdr")),
+])
+
+scenario("an incident spanning products with no route of their own goes to the default responder, not to xdr", "dispatcher",
+    routed("Microsoft Sentinel", "A product nobody routes"), claimed("default"), "Succeeded", [
+    ("responder", lambda run: same(run.gave("Compose_-_Responder"), "default")),
+    ("xdr is not called", lambda run: idle(run, "Workflow_-_Responder_xdr")),
+])
+
 scenario("an incident with no tags, products, alerts or entities is still claimed", "dispatcher",
     without(WEBHOOK, "labels", "alerts", "relatedEntities", "owner", "description", "providerIncidentId", "providerIncidentUrl"),
     {"HTTP_-_Read_ledger_row": rows(), "HTTP_-_Claim_incident": ok(204), "HTTP_-_Confirm_claim": OURS, "Workflow_-_Responder_default": ok(202, {}), "HTTP_-_Record_dispatch": ok(204)}, "Succeeded", [
@@ -317,48 +365,215 @@ def sections(run):
     return [(section["heading"], section["lines"]) for section in run.gave("Compose_-_Ticket")["sections"]]
 
 
+def headings(run):
+    return [heading for heading, _ in sections(run)]
+
+
+def section(run, heading):
+    """The lines of one section of the ticket, or None when the ticket leaves it out."""
+    return next((lines for name, lines in sections(run) if name == heading), None)
+
+
+# Every ticket ends with its alerts: each one's name, product, severity and time, then the incident's
+# link in the Defender portal when it has one. The product's own sections come first.
+ALERTS = [f"Unfamiliar sign-in properties ({PRODUCT}, High, 2026-01-09T21:58:00Z)", f"Atypical travel ({PRODUCT}, Medium, 2026-01-09T21:59:00Z)", f"In the Microsoft Defender portal: {DEFENDER}"]
+
 scenario("identity: takes the incident, raises the ticket and records it", "responder-identity", ENVELOPE, RAISED, "Succeeded", [
     ("the take is conditional on the version the dispatcher confirmed", lambda run: same(run.sent("HTTP_-_Take_incident")["headers"]["If-Match"], ETAG)),
-    ("the title carries the number the Defender portal shows", lambda run: same(run.gave("Compose_-_Ticket")["title"], 'Incident 7001: Unfamiliar sign-in properties for "alex"')),
-    ("the link opens the incident in the Defender portal", lambda run: same(run.gave("Compose_-_Ticket")["sourceUrl"], "https://security.microsoft.com/incident2/7001/overview")),
+    ("the title carries the number the Defender portal shows, and no prefix", lambda run: same(run.gave("Compose_-_Ticket")["title"], 'Incident 7001: Unfamiliar sign-in properties for "alex"')),
+    ("the link opens the incident in the Defender portal", lambda run: same(run.gave("Compose_-_Ticket")["sourceUrl"], DEFENDER)),
     ("facts", lambda run: same({fact["name"]: fact["value"] for fact in run.gave("Compose_-_Ticket")["facts"]},
         {"Incident number": "7001", "Microsoft Sentinel incident number": "42", "Severity": "High", "Status": "New", "Created (UTC)": "2026-01-09T22:00:00Z",
          "Products": PRODUCT, "Tactics": "InitialAccess", "Owner": "Unassigned", "Correlation id": CID})),
     ("sections", lambda run: same(sections(run), [
-        ("Alerts", [f"Unfamiliar sign-in properties ({PRODUCT}, High)", f"Atypical travel ({PRODUCT}, Medium)"]),
         ("Accounts", [ACCOUNT]),
-        ("IP addresses", ["203.0.113.7"])])),
+        ("IP addresses", ["203.0.113.7"]),
+        ("Alerts", ALERTS)])),
+    ("no destination: the ticket goes where new tickets go", lambda run: same(run.body("Workflow_-_Open_ticket")["destination"], "")),
     ("the ledger write is conditional on the version this run confirmed", lambda run: same(run.sent("HTTP_-_Record_ticket_on_ledger")["headers"]["If-Match"], 'W/"h1"')),
-    ("ledger", lambda run: same({key: run.body("HTTP_-_Record_ticket_on_ledger")[key] for key in ("State", "TicketId", "TicketNumber", "SyncedStatus", "SyncedSeverity", "SyncedOwner", "SyncedAlertCount")},
-        {"State": "open", "TicketId": "9f3c", "TicketNumber": "SIR0010042", "SyncedStatus": "New", "SyncedSeverity": "High", "SyncedOwner": "", "SyncedAlertCount": "2"})),
+    ("ledger", lambda run: same({key: run.body("HTTP_-_Record_ticket_on_ledger")[key] for key in ("State", "TicketDestination", "TicketId", "TicketNumber", "SyncedStatus", "SyncedSeverity", "SyncedOwner", "SyncedAlertCount")},
+        {"State": "open", "TicketDestination": "", "TicketId": "9f3c", "TicketNumber": "SIR0010042", "SyncedStatus": "New", "SyncedSeverity": "High", "SyncedOwner": "", "SyncedAlertCount": "2"})),
     ("opened row", lambda run: same({key: run.body("HTTP_-_Record_opened")[0][key] for key in ("Stage", "Decision", "Responder", "TicketSystem", "TicketNumber", "Detail")},
         {"Stage": "opened", "Decision": "open", "Responder": "identity", "TicketSystem": "servicenow", "TicketNumber": "SIR0010042", "Detail": ""})),
     ("comment", lambda run: starts(run.body("HTTP_-_Comment_on_incident")["properties"]["message"], "Ticket SIR0010042 (servicenow) holds this incident: https://example.service-now.com/")),
 ])
 
 scenario("default: every entity by kind, and web addresses made safe to read", "responder-default", ENVELOPE, RAISED, "Succeeded", [
-    ("sections", lambda run: same(sections(run)[1:], [("Entities", ["Account: alex", "Ip: 203.0.113.7", "Host: pc01"]), ("URLs (made safe)", ["hxxp://bad[.]example[.]net/login"])])),
+    ("sections", lambda run: same(sections(run)[:-1], [("Entities", ["Account: alex", "Ip: 203.0.113.7", "Host: pc01"]), ("URLs (made safe)", ["hxxp://bad[.]example[.]net/login"])])),
 ], parameters={"responder": "default"})
 
 scenario("endpoint: devices and accounts, and a section with nothing in it is left out", "responder-endpoint", ENVELOPE, RAISED, "Succeeded", [
-    ("sections", lambda run: same(sections(run)[1:], [("Devices", ["pc01 | pc01.example.com"]), ("Accounts", [ACCOUNT])])),
+    ("sections", lambda run: same(sections(run)[:-1], [("Devices", ["pc01 | pc01.example.com"]), ("Accounts", [ACCOUNT])])),
 ])
 
 scenario("email: web addresses made safe to read", "responder-email", ENVELOPE, RAISED, "Succeeded", [
-    ("sections", lambda run: same(sections(run)[1:], [("URLs (made safe)", ["hxxp://bad[.]example[.]net/login"])])),
+    ("sections", lambda run: same(sections(run)[:-1], [("URLs (made safe)", ["hxxp://bad[.]example[.]net/login"])])),
 ])
 
 scenario("cloud: accounts and addresses", "responder-cloud", ENVELOPE, RAISED, "Succeeded", [
-    ("sections", lambda run: same([heading for heading, _ in sections(run)], ["Alerts", "Accounts", "IP addresses"])),
+    ("sections", lambda run: same(headings(run), ["Accounts", "IP addresses", "Alerts"])),
 ])
 
 scenario("a sparse incident still gets a ticket, with Sentinel's own number and link", "responder-identity",
-    without(ENVELOPE, "labels", "alerts", "relatedEntities", "owner", "description", "providerIncidentId", "providerIncidentUrl"), RAISED, "Succeeded", [
+    without(ENVELOPE, "labels", "alerts", "relatedEntities", "owner", "description", "providerIncidentId"), RAISED, "Succeeded", [
     ("title", lambda run: same(run.gave("Compose_-_Ticket")["title"], 'Incident 42: Unfamiliar sign-in properties for "alex"')),
     ("link", lambda run: starts(run.gave("Compose_-_Ticket")["sourceUrl"], "https://portal.azure.com/")),
     ("summary", lambda run: same(run.gave("Compose_-_Ticket")["summary"], "No description came with the incident, and no alerts.")),
     ("sections", lambda run: same(run.gave("Compose_-_Ticket")["sections"], [])),
     ("alert count", lambda run: same(run.body("HTTP_-_Record_ticket_on_ledger")["SyncedAlertCount"], "0")),
+])
+
+scenario("a payload with the Defender link at the top of the incident's properties: the link is still found", "responder-identity",
+    envelope(additionalData={"alertsCount": 2, "alertProductNames": [PRODUCT]}, providerIncidentUrl=DEFENDER), RAISED, "Succeeded", [
+    ("link", lambda run: same(run.gave("Compose_-_Ticket")["sourceUrl"], DEFENDER)),
+    ("the last alert line", lambda run: same(section(run, "Alerts")[-1], f"In the Microsoft Defender portal: {DEFENDER}")),
+])
+
+# The alerts section lists at most 30 alerts and counts the rest against the larger of the alerts
+# that came with the incident and Sentinel's own count of them.
+FORTY = [{"id": f"{ARM}/alerts/{i}", "properties": {"alertDisplayName": f"Alert {i}", "severity": "Low", "productName": PRODUCT, "timeGenerated": f"2026-01-09T21:{i:02d}:00Z"}} for i in range(1, 41)]
+
+scenario("more than 30 alerts: 30 listed, the rest counted, then the Defender link", "responder-identity",
+    envelope(alerts=FORTY, additionalData={"alertsCount": 40, "alertProductNames": [PRODUCT], "providerIncidentUrl": DEFENDER}), RAISED, "Succeeded", [
+    ("lines", lambda run: same(section(run, "Alerts"),
+        [f"Alert {i} ({PRODUCT}, Low, 2026-01-09T21:{i:02d}:00Z)" for i in range(1, 31)] + ["Not listed here: 10 more, of 40 in all.", f"In the Microsoft Defender portal: {DEFENDER}"])),
+])
+
+scenario("Sentinel counts more alerts than came with the incident: those are counted as not listed", "responder-identity",
+    envelope(additionalData={"alertsCount": 5, "alertProductNames": [PRODUCT]}), RAISED, "Succeeded", [
+    ("lines", lambda run: same(section(run, "Alerts"), ALERTS[:2] + ["Not listed here: 3 more, of 5 in all."])),
+])
+
+scenario("an alert with no time generated gives its start time, and one with neither says so", "responder-identity",
+    envelope(alerts=[{"properties": {"alertDisplayName": "One", "severity": "Low", "productName": PRODUCT, "startTimeUtc": "2026-01-09T20:00:00Z"}}, {"properties": {"alertDisplayName": "Two"}}]), RAISED, "Succeeded", [
+    ("lines", lambda run: same(section(run, "Alerts")[:2], [f"One ({PRODUCT}, Low, 2026-01-09T20:00:00Z)", "Two (unknown product, no severity, no time given)"])),
+])
+
+scenario("two alerts that read alike are still two lines", "responder-identity",
+    envelope(alerts=[{"id": "a1", "properties": {"alertDisplayName": "Same", "severity": "Low", "productName": PRODUCT, "timeGenerated": "2026-01-09T20:00:00Z"}},
+                     {"id": "a2", "properties": {"alertDisplayName": "Same", "severity": "Low", "productName": PRODUCT, "timeGenerated": "2026-01-09T20:00:00Z"}}]), RAISED, "Succeeded", [
+    ("lines", lambda run: same(section(run, "Alerts")[:2], [f"Same ({PRODUCT}, Low, 2026-01-09T20:00:00Z)"] * 2)),
+])
+
+# Purview: data loss prevention and insider risk, one responder, every ticket confidential and raised
+# in the destination the render gives it (confidential, a ServiceNow destination).
+DLP = "Microsoft Data Loss Prevention"
+IRM = "Microsoft Insider Risk Management"
+HANDLING = [
+    "Confidential: this ticket names a person and what they did with the organisation's data.",
+    "Do not contact or alert the subject, or anyone who might tell them.",
+    "Microsoft Defender XDR does not pseudonymise this data, so share this ticket only with people cleared to see it.",
+]
+DLP_ALERTS = [
+    {"id": "d1", "properties": {"alertDisplayName": "DLP policy (Finance data) matched for document (budget.xlsx) in SharePoint", "severity": "Medium", "productName": DLP,
+                                "timeGenerated": "2026-01-09T21:58:00Z", "alertLink": "https://purview.microsoft.com/alerts/d1"}},
+    {"id": "d2", "properties": {"alertDisplayName": "DLP policy (Finance data) matched for document (budget.xlsx) in SharePoint", "severity": "Medium", "productName": DLP,
+                                "timeGenerated": "2026-01-09T21:59:00Z", "alertLink": "https://purview.microsoft.com/alerts/d2"}},
+]
+IRM_ALERTS = [
+    {"id": "i1", "properties": {"alertDisplayName": "Data leaks", "severity": "High", "productName": IRM, "timeGenerated": "2026-01-09T20:00:00Z",
+                                "description": "Sent 40 files to sam@example.org, then shared http://share.example.org/f with a guest.", "alertLink": "https://purview.microsoft.com/alerts/i1"}},
+]
+DLP_ENTITIES = [
+    {"kind": "Account", "properties": {"accountName": "alex", "upnSuffix": "example.com", "aadUserId": "aaaaaaaa-0000-0000-0000-000000000001", "friendlyName": "alex"}},
+    {"kind": "File", "properties": {"fileName": "budget.xlsx", "directory": "https://example.sharepoint.com/sites/finance/Shared Documents", "friendlyName": "budget.xlsx"}},
+    {"kind": "File", "properties": {"fileName": "notes.txt", "directory": "C:\\Users\\alex", "friendlyName": "notes.txt"}},
+    {"kind": "MailMessage", "properties": {"sender": "alex@example.com", "recipient": "sam@example.org", "subject": "Figures, see http://share.example.org", "deliveryAction": "Delivered"}},
+    {"kind": "Mailbox", "properties": {"mailboxPrimaryAddress": "alex@example.com"}},
+    {"kind": "Url", "properties": {"url": "http://share.example.org/f", "friendlyName": "http://share.example.org/f"}},
+    {"kind": "Host", "properties": {"hostName": "pc01", "dnsDomain": "example.com", "friendlyName": "pc01"}},
+    {"kind": "CloudApplication", "properties": {"appName": "Microsoft SharePoint Online"}},
+]
+PURVIEW_ACCOUNT = "alex | alex[@]example[.]com | object id aaaaaaaa-0000-0000-0000-000000000001"
+
+
+def handed_to(responder, trigger):
+    """The trigger as the dispatcher hands it to this responder."""
+    return {**trigger, "responder": responder}
+
+
+def purview(alerts, products, entities=None):
+    return handed_to("purview", envelope(alerts=alerts, relatedEntities=entities if entities is not None else DLP_ENTITIES,
+                                         additionalData={"alertsCount": len(alerts), "alertProductNames": products, "providerIncidentUrl": DEFENDER}))
+
+
+scenario("purview: a confidential title, raised in its own destination, and the destination recorded on the ledger", "responder-purview",
+    purview(DLP_ALERTS + IRM_ALERTS, [DLP, IRM]), RAISED, "Succeeded", [
+    ("the title says it is confidential", lambda run: same(run.gave("Compose_-_Ticket")["title"], 'Confidential: Incident 7001: Unfamiliar sign-in properties for "alex"')),
+    ("the open names the destination", lambda run: same((run.body("Workflow_-_Open_ticket")["operation"], run.body("Workflow_-_Open_ticket")["destination"]), ("open", "confidential"))),
+    ("through the ticket Logic App of the destination's system", lambda run: same(run.sent("Workflow_-_Open_ticket")["host"]["workflow"]["id"].rsplit("/", 1)[1], "logic-ldo-uks-dev-ticket-servicenow")),
+    ("the ledger keeps the destination, for every later change", lambda run: same({key: run.body("HTTP_-_Record_ticket_on_ledger")[key] for key in ("State", "TicketSystem", "TicketDestination", "TicketId")},
+        {"State": "open", "TicketSystem": "servicenow", "TicketDestination": "confidential", "TicketId": "9f3c"})),
+    ("handling comes first", lambda run: same(sections(run)[0], ("Handling", HANDLING))),
+    ("every part, in order, and the alerts last", lambda run: same(headings(run), [
+        "Handling", "Subject accounts", "Insider risk indicators", "Policies and rules matched", "Files", "Mail messages", "Mailboxes",
+        "URLs (made safe)", "Devices", "Cloud applications", "Alert links", "Triage", "Alerts"])),
+])
+
+scenario("purview: the data loss prevention part, each policy and rule once, and every address made safe", "responder-purview", purview(DLP_ALERTS, [DLP]), RAISED, "Succeeded", [
+    ("subject accounts", lambda run: same(section(run, "Subject accounts"), [PURVIEW_ACCOUNT])),
+    ("policies and rules", lambda run: same(section(run, "Policies and rules matched"), ["DLP policy (Finance data) matched for document (budget.xlsx) in SharePoint"])),
+    ("files", lambda run: same(section(run, "Files"), ["budget.xlsx | hxxps://example[.]sharepoint[.]com/sites/finance/Shared Documents", "notes.txt | C:\\Users\\alex"])),
+    ("mail", lambda run: same((section(run, "Mail messages"), section(run, "Mailboxes")),
+        (["From alex[@]example[.]com to sam[@]example[.]org | Figures, see hxxp://share.example.org | Delivered"], ["alex[@]example[.]com"]))),
+    ("URLs", lambda run: same(section(run, "URLs (made safe)"), ["hxxp://share[.]example[.]org/f"])),
+    ("devices", lambda run: same(section(run, "Devices"), ["pc01 | pc01[.]example[.]com"])),
+    ("cloud applications", lambda run: same(section(run, "Cloud applications"), ["Microsoft SharePoint Online"])),
+    ("alert links, left to be opened", lambda run: same(section(run, "Alert links"), [
+        "DLP policy (Finance data) matched for document (budget.xlsx) in SharePoint: https://purview.microsoft.com/alerts/d1",
+        "DLP policy (Finance data) matched for document (budget.xlsx) in SharePoint: https://purview.microsoft.com/alerts/d2"])),
+    ("no insider risk part", lambda run: same(section(run, "Insider risk indicators"), None)),
+])
+
+scenario("purview: the insider risk part, the subject and what the alert says they did, and nothing of data loss prevention", "responder-purview",
+    purview(IRM_ALERTS, [IRM], entities=DLP_ENTITIES[:1]), RAISED, "Succeeded", [
+    ("still confidential", lambda run: same((run.gave("Compose_-_Ticket")["title"].startswith("Confidential: "), sections(run)[0][0]), (True, "Handling"))),
+    ("subject accounts", lambda run: same(section(run, "Subject accounts"), [PURVIEW_ACCOUNT])),
+    ("indicators, with web and mail addresses made safe", lambda run: same(section(run, "Insider risk indicators"),
+        ["Data leaks: Sent 40 files to sam[@]example.org, then shared hxxp://share.example.org/f with a guest."])),
+    ("only the parts with something in them", lambda run: same(headings(run), ["Handling", "Subject accounts", "Insider risk indicators", "Alert links", "Triage", "Alerts"])),
+])
+
+scenario("purview with Jira for new tickets: still raised in its ServiceNow destination, through ServiceNow's ticket Logic App", "jira-responder-purview",
+    purview(DLP_ALERTS, [DLP]), RAISED, "Succeeded", [
+    ("the ticket Logic App called", lambda run: same(run.sent("Workflow_-_Open_ticket")["host"]["workflow"]["id"].rsplit("/", 1)[1], "logic-ldo-uks-dev-jira-ticket-servicenow")),
+    ("ServiceNow's retries, since that is where the ticket is raised", lambda run: same(run.sent("Workflow_-_Open_ticket").get("retryPolicy"), None)),
+    ("the destination", lambda run: same(run.body("Workflow_-_Open_ticket")["destination"], "confidential")),
+])
+
+# Defender XDR: the incident as Defender knows it, MITRE ATT&CK, and the entities, made safe.
+XDR_ENTITIES = [
+    {"kind": "Account", "properties": {"accountName": "alex", "upnSuffix": "example.com", "aadUserId": "aaaaaaaa-0000-0000-0000-000000000001", "friendlyName": "alex"}},
+    {"kind": "Host", "properties": {"hostName": "pc01", "dnsDomain": "example.com", "friendlyName": "pc01"}},
+    {"kind": "Ip", "properties": {"address": "203.0.113.7"}},
+    {"kind": "Ip", "properties": {"address": "2001:db8::7"}},
+    {"kind": "File", "properties": {"fileName": "payload.exe", "directory": "C:\\Users\\alex\\Downloads", "friendlyName": "payload.exe"}},
+    {"kind": "FileHash", "properties": {"algorithm": "SHA256", "hashValue": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}},
+    {"kind": "Url", "properties": {"url": "https://bad.example.net/x"}},
+    {"kind": "DnsResolution", "properties": {"domainName": "bad.example.net"}},
+]
+
+scenario("xdr: the Defender incident, MITRE ATT&CK, and the accounts, devices, addresses and files, made safe", "responder-xdr",
+    handed_to("xdr", envelope(relatedEntities=XDR_ENTITIES,
+                              additionalData={"alertsCount": 2, "alertProductNames": ["Microsoft Defender XDR"], "tactics": ["InitialAccess", "Execution"], "techniques": ["T1078", "T1204"], "providerIncidentUrl": DEFENDER})),
+    RAISED, "Succeeded", [
+    ("no prefix and no destination", lambda run: same((run.gave("Compose_-_Ticket")["title"][:9], run.body("Workflow_-_Open_ticket")["destination"]), ("Incident ", ""))),
+    ("sections", lambda run: same(sections(run)[:-1], [
+        ("Microsoft Defender XDR incident", ["Incident id: 7001", f"Link: {DEFENDER}"]),
+        ("MITRE ATT&CK", ["Tactics: InitialAccess, Execution", "Techniques: T1078, T1204"]),
+        ("Accounts", [PURVIEW_ACCOUNT]),
+        ("Devices", ["pc01 | pc01[.]example[.]com"]),
+        ("IP addresses (made safe)", ["203[.]0[.]113[.]7", "2001[:]db8[:][:]7"]),
+        ("Files", ["payload.exe | C:\\Users\\alex\\Downloads"]),
+        ("File hashes", ["SHA256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"]),
+        ("URLs (made safe)", ["hxxps://bad[.]example[.]net/x"]),
+        ("Domains (made safe)", ["bad[.]example[.]net"])])),
+])
+
+scenario("xdr: an incident with no Defender id, link or MITRE data leaves those parts out", "responder-xdr",
+    handed_to("xdr", without(ENVELOPE, "providerIncidentId")), RAISED, "Succeeded", [
+    ("sections", lambda run: same(headings(run), ["Accounts", "Devices", "IP addresses (made safe)", "URLs (made safe)", "Alerts"])),
+    ("the alerts end without a Defender link", lambda run: same(section(run, "Alerts"), ALERTS[:2])),
 ])
 
 # Once a workspace is in the Defender portal, Microsoft says incidents reach ticketing integrations
@@ -516,6 +731,29 @@ scenario("close with a destination: the destination's own closed state", "ticket
     {"HTTP_-_Close_ticket": ok(200, {"result": {**RECORD, "active": "false"}})}, "Succeeded", [
     ("record", lambda run: same(run.sent("HTTP_-_Close_ticket")["uri"], "https://example.service-now.com/api/now/table/incident/9f3c")),
     ("fields", lambda run: same(run.body("HTTP_-_Close_ticket"), {"state": "6", "close_notes": "Azure Monitor resolved the alert."})),
+])
+
+scenario("note with a destination: written to the ticket in that destination's table", "ticket-servicenow",
+    ask(operation="note", ticketId="9f3c", destination="platform-outages", note="The incident changed.\n- Status: New to Active"),
+    {"HTTP_-_Add_note": ok(200, {"result": RECORD})}, "Succeeded", [
+    ("record", lambda run: same(run.sent("HTTP_-_Add_note")["uri"], "https://example.service-now.com/api/now/table/incident/9f3c")),
+])
+
+scenario("reopen with a destination: the destination's own open state, in its table", "ticket-servicenow",
+    ask(operation="reopen", ticketId="9f3c", destination="platform-outages", note="The incident was reopened."),
+    {"HTTP_-_Reopen_ticket": ok(200, {"result": RECORD})}, "Succeeded", [
+    ("record", lambda run: same(run.sent("HTTP_-_Reopen_ticket")["uri"], "https://example.service-now.com/api/now/table/incident/9f3c")),
+    ("fields", lambda run: same(run.body("HTTP_-_Reopen_ticket"), {"state": "2", "work_notes": "The incident was reopened."})),
+])
+
+# The render's confidential destination is Security Incident Response with a restricted assignment
+# group: where the purview responder raises its tickets.
+scenario("open in the confidential destination: the ticket is given the restricted assignment group", "ticket-servicenow",
+    ask(operation="open", ticket={**ASKED, "title": "Confidential: " + ASKED["title"]}, destination="confidential"),
+    {"HTTP_-_Find_ticket": ok(200, {"result": []}), "HTTP_-_Create_ticket": ok(201, {"result": RECORD})}, "Succeeded", [
+    ("made in that table", lambda run: same(run.sent("HTTP_-_Create_ticket")["uri"], "https://example.service-now.com/api/now/table/sn_si_incident")),
+    ("its fields", lambda run: same({key: run.body("HTTP_-_Create_ticket")[key] for key in ("assignment_group", "contact_type", "short_description")},
+        {"assignment_group": "0f0e0d0c0b0a09080706050403020100", "contact_type": "integration", "short_description": "Confidential: " + ASKED["title"]})),
 ])
 
 scenario("a destination the deployment has not set up: refused with a 400, and nothing is sent to ServiceNow", "ticket-servicenow",
@@ -696,6 +934,41 @@ scenario("a ticket raised in Jira is told through Jira's ticket Logic App, which
     ("ServiceNow is not called", lambda run: idle(run, "Workflow_-_Ticket_servicenow")),
     ("request", lambda run: same({key: run.body("Workflow_-_Ticket_jira")[key] for key in ("operation", "ticketId", "correlationId")}, {"operation": "note", "ticketId": "10042", "correlationId": CID})),
     ("row", lambda run: same({key: run.body("HTTP_-_Record_synced")[0][key] for key in ("Stage", "TicketSystem", "TicketNumber")}, {"Stage": "noted", "TicketSystem": "jira", "TicketNumber": "SOC-7"})),
+])
+
+# A ticket is found only where it was raised, so sync tells it in the destination the ledger row
+# records, the one the responder raised it in.
+CONFIDENTIAL = {**LEDGER, "TicketDestination": "confidential"}
+
+scenario("a ticket raised in a destination is noted in that destination", "sync", changed(status="Active"),
+    {"HTTP_-_Read_ledger_row": rows(row(**CONFIDENTIAL)), **TOLD}, "Succeeded", [
+    ("request", lambda run: same({key: run.body("Workflow_-_Ticket_servicenow")[key] for key in ("operation", "destination", "ticketId")},
+        {"operation": "note", "destination": "confidential", "ticketId": "9f3c"})),
+])
+
+scenario("a ticket raised in a destination is closed in that destination", "sync", changed(status="Closed", classification="TruePositive"),
+    {"HTTP_-_Read_ledger_row": rows(row(**CONFIDENTIAL)), **TOLD}, "Succeeded", [
+    ("request", lambda run: same({key: run.body("Workflow_-_Ticket_servicenow")[key] for key in ("operation", "destination", "ticketId")},
+        {"operation": "close", "destination": "confidential", "ticketId": "9f3c"})),
+    ("ledger", lambda run: same(run.body("HTTP_-_Record_sync_on_ledger")["State"], "closed")),
+])
+
+scenario("a ticket raised in a destination is reopened in that destination", "sync", changed(status="Active"),
+    {"HTTP_-_Read_ledger_row": rows(row(**{**CONFIDENTIAL, "State": "closed", "SyncedStatus": "Closed"})), **TOLD}, "Succeeded", [
+    ("request", lambda run: same((run.body("Workflow_-_Ticket_servicenow")["operation"], run.body("Workflow_-_Ticket_servicenow")["destination"]), ("reopen", "confidential"))),
+])
+
+scenario("a ledger row that records no destination names none: the ticket is told where new tickets go", "sync", changed(status="Active"),
+    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), **TOLD}, "Succeeded", [
+    ("request", lambda run: same(run.body("Workflow_-_Ticket_servicenow")["destination"], "")),
+])
+
+scenario("a Jira ticket raised in a destination is told through Jira, in that destination", "sync", changed(status="Closed"),
+    {"HTTP_-_Read_ledger_row": rows(row(**{**LEDGER, "TicketSystem": "jira", "TicketDestination": "service-desk", "TicketId": "10042", "TicketNumber": "OPS-7"})),
+     "Workflow_-_Ticket_jira": ok(200, {**ISSUE, "state": "closed", "created": False}), "HTTP_-_Record_sync_on_ledger": ok(204), "HTTP_-_Record_synced": ok(204)}, "Succeeded", [
+    ("request", lambda run: same({key: run.body("Workflow_-_Ticket_jira")[key] for key in ("operation", "destination", "ticketId")},
+        {"operation": "close", "destination": "service-desk", "ticketId": "10042"})),
+    ("ServiceNow is not called", lambda run: idle(run, "Workflow_-_Ticket_servicenow")),
 ])
 
 scenario("the ledger has no row for the incident: the run fails and guesses nothing", "sync", changed(status="Active"),

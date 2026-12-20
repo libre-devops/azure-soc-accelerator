@@ -110,13 +110,19 @@ locals {
     }
   }
 
+  # The ticket system each responder raises its tickets in: its destination's when it names one,
+  # since a destination is a place in one system, and otherwise the one new tickets go to.
+  responder_systems = {
+    for k, h in var.responders : k => h.destination == null ? var.ticket_system : var.ticket_destinations[h.destination].system
+  }
+
   responder_template = "${path.module}/templates/responder.json.tftpl"
   responder_tokens = {
     for k in keys(var.responders) : k => {
       enrich_actions         = trimspace(file("${path.module}/templates/enrich/${local.enrich[k]}.json"))
-      ticket_workflow_id     = local.ids.tickets[var.ticket_system]
-      ticket_open_retried    = local.ticket_open[var.ticket_system].retried
-      ticket_open_retry_note = local.ticket_open[var.ticket_system].note
+      ticket_workflow_id     = local.ids.tickets[local.responder_systems[k]]
+      ticket_open_retried    = local.ticket_open[local.responder_systems[k]].retried
+      ticket_open_retry_note = local.ticket_open[local.responder_systems[k]].note
     }
   }
   responder_calls = {
@@ -382,10 +388,16 @@ locals {
     },
     {
       for k, name in local.names.responders : name => {
-        title          = "Request - responder (${k}): builds the ticket for an incident the dispatcher has claimed and has it raised"
-        definition     = local.responder_definitions[k]
-        deploy_tier    = 1
-        parameters     = merge(local.common_parameters, { responder = { type = "String", value = k } })
+        title       = "Request - responder (${k}): builds the ticket for an incident the dispatcher has claimed and has it raised"
+        definition  = local.responder_definitions[k]
+        deploy_tier = 1
+        # Every responder is given all three, empty where its entry leaves one unset, so the one
+        # template serves them all. An empty destination is where new tickets go.
+        parameters = merge(local.common_parameters, {
+          responder    = { type = "String", value = k }
+          title_prefix = { type = "String", value = var.responders[k].title_prefix == null ? "" : var.responders[k].title_prefix }
+          destination  = { type = "String", value = var.responders[k].destination == null ? "" : var.responders[k].destination }
+        })
         access_control = local.called_by_logic_apps_only
       }
     }

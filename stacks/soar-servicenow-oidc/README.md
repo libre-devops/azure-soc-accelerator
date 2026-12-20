@@ -25,6 +25,14 @@ to the SIR; `responder-default` takes everything else:
 
 ![Libre DevOps - SOAR with ServiceNow Responders Diagram](docs/diagrams/export/soar-servicenow-oidc-Responders.svg)
 
+There are seven: `purview` first (Microsoft Purview's data loss prevention and insider risk
+alerts), then identity, endpoint, email and cloud, `xdr` last, and the default.
+[Routes and responders](../../modules/soar/README.md#routes-and-responders) lists the products each
+takes and what it adds. A `purview` SIR is titled "Confidential: " and opens with how to handle it;
+give it a table and an assignment group only the people cleared to see it can read, as
+[A destination for confidential tickets](../../modules/soar/README.md#a-destination-for-confidential-tickets)
+shows.
+
 Once the SIR exists, a change of status or severity reaches it through `sync`, and the sweep drives
 any incident whose SIR is missing or out of step:
 
@@ -44,7 +52,9 @@ create app registrations. The stack needs two values:
 
 Everything else has a default. The ServiceNow ones (`servicenow_table`, `servicenow_severity_map`,
 `servicenow_close_fields` and the rest) are described in `variables.tf` and in the guide; a value
-left unset takes the module's own default.
+left unset takes the module's own default. So do `responders`, the routes and what each responder
+does with its tickets, and `ticket_destinations`, the other tables a responder or an intake caller
+can raise a SIR in by name, which the module passes to `ticket-servicenow`.
 
 `ticket-servicenow` signs in as the ticket identity, which ServiceNow maps to a user, and which is
 fenced to Logic Apps in its own region and holds no Azure role:

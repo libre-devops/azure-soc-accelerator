@@ -162,15 +162,20 @@ variable "responders" {
     The product responders, keyed by a short name that becomes part of the Logic App's name. Each is its
     own Logic App. products lists the alert product names a responder takes, as Microsoft Sentinel gives
     them in an incident (both the current name and the one it replaced, since incidents carry either);
-    priority decides between responders when an incident has alerts from more than one product, lowest
-    first; enrich names the fragment under modules/soar/workflows/templates/enrich that builds its
-    ticket sections, and defaults to the fragment named after the key. Unset means the five that
-    modules/soar comes with: default, identity, endpoint, email and cloud.
+    priority decides between responders when an incident has alerts from more than one product: the
+    incident goes to the first that matches, lowest number first; enrich names the fragment under
+    modules/soar/workflows/templates/enrich that builds its ticket sections, and defaults to the
+    fragment named after the key; title_prefix is put before the title of every ticket the responder
+    raises; destination names one of ticket_destinations for its tickets, and unset, they go where new
+    tickets go. Unset means the seven that modules/soar comes with: default, identity, endpoint, email,
+    cloud, purview and xdr, with purview's tickets titled Confidential.
   EOT
   type = map(object({
-    enrich   = optional(string)
-    products = optional(list(string), [])
-    priority = optional(number, 100)
+    enrich       = optional(string)
+    products     = optional(list(string), [])
+    priority     = optional(number, 100)
+    title_prefix = optional(string)
+    destination  = optional(string)
   }))
   default = null
 }
@@ -231,6 +236,29 @@ variable "sweep" {
     batch_size       = optional(number)
   })
   default = {}
+}
+
+variable "ticket_destinations" {
+  description = "Places other than where new tickets go that a ticket can be raised in, keyed by the name a caller or a responder gives, each a Jira project, and how an issue there is made and closed: see Destinations in modules/soar's README. A responder's destination must be one of these. Unset means none."
+  type = map(object({
+    system = string
+
+    table          = optional(string)
+    field_defaults = optional(map(string))
+    severity_field = optional(string)
+    severity_map   = optional(map(string))
+    close_fields   = optional(map(string))
+    reopen_fields  = optional(map(string))
+
+    project          = optional(string)
+    issue_type       = optional(string)
+    priority_map     = optional(map(string))
+    labels           = optional(list(string))
+    close_status     = optional(string)
+    reopen_status    = optional(string)
+    close_resolution = optional(string)
+  }))
+  default = null
 }
 
 variable "ticket_identity_api_version" {

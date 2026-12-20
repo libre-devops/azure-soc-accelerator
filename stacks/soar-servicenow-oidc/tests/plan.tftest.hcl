@@ -80,6 +80,8 @@ override_data {
             { tenantId = "11111111-1111-1111-1111-111111111111", resourceId = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-responder-email" },
             { tenantId = "11111111-1111-1111-1111-111111111111", resourceId = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-responder-endpoint" },
             { tenantId = "11111111-1111-1111-1111-111111111111", resourceId = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-responder-identity" },
+            { tenantId = "11111111-1111-1111-1111-111111111111", resourceId = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-responder-purview" },
+            { tenantId = "11111111-1111-1111-1111-111111111111", resourceId = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-responder-xdr" },
           ]
         }
       }
@@ -101,8 +103,8 @@ run "plans_from_nothing" {
   }
 
   assert {
-    condition     = length(output.workflow_names.responders) == 5 && output.workflow_names.dispatcher == "logic-ldo-uks-default-dispatcher"
-    error_message = "With no responders named, the stack has the five the module comes with."
+    condition     = toset(keys(output.workflow_names.responders)) == toset(["default", "identity", "endpoint", "email", "cloud", "purview", "xdr"]) && output.workflow_names.dispatcher == "logic-ldo-uks-default-dispatcher"
+    error_message = "With no responders named, the stack has the seven the module comes with."
   }
 
   assert {
@@ -126,7 +128,7 @@ run "plans_from_nothing" {
   }
 
   assert {
-    condition     = length(local.upstream.ledger_firewall_resource_ids) == 7 && alltrue([for id in local.upstream.ledger_firewall_resource_ids : strcontains(id, "/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-")])
+    condition     = length(local.upstream.ledger_firewall_resource_ids) == 9 && alltrue([for id in local.upstream.ledger_firewall_resource_ids : strcontains(id, "/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-")])
     error_message = "The ledger firewall's rules are read from the storage account and passed to the SOAR, which checks its Logic Apps against them."
   }
 
@@ -220,4 +222,30 @@ run "the_audience_must_not_be_empty" {
   }
 
   expect_failures = [var.servicenow_audience]
+}
+
+# Data loss prevention and insider risk tickets kept apart: a destination for them, which only the
+# people cleared to see them can read, and the purview responder raising its tickets there.
+run "purview_tickets_can_be_raised_in_a_destination_of_their_own" {
+  command = plan
+
+  variables {
+    ticket_destinations = {
+      confidential = { system = "servicenow", table = "sn_si_incident", field_defaults = { assignment_group = "0f0e0d0c0b0a09080706050403020100" } }
+    }
+    responders = {
+      default = {}
+      purview = { priority = 5, title_prefix = "Confidential: ", destination = "confidential", products = ["Microsoft Data Loss Prevention", "Microsoft Insider Risk Management"] }
+    }
+  }
+
+  assert {
+    condition     = module.soar.workflow_definitions["logic-ldo-uks-default-responder-purview"].parameters.destination.value == "confidential" && module.soar.workflow_definitions["logic-ldo-uks-default-responder-purview"].parameters.title_prefix.value == "Confidential: "
+    error_message = "A responder's destination and title prefix given to the stack reach the responder."
+  }
+
+  assert {
+    condition     = jsondecode(module.soar.workflow_definitions["logic-ldo-uks-default-ticket-servicenow"].parameters.destinations.value).confidential.field_defaults == { assignment_group = "0f0e0d0c0b0a09080706050403020100" }
+    error_message = "A destination given to the stack reaches the ticket Logic App, with its own fields."
+  }
 }

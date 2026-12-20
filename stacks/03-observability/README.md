@@ -54,6 +54,7 @@ on, and its identity.
 | Claims that never finished | Incidents whose latest row is `claimed` or `dispatched` and older than the grace period. Should be empty. | `open_item_lookback` |
 | Minutes from incident to ticket, by responder | Median and 95th percentile wait from Sentinel creating the incident to the ticket being opened. | 7 days |
 | Failures by Logic App | `failed` rows, by the Logic App that wrote them and the reason it gave. | 7 days |
+| Incidents the default responder took, by product | Tickets the default responder opened, each counted once under every product its incident's alerts came from (`AdditionalData.alertProductNames` in `SecurityIncident`), with the last of them. A product that turns up here often is one no route names: give it a route in the SOAR stack's `responders`. | 30 days |
 
 ### Logic Apps
 
@@ -194,9 +195,9 @@ The alerts that only email: what each reads or watches, and why none of them rea
 
 Each query in `queries/` is plain KQL, with a leading comment saying what it answers, and runs as it
 stands in Log Analytics. The stack loads each with `file()`, so the dashboard and the alerts run the
-same text. The few parameters (`GracePeriod`, `Lookback`, `AccountedStages`) are `let` statements at
-the top holding the stack's defaults, which the stack swaps for values built from its variables; the
-`queries` output shows the result, and the plan stops if a parameter line has gone.
+same text. The few parameters (`GracePeriod`, `Lookback`, `AccountedStages`, `DefaultResponder`) are
+`let` statements at the top holding the stack's defaults, which the stack swaps for values built from
+its variables; the `queries` output shows the result, and the plan stops if a parameter line has gone.
 
 A custom or diagnostic table does not exist in a new workspace until its first row arrives, and a
 scheduled query rule fails validation against a missing table. Every query therefore reads each
@@ -222,6 +223,7 @@ Log Analytics, so it is written in `main.tf`, where the resource group names are
 | `alert_window_duration` | `PT30M` | How much data the failed run and Sentinel health alerts read each run. Not shorter than the frequency; longer catches late diagnostics. |
 | `open_item_lookback` | `P2D` | How far back the two open item alerts and tiles read. |
 | `grace_period_minutes` | `20` | How long an incident may wait for its ticket, or a claim for its next step, before it counts. |
+| `default_responder` | `default` | The SOAR's default responder, by its key: the one an incident goes to when no route names one of its products. The tile of incidents the default responder took counts its tickets, so set it to the same value as the SOAR stack's `default_responder`. |
 | `no_ticket_accounted_stages` | `["opened", "linked"]` | Stages that mean an incident is dealt with: a ticket was opened, or the incident was linked to another incident's ticket (`linked` is kept for the merge Logic App, which nothing writes yet). `skipped` is left out on purpose: the dispatcher only skips a closed incident, a closed incident is never listed, and counting the row would hide an incident that was skipped and then opened again. |
 | `alert_incident_without_ticket_enabled` | `true` | Run "An incident has no ticket". |
 | `alert_unfinished_claim_enabled` | `true` | Run "A claim never finished". |

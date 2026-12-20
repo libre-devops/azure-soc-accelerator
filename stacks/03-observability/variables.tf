@@ -142,6 +142,18 @@ variable "dashboard_api_version" {
   }
 }
 
+variable "default_responder" {
+  description = "The key of the SOAR's default responder, the one an incident goes to when no route names one of its products: the \"incidents the default responder took, by product\" tile counts the tickets it opened. Set it to match the SOAR stack's default_responder."
+  type        = string
+  default     = "default"
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9]{1,19}$", var.default_responder))
+    error_message = "default_responder must be a responder's key: 2 to 20 lower case letters and digits, starting with a letter."
+  }
+}
+
 variable "deployed_branch" {
   description = "Branch this was deployed from, for the tag module."
   type        = string

@@ -41,8 +41,10 @@ run "the_ledger_firewall_by_default" {
       "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-responder-email",
       "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-responder-endpoint",
       "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-responder-identity",
+      "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-responder-purview",
+      "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-responder-xdr",
     ]
-    error_message = "The ledger's firewall lets in each SOAR Logic App that reads or writes it, by its full resource id, named by the convention: the dispatcher, sync and the five responders, and no others."
+    error_message = "The ledger's firewall lets in each SOAR Logic App that reads or writes it, by its full resource id, named by the convention: the dispatcher, sync and the seven responders, and no others."
   }
 
   assert {
