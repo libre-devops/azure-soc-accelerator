@@ -24,6 +24,10 @@ licence or a directory role is behind an `enable_` variable that is off by defau
 | Watchlist `wl-approved-deployers` | `libre-devops/sentinel-watchlist/azurerm` | Rows from `watchlists/approved-deployers.csv`. |
 | Analytics rule | `libre-devops/sentinel-alert-rule/azurerm` | Query from `rules/unapproved-role-assignment.kql`. |
 
+What the stack adds to the workspace, and what stays off until its switch is set:
+
+![Libre DevOps - Sentinel Content Diagram](docs/diagrams/export/02-content-Sentinel-content.svg)
+
 ## Switches
 
 | Variable | Default | Brings in | Needs | Cost to leave on |
@@ -106,6 +110,11 @@ The watchlist alias appears in both `locals.tf` and the query; a `check` warns a
 differ. The rule's id is derived from when the stack first created it, because Sentinel refuses a
 new rule with the id of one deleted recently, which would otherwise break a destroy then apply.
 
+How a role assignment by a caller not on the watchlist becomes an incident, up to where the SOAR
+stack's automation rules take it:
+
+![Libre DevOps - Sentinel Content Detection Diagram](docs/diagrams/export/02-content-Role-assignment-to-incident.svg)
+
 ## Not in this stack
 
 - User and entity behaviour analytics, anomalies and the other Microsoft Sentinel settings: no
@@ -121,3 +130,14 @@ new rule with the id of one deleted recently, which would otherwise break a dest
 `content_hub_solution_ids`, `content_hub_installed_versions`,
 `content_hub_solutions_with_connector_pages` and `activity_log_diagnostic_setting_ids`: each a map,
 described in `outputs.tf`.
+
+## Diagrams
+
+The pages are draw.io's, in [docs/diagrams/02-content.drawio](docs/diagrams/02-content.drawio).
+Edit the file in draw.io, then `just diagrams` exports each page to `docs/diagrams/export` as an SVG
+with the diagram embedded, which GitHub shows and draw.io still opens.
+
+| Page | What it shows |
+| --- | --- |
+| [Sentinel content](docs/diagrams/export/02-content-Sentinel-content.svg) | What the stack adds to the workspace `01-platform` made: the watchlist, the analytics rule, the three Content Hub solutions, the four baseline workbooks, the five data connectors (all off by default) and the activity log's diagnostic setting. |
+| [Role assignment to incident](docs/diagrams/export/02-content-Role-assignment-to-incident.svg) | How the example rule turns a role assignment by a caller not on the watchlist into an incident: what it reads, when it fires, and how it groups alerts. It stops where the SOAR stack's automation rules take over. |

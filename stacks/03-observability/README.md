@@ -20,6 +20,11 @@ sections, and the journey tile at the foot. The Log Analytics tiles run the quer
 over the Sentinel workspace, each over its own time range. The metric charts follow the dashboard's
 time range, 24 hours in UTC unless it is changed in the portal ("dashboard" below).
 
+Each section of the dashboard, top to bottom, and what it reads: Azure Resource Graph, the Sentinel
+workspace's tables, or Azure Monitor metrics.
+
+![Libre DevOps - SOC Health Dashboard Diagram](docs/diagrams/export/03-observability-Dashboard.svg)
+
 ### Estate
 
 A tile for every resource in the platform resource group, nine to a row, each opening its resource:
@@ -71,6 +76,10 @@ the rows:
 | Runs by Logic App | Every Logic App that finished a run: runs, succeeded, failed, cancelled, its last run and its last failure, from the Logic Apps' own diagnostics. A Logic App added later shows without a change here. | 1 day |
 | Logic App runs that failed | Runs that ended Failed, TimedOut or Aborted, with the error code and the correlation id. Should be empty. | 1 day |
 | Runs started, Runs failed, Billable executions, by Logic App | Azure Monitor metrics, a line for each Logic App, in the order of the rows above. Metrics arrive within minutes, ahead of the diagnostics; billable executions are what a Consumption Logic App is charged for. Left out until a SOAR stack has been applied. | dashboard |
+
+Which resource in the SOAR resource group fills each row, and what the tiles under the rows read.
+
+![Libre DevOps - SOC Health Logic Apps Section Diagram](docs/diagrams/export/03-observability-Logic-Apps-section.svg)
 
 ### Sentinel automation and the ledger
 
@@ -128,6 +137,10 @@ role assignment takes effect.
 Every alert goes to `ag-<short>-<loc>-<env>-001`. Its email receivers come from
 `alert_email_addresses`, empty by default. With no receiver the alerts still deploy and fire, but
 only show in the Azure portal (Monitor, Alerts), and the action group module warns at plan.
+
+What raises each alert, the tables its query reads, and where the alert goes.
+
+![Libre DevOps - SOC Health Alerts Diagram](docs/diagrams/export/03-observability-Alerts.svg)
 
 ## The queries
 
@@ -188,3 +201,15 @@ All four alerts at the default frequency come to about £1.53 (USD 2.00) a month
 has meters only for these four frequencies. The dashboard has no meter of its own, and neither its
 Resource Graph query nor its queries of Analytics tables are charged. The action group's emails are
 billed separately as notifications.
+
+## Diagrams
+
+The pages are draw.io's, in [docs/diagrams/03-observability.drawio](docs/diagrams/03-observability.drawio).
+Edit the file in draw.io, then `just diagrams` exports each page to `docs/diagrams/export` as an SVG
+with the diagram embedded, which GitHub shows and draw.io still opens.
+
+| Page | What it shows |
+| --- | --- |
+| [Alerts](docs/diagrams/export/03-observability-Alerts.svg) | What raises each alert, the tables its query reads, the identity it reads them as, and where the alert goes. |
+| [Dashboard](docs/diagrams/export/03-observability-Dashboard.svg) | Each section of the dashboard, top to bottom, and what it reads: Azure Resource Graph, the Sentinel workspace's tables, or Azure Monitor metrics. |
+| [Logic Apps section](docs/diagrams/export/03-observability-Logic-Apps-section.svg) | Which resource in the SOAR resource group fills each row of the Logic Apps section, and what the tiles under the rows read. |

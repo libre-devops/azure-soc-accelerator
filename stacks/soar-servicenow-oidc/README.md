@@ -8,6 +8,28 @@ Everything is built by [modules/soar](../../modules/soar/README.md), which has t
 This stack finds what `01-platform` made, by name, in `upstream.tf`, names everything, and hands the
 module the ServiceNow settings.
 
+What the stack builds, what it uses from `01-platform`, and where the SIRs go:
+
+![Libre DevOps - SOAR with ServiceNow Diagram](docs/diagrams/export/soar-servicenow-oidc-Overview.svg)
+
+## How it works
+
+An automation rule runs the dispatcher on each new incident, which claims it on the ledger and calls
+the responder for its product, and the responder builds the ticket and has `ticket-servicenow` find
+or create the SIR:
+
+![Libre DevOps - SOAR with ServiceNow Incident to Ticket Diagram](docs/diagrams/export/soar-servicenow-oidc-Incident-to-ticket.svg)
+
+Each responder takes the products its route names, lowest priority first, and adds its own sections
+to the SIR; `responder-default` takes everything else:
+
+![Libre DevOps - SOAR with ServiceNow Responders Diagram](docs/diagrams/export/soar-servicenow-oidc-Responders.svg)
+
+Once the SIR exists, a change of status or severity reaches it through `sync`, and the sweep drives
+any incident whose SIR is missing or out of step:
+
+![Libre DevOps - SOAR with ServiceNow Sync and Sweep Diagram](docs/diagrams/export/soar-servicenow-oidc-Sync-and-sweep.svg)
+
 ## What it needs
 
 [docs/servicenow.md](../../docs/servicenow.md) sets ServiceNow up, in order. Before the first
@@ -24,10 +46,19 @@ Everything else has a default. The ServiceNow ones (`servicenow_table`, `service
 `servicenow_close_fields` and the rest) are described in `variables.tf` and in the guide; a value
 left unset takes the module's own default.
 
+`ticket-servicenow` signs in as the ticket identity, which ServiceNow maps to a user, and which is
+fenced to Logic Apps in its own region and holds no Azure role:
+
+![Libre DevOps - SOAR with ServiceNow Sign-in Diagram](docs/diagrams/export/soar-servicenow-oidc-Ticket-sign-in.svg)
+
 Microsoft's UnifiedActions service principal, which the Defender portal's newer permission model
 for playbooks works through, has to be in the tenant before the first apply. Some tenants have it
 already; `just defender-unified-actions` adds it where it is missing, run once by an admin. See
 [docs/defender.md](../../docs/defender.md). `defender_unified_actions = false` leaves its role out.
+
+Every role the stack grants, to whom, and at which scope:
+
+![Libre DevOps - SOAR with ServiceNow Permissions Diagram](docs/diagrams/export/soar-servicenow-oidc-Permissions.svg)
 
 ## Applying it
 
@@ -53,3 +84,18 @@ An environment has one SOAR stack at a time: the SOAR stacks give their resource
 | `workflow_names`, `workflow_ids` | The Logic Apps. |
 | `automation_rule_ids` | The rules that run the dispatcher. |
 | `resource_group_name`, `resource_group_id` | Where it all is. |
+
+## Diagrams
+
+The pages are draw.io's, in [docs/diagrams/soar-servicenow-oidc.drawio](docs/diagrams/soar-servicenow-oidc.drawio).
+Edit the file in draw.io, then `just diagrams` exports each page to `docs/diagrams/export` as an SVG
+with the diagram embedded, which GitHub shows and draw.io still opens.
+
+| Page | What it shows |
+| --- | --- |
+| [Overview](docs/diagrams/export/soar-servicenow-oidc-Overview.svg) | What the stack builds in the SOAR resource group and the workspace, what it uses from `01-platform`, and where the SIRs go. |
+| [Incident to ticket](docs/diagrams/export/soar-servicenow-oidc-Incident-to-ticket.svg) | One incident to a SIR, call by call, and what the dispatcher decides. |
+| [Responders](docs/diagrams/export/soar-servicenow-oidc-Responders.svg) | Which responder takes which product, in what order, and what each adds to the SIR. |
+| [Sync and sweep](docs/diagrams/export/soar-servicenow-oidc-Sync-and-sweep.svg) | How a change to the incident reaches the SIR, what `sync` tells ServiceNow, and how the sweep finds what was missed. |
+| [Ticket sign-in](docs/diagrams/export/soar-servicenow-oidc-Ticket-sign-in.svg) | How `ticket-servicenow` signs in with no secret, what ServiceNow trusts, what fences the identity, and who sets up each part. |
+| [Permissions](docs/diagrams/export/soar-servicenow-oidc-Permissions.svg) | Every role assignment the stack makes: who holds it, and at which scope. |

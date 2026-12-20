@@ -188,10 +188,13 @@ ci: check lint scan gate test test-scripts test-app pwsh-analyze secrets dashes
 rebrand *args:
     python3 scripts/rebrand.py "$@"
 
-# Export every page of docs/diagrams/*.drawio as an SVG GitHub shows, into docs/diagrams/export, with the diagram embedded so draw.io still opens it. Edit a .drawio in draw.io, then run this.
+# Export every page of each diagram (the repository's in docs/diagrams, and each stack's in stacks/<stack>/docs/diagrams) as an SVG GitHub shows, into the export folder beside it, with the diagram embedded so draw.io still opens it. Edit a .drawio in draw.io, then run this.
 [group('make it yours')]
 diagrams:
-    {{ container }} run --rm -v "{{ justfile_directory() }}/docs/diagrams:/data:Z" -w /data {{ drawio_export }} --format svg --output export --embed-diagram --embed-svg-images --embed-svg-fonts false --border 10 .
+    for dir in docs/diagrams stacks/*/docs/diagrams; do \
+      [ -d "$dir" ] || continue; \
+      {{ container }} run --rm -v "{{ justfile_directory() }}/$dir:/data:Z" -w /data {{ drawio_export }} --format svg --output export --embed-diagram --embed-svg-images --embed-svg-fonts false --border 10 . || exit 1; \
+    done
 
 # Remove what the recipes and Terraform leave behind: .terraform folders, plan files, rendered definitions and Python caches. State and lock files are kept.
 [group('make it yours')]

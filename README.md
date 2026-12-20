@@ -394,6 +394,17 @@ with the diagram embedded, which GitHub shows and draw.io still opens.
 | [Ticket sign-in](docs/diagrams/export/soc-accelerator-Ticket-sign-in.svg) | How a ticket Logic App signs in with no secret, what keeps its identity in place, and why it can touch nothing in Azure. |
 | [Stacks](docs/diagrams/export/soc-accelerator-Stacks.svg) | The stacks of one environment, the order they run in, the SOAR stacks to choose from, and the two tiers. |
 
+Each stack also has pages of its own, drawn from that stack's code, in its `docs/diagrams` folder and
+shown in its README. `just diagrams` exports them along with these.
+
+| Stack | Its pages |
+| --- | --- |
+| [01-platform](stacks/01-platform/README.md) | What the platform builds and what the other stacks take from it, who may reach the ledger, and how a row reaches `SocIncidents_CL`. |
+| [02-content](stacks/02-content/README.md) | The Sentinel content and what is on by default, and how a role assignment becomes an incident. |
+| [03-observability](stacks/03-observability/README.md) | What raises each alert and where it goes, the dashboard section by section, and its Logic Apps section row by row. |
+| [soar-servicenow-oidc](stacks/soar-servicenow-oidc/README.md) | The SOAR with ServiceNow: what it builds, one incident to a ticket, the responders, sync and sweep, the sign-in, and every role it grants. |
+| [soar-jira](stacks/soar-jira/README.md) | The same six pages for the SOAR with Jira. |
+
 ## Layout
 
 ```text

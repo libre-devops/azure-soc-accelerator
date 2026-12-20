@@ -24,7 +24,7 @@ itself, so the only question left is who may call the app. That is answered with
 4. Only then does it read the request. It carries it out in Jira as the app itself, with the scopes
    `read:jira-work` and `write:jira-work` and nothing more.
 
-The identity is a user-assigned managed identity (`id-<short>-<loc>-<env>-002`), not the Logic App's
+The identity is a user-assigned managed identity (`id-<short>-<loc>-<env>-001`), not the Logic App's
 own, and each ticket system has one of its own. The app is told which object id to answer, and a
 Logic App's own identity gets a new object id whenever the Logic App is recreated, which would lock
 it out without anyone noticing until a ticket failed. The identity holds no Azure role at all.

@@ -9,6 +9,28 @@ Everything is built by [modules/soar](../../modules/soar/README.md), which has t
 This stack finds what `01-platform` made, by name, in `upstream.tf`, names everything, and hands the
 module the Jira settings.
 
+What the stack builds, what it uses from `01-platform`, and where the issues go:
+
+![Libre DevOps - SOAR with Jira Diagram](docs/diagrams/export/soar-jira-Overview.svg)
+
+## How it works
+
+An automation rule runs the dispatcher on each new incident, which claims it on the ledger and calls
+the responder for its product, and the responder builds the ticket and has `ticket-jira` find or
+create the issue through the Forge app:
+
+![Libre DevOps - SOAR with Jira Incident to Ticket Diagram](docs/diagrams/export/soar-jira-Incident-to-ticket.svg)
+
+Each responder takes the products its route names, lowest priority first, and adds its own sections
+to the issue; `responder-default` takes everything else:
+
+![Libre DevOps - SOAR with Jira Responders Diagram](docs/diagrams/export/soar-jira-Responders.svg)
+
+Once the issue exists, a change of status or severity reaches it through `sync`, and the sweep
+drives any incident whose issue is missing or out of step:
+
+![Libre DevOps - SOAR with Jira Sync and Sweep Diagram](docs/diagrams/export/soar-jira-Sync-and-sweep.svg)
+
 ## What it needs
 
 [docs/jira.md](../../docs/jira.md) sets the app and the site up, in order. The stack needs three
@@ -24,10 +46,19 @@ Everything else has a default. The Jira ones (`jira_issue_type`, `jira_priority_
 the statuses and the resolution) are described in `variables.tf` and in the guide; a value left
 unset takes the module's own default.
 
+`ticket-jira` signs in to the Forge app as the ticket identity, which is fenced to Logic Apps in its
+own region and holds no Azure role:
+
+![Libre DevOps - SOAR with Jira Sign-in Diagram](docs/diagrams/export/soar-jira-Ticket-sign-in.svg)
+
 Microsoft's UnifiedActions service principal, which the Defender portal's newer permission model
 for playbooks works through, has to be in the tenant before the first apply. Some tenants have it
 already; `just defender-unified-actions` adds it where it is missing, run once by an admin. See
 [docs/defender.md](../../docs/defender.md). `defender_unified_actions = false` leaves its role out.
+
+Every role the stack grants, to whom, and at which scope:
+
+![Libre DevOps - SOAR with Jira Permissions Diagram](docs/diagrams/export/soar-jira-Permissions.svg)
 
 ## Applying it
 
@@ -50,3 +81,18 @@ An environment has one SOAR stack at a time: the SOAR stacks give their resource
 | `workflow_names`, `workflow_ids` | The Logic Apps. |
 | `automation_rule_ids` | The rules that run the dispatcher. |
 | `resource_group_name`, `resource_group_id` | Where it all is. |
+
+## Diagrams
+
+The pages are draw.io's, in [docs/diagrams/soar-jira.drawio](docs/diagrams/soar-jira.drawio).
+Edit the file in draw.io, then `just diagrams` exports each page to `docs/diagrams/export` as an SVG
+with the diagram embedded, which GitHub shows and draw.io still opens.
+
+| Page | What it shows |
+| --- | --- |
+| [Overview](docs/diagrams/export/soar-jira-Overview.svg) | What the stack builds in the SOAR resource group and the workspace, what it uses from `01-platform`, and where the issues go. |
+| [Incident to ticket](docs/diagrams/export/soar-jira-Incident-to-ticket.svg) | One incident to a Jira issue, call by call, and what the dispatcher decides. |
+| [Responders](docs/diagrams/export/soar-jira-Responders.svg) | Which responder takes which product, in what order, and what each adds to the issue. |
+| [Sync and sweep](docs/diagrams/export/soar-jira-Sync-and-sweep.svg) | How a change to the incident reaches the issue, what `sync` tells Jira, and how the sweep finds what was missed. |
+| [Ticket sign-in](docs/diagrams/export/soar-jira-Ticket-sign-in.svg) | How `ticket-jira` signs in to the Forge app with no secret, what the app checks, what fences the identity, and who sets up each part. |
+| [Permissions](docs/diagrams/export/soar-jira-Permissions.svg) | Every role assignment the stack makes: who holds it, and at which scope. |
