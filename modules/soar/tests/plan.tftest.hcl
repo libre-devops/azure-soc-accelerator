@@ -184,6 +184,22 @@ run "a_tenant_without_unified_actions_stops_the_plan" {
   expect_failures = [data.azuread_service_principals.unified_actions]
 }
 
+# A timer with no start time fires as its workflow is created, before the workflow's identity holds
+# a role. The sweep's first run waits one interval from the plan, and the plan already shows when.
+run "the_sweep_first_runs_one_interval_after_it_is_deployed" {
+  command = plan
+
+  assert {
+    condition     = jsondecode(module.definitions.workflows["logic-ldo-uks-default-sweep"].definition).triggers.Recurrence.recurrence.startTime == timeadd(plantimestamp(), "15m")
+    error_message = "The sweep's timer should start one interval (15 minutes by default) after the plan, and the plan should know when."
+  }
+
+  assert {
+    condition     = can(regex("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$", jsondecode(module.definitions.workflows["logic-ldo-uks-default-sweep"].definition).triggers.Recurrence.recurrence.startTime))
+    error_message = "The sweep's start time should be UTC with no fraction of a second, the form a Recurrence trigger takes without a time zone."
+  }
+}
+
 run "the_sweep_must_leave_a_run_in_progress_alone" {
   command = plan
 

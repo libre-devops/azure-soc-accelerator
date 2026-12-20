@@ -82,6 +82,7 @@ module "workflows" {
   sweep = {
     enabled          = true
     interval_minutes = 15
+    start_time       = "2026-01-01T00:00:00Z"
     lookback_days    = 7
     grace_minutes    = 20
     batch_size       = 20

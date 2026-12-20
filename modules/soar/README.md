@@ -119,7 +119,9 @@ history expires and cannot be queried; the table can.
 - The sweep runs every `sweep.interval_minutes`. It reads Sentinel's own record of its incidents,
   so it finds an incident no Logic App ever ran for, one whose run failed, and one whose status or
   severity no longer matches what the ticket was told. It sends each through the dispatcher, at most
-  `sweep.batch_size` a run, oldest first.
+  `sweep.batch_size` a run, oldest first. Its first run is one interval after it is first deployed:
+  a timer with no start time fires the moment its Logic App is created, before the Logic App's own
+  identity holds any role, and that run is refused.
 
 ## Adding a product
 

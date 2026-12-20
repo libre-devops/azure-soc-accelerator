@@ -27,10 +27,11 @@
   "triggers": {
     "Recurrence": {
       "type": "Recurrence",
-      "description": "The sweep is the safety net under the automation rules: on a timer it asks Sentinel's own record which incidents have no ticket, or a ticket that is out of step, and drives each through the dispatcher again. It decides nothing itself, so a swept incident takes exactly the path a new one does.",
+      "description": "The sweep is the safety net under the automation rules: on a timer it asks Sentinel's own record which incidents have no ticket, or a ticket that is out of step, and drives each through the dispatcher again. It decides nothing itself, so a swept incident takes exactly the path a new one does. The start time is one interval after the sweep was first deployed: a timer with none fires as the workflow is created, before its identity has any role, and that first run is refused.",
       "recurrence": {
         "frequency": "Minute",
-        "interval": ${interval_minutes}
+        "interval": ${interval_minutes},
+        "startTime": "${start_time}"
       }
     }
   },

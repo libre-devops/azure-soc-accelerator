@@ -313,7 +313,8 @@ variable "sweep" {
     Settings for the sweep, the timer that finds incidents whose ticket is missing or out of step and
     drives them through the dispatcher again.
       enabled           Whether the timer runs.
-      interval_minutes  How often it runs.
+      interval_minutes  How often it runs. The first run is one interval after the sweep is first
+                        deployed, once its identity holds its roles.
       lookback_days     How far back it reads incidents.
       grace_minutes     How long an incident may sit after its last change before the sweep drives it.
                         Keep it longer than claim_stale_minutes, so a run in progress is left alone.

@@ -191,6 +191,7 @@ locals {
 
   sweep_definition = templatefile("${path.module}/templates/sweep.json.tftpl", {
     interval_minutes = var.sweep.interval_minutes
+    start_time       = var.sweep.start_time
   })
 }
 

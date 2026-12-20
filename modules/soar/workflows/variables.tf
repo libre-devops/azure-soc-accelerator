@@ -167,6 +167,9 @@ variable "sweep" {
     Settings for the sweep.
       enabled           Whether the sweep's timer runs.
       interval_minutes  How often it runs.
+      start_time        When the timer first fires, as yyyy-MM-ddTHH:mm:ssZ. A timer with no start
+                        time fires the moment its workflow is created, before the workflow's own
+                        identity can have been given a role, so that run is refused.
       lookback_days     How far back it reads incidents.
       grace_minutes     How long an incident may sit after its last change before the sweep drives it.
       batch_size        The most incidents one sweep drives.
@@ -174,10 +177,16 @@ variable "sweep" {
   type = object({
     enabled          = bool
     interval_minutes = number
+    start_time       = string
     lookback_days    = number
     grace_minutes    = number
     batch_size       = number
   })
+
+  validation {
+    condition     = can(regex("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$", var.sweep.start_time))
+    error_message = "sweep.start_time must be a UTC time with no fraction of a second, such as 2026-01-01T00:00:00Z: the form a Recurrence trigger takes without a time zone."
+  }
 }
 
 variable "tenant_id" {
