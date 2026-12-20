@@ -128,6 +128,13 @@ because an estate that does not use one already cannot simply turn it on. It cha
 network that shares its DNS reaches Azure Monitor, so it joins a scope the estate already has, or
 stays off.
 
+The enterprise tier, on the same frame as the overview above so the two compare at a glance: the
+same platform, with the SOAR on Logic App Standard in an External App Service Environment, the
+ledger and the Logic Apps' storage on private endpoints, and the ticket Logic Apps in an app of
+their own that only the SOAR app reaches. It is a design, not built yet.
+
+![Libre DevOps - SOC Enterprise Tier Diagram](docs/diagrams/export/soc-accelerator-Enterprise-tier.svg)
+
 ## The network boundary
 
 No resource in the platform takes a key: every caller signs in with Microsoft Entra ID. The Sentinel
@@ -345,7 +352,8 @@ with the diagram embedded, which GitHub shows and draw.io still opens.
 
 | Page | What it shows |
 | --- | --- |
-| [SOC Accelerator](docs/diagrams/export/soc-accelerator-SOC-Accelerator.svg) | What each stack builds, where it sits, and the paths between them. |
+| [SOC Accelerator](docs/diagrams/export/soc-accelerator-SOC-Accelerator.svg) | What each stack builds in the get-started tier, where it sits, and the paths between them. |
+| [Enterprise tier](docs/diagrams/export/soc-accelerator-Enterprise-tier.svg) | The same view for the enterprise tier: the SOAR on Logic App Standard in an App Service Environment, and its private endpoints. Design, not built yet. |
 | [Incident to ticket](docs/diagrams/export/soc-accelerator-Incident-to-ticket.svg) | What happens to one incident, in order, and what the dispatcher decides. |
 | [Network boundary](docs/diagrams/export/soc-accelerator-Network-boundary.svg) | What reaches the get-started tier, and what is refused. |
 | [Enterprise ingress](docs/diagrams/export/soc-accelerator-Enterprise-ingress.svg) | What can reach the SOAR on an App Service Environment, and where everything else is refused. Design, not built yet. |
