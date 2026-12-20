@@ -7,20 +7,36 @@
 // The rule runs every hour over the last two hours and keeps only events that arrived in the last
 // hour. Reading two hours lets a late-arriving event still be seen, and filtering on arrival time
 // stops an event from alerting twice.
+//
+// One role assignment write logs two rows. The Start row carries the request: who is given which
+// role. The Success row carries neither the request nor the response. The rule alerts on the Success
+// row, so only an assignment that took effect alerts, and reads the request from the Start row of
+// the same role assignment. The rows are paired on the role assignment's own id, because a Terraform
+// run sends every request under one correlation id.
 let approved_deployers = _GetWatchlist('wl-approved-deployers')
     | project Approved = tolower(tostring(SearchKey));
+// The whole two hours is read here, so a Start row that arrived before the last hour is still found.
+// The request body's property names arrive in either case, so read both.
+let requests = AzureActivity
+    | where OperationNameValue =~ "Microsoft.Authorization/roleAssignments/write"
+    | where ActivityStatusValue =~ "Start"
+    | extend RequestBody = parse_json(tostring(parse_json(Properties).requestbody))
+    | extend
+        RoleAssignmentId = tolower(_ResourceId),
+        PrincipalId = tostring(coalesce(RequestBody.properties.principalId, RequestBody.Properties.PrincipalId)),
+        PrincipalType = tostring(coalesce(RequestBody.properties.principalType, RequestBody.Properties.PrincipalType)),
+        RoleDefinitionId = tostring(coalesce(RequestBody.properties.roleDefinitionId, RequestBody.Properties.RoleDefinitionId))
+    | summarize arg_max(TimeGenerated, PrincipalId, PrincipalType, RoleDefinitionId) by RoleAssignmentId
+    | project-away TimeGenerated;
 AzureActivity
 | where ingestion_time() > ago(1h)
 | where OperationNameValue =~ "Microsoft.Authorization/roleAssignments/write"
 | where ActivityStatusValue in~ ("Success", "Succeeded")
 | where tolower(Caller) !in (approved_deployers)
-// The request body carries who was given which role at which scope. Its property names arrive in
-// either case, so read both.
-| extend RequestBody = parse_json(tostring(parse_json(Properties).requestbody))
-| extend
-    PrincipalId = tostring(coalesce(RequestBody.properties.principalId, RequestBody.Properties.PrincipalId)),
-    PrincipalType = tostring(coalesce(RequestBody.properties.principalType, RequestBody.Properties.PrincipalType)),
-    RoleDefinitionId = tostring(coalesce(RequestBody.properties.roleDefinitionId, RequestBody.Properties.RoleDefinitionId))
+| extend RoleAssignmentId = tolower(_ResourceId)
+// Left outer, so an assignment whose Start row is missing still alerts, with the principal and the
+// role left empty, rather than being dropped.
+| join kind=leftouter requests on RoleAssignmentId
 // A person appears as a sign-in name, a service principal or managed identity as an object id.
 | extend
     CallerName = iif(Caller has "@", tostring(split(Caller, "@")[0]), ""),
