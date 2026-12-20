@@ -1,0 +1,99 @@
+{
+  "Filter_-_Mail_messages": {
+    "type": "Query",
+    "description": "The incident's mail messages.",
+    "inputs": {
+      "from": "@coalesce(triggerBody()?['incident']?['properties']?['relatedEntities'], json('[]'))",
+      "where": "@equals(toLower(coalesce(item()?['kind'], '')), 'mailmessage')"
+    },
+    "runAfter": {}
+  },
+  "Select_-_Mail_message_lines": {
+    "type": "Select",
+    "description": "One line per mail message: sender, recipient, subject and what was done with it.",
+    "inputs": {
+      "from": "@body('Filter_-_Mail_messages')",
+      "select": "@concat('From ', coalesce(item()?['properties']?['sender'], item()?['properties']?['p2Sender'], 'an unknown sender'), ' to ', coalesce(item()?['properties']?['recipient'], 'an unknown recipient'), if(empty(coalesce(item()?['properties']?['subject'], '')), '', concat(' | ', coalesce(item()?['properties']?['subject'], ''))), if(empty(coalesce(item()?['properties']?['deliveryAction'], '')), '', concat(' | ', coalesce(item()?['properties']?['deliveryAction'], ''))))"
+    },
+    "runAfter": {
+      "Filter_-_Mail_messages": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Filter_-_Mailboxes": {
+    "type": "Query",
+    "description": "The incident's mailboxes.",
+    "inputs": {
+      "from": "@coalesce(triggerBody()?['incident']?['properties']?['relatedEntities'], json('[]'))",
+      "where": "@equals(toLower(coalesce(item()?['kind'], '')), 'mailbox')"
+    },
+    "runAfter": {
+      "Select_-_Mail_message_lines": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Select_-_Mailbox_lines": {
+    "type": "Select",
+    "description": "One line per mailbox: its address.",
+    "inputs": {
+      "from": "@body('Filter_-_Mailboxes')",
+      "select": "@coalesce(item()?['properties']?['mailboxPrimaryAddress'], item()?['properties']?['friendlyName'], item()?['properties']?['upn'], 'unnamed mailbox')"
+    },
+    "runAfter": {
+      "Filter_-_Mailboxes": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Filter_-_URLs": {
+    "type": "Query",
+    "description": "The incident's URLs.",
+    "inputs": {
+      "from": "@coalesce(triggerBody()?['incident']?['properties']?['relatedEntities'], json('[]'))",
+      "where": "@equals(toLower(coalesce(item()?['kind'], '')), 'url')"
+    },
+    "runAfter": {
+      "Select_-_Mailbox_lines": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Select_-_URL_lines": {
+    "type": "Select",
+    "description": "One line per URL, written so that it cannot be followed by a click from the ticket: http becomes hxxp and each dot is bracketed.",
+    "inputs": {
+      "from": "@body('Filter_-_URLs')",
+      "select": "@replace(replace(coalesce(item()?['properties']?['url'], item()?['properties']?['friendlyName'], 'unknown URL'), 'http', 'hxxp'), '.', '[.]')"
+    },
+    "runAfter": {
+      "Filter_-_URLs": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Compose_-_Product_sections": {
+    "type": "Compose",
+    "description": "The sections this responder adds to the ticket. Every responder's enrichment ends with a step of this name that gives a list of sections, each a heading and its lines: that is the whole contract between a product and the rest of the responder. A section with no lines is left out of the ticket.",
+    "inputs": [
+      {
+        "heading": "Mail messages",
+        "lines": "@body('Select_-_Mail_message_lines')"
+      },
+      {
+        "heading": "Mailboxes",
+        "lines": "@body('Select_-_Mailbox_lines')"
+      },
+      {
+        "heading": "URLs (made safe)",
+        "lines": "@body('Select_-_URL_lines')"
+      }
+    ],
+    "runAfter": {
+      "Select_-_URL_lines": [
+        "Succeeded"
+      ]
+    }
+  }
+}

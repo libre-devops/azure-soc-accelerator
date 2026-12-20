@@ -1,0 +1,43 @@
+// Incidents whose ticket is missing or out of step with the incident, for the sweep to drive
+// through the dispatcher again. It reads Sentinel's own record of its incidents, so it finds an incident
+// even when no Logic App ran for it at all.
+//
+// An incident is returned when it is not closed and no row says it was dealt with, or when its
+// status or severity differs from what the latest such row says the ticket was told. The rows that
+// count as dealt with are opened, noted, closed, skipped and linked. A duplicate row does not
+// count: it only says another run held the incident at the time.
+//
+// Lookback bounds how far back incidents are read. Grace is how long an incident may sit after its
+// last change before it counts, so the dispatcher and the responder have time to finish. Batch caps how many
+// incidents one sweep drives, oldest first. The stack sets all three from its variables; the values
+// here are its defaults, so the query also runs as it stands in Log Analytics.
+//
+// SecurityIncident gains a row each time an incident changes, so the latest row per incident holds
+// its current state. The empty datatables give each union a typed leg, so the query returns no rows
+// rather than an error while either table has no rows yet.
+let Lookback = 7d;
+let Grace = 20m;
+let Batch = 20;
+let Incidents = union isfuzzy=true
+    (datatable (TimeGenerated: datetime, IncidentName: string, IncidentNumber: int, ProviderIncidentId: string, Severity: string, Status: string, LastModifiedTime: datetime) []),
+    (SecurityIncident)
+    | where TimeGenerated > ago(Lookback) and isnotempty(IncidentName)
+    | summarize arg_max(TimeGenerated, IncidentNumber, ProviderIncidentId, Severity, Status, LastModifiedTime) by IncidentName
+    | where LastModifiedTime < ago(Grace);
+let Told = union isfuzzy=true
+    (datatable (TimeGenerated: datetime, CorrelationId: string, Stage: string, Severity: string, Status: string) []),
+    (SocIncidents_CL)
+    | where TimeGenerated > ago(Lookback) and isnotempty(CorrelationId)
+    | where Stage in ("opened", "noted", "closed", "skipped", "linked")
+    | summarize arg_max(TimeGenerated, Severity, Status) by CorrelationId
+    | project CorrelationId, ToldSeverity = Severity, ToldStatus = Status;
+Incidents
+| join kind=leftouter Told on $left.IncidentName == $right.CorrelationId
+| extend Reason = case(
+    isempty(CorrelationId) and Status != "Closed", "The incident has no ticket",
+    isnotempty(CorrelationId) and Status != ToldStatus, strcat("The incident's status is ", Status, " and its ticket was last told ", ToldStatus),
+    isnotempty(CorrelationId) and Severity != ToldSeverity, strcat("The incident's severity is ", Severity, " and its ticket was last told ", ToldSeverity),
+    "")
+| where isnotempty(Reason)
+| top Batch by LastModifiedTime asc
+| project Incident = bag_pack("correlationId", IncidentName, "incidentNumber", IncidentNumber, "providerIncidentId", ProviderIncidentId, "severity", Severity, "status", Status, "reason", Reason)

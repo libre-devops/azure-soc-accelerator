@@ -1,0 +1,14 @@
+// Steps that wrote a "failed" row, by the Logic App that wrote it and the reason it gave: how often,
+// for how many incidents, and when last. A Logic App writes this row when it catches a failure it
+// cannot recover from, so each line here is a known failure with its own words in Detail.
+//
+// The empty datatable gives the union a typed leg, so the query returns no rows rather than an error
+// while SocIncidents_CL has no rows yet.
+let SocIncidents = union isfuzzy=true
+    (datatable (TimeGenerated: datetime, CorrelationId: string, Stage: string, Workflow: string, Detail: string) []),
+    (SocIncidents_CL);
+SocIncidents
+| where Stage == "failed"
+| extend Workflow = iff(isempty(Workflow), "no workflow", Workflow), Detail = iff(isempty(Detail), "no detail", Detail)
+| summarize Failures = count(), Incidents = dcount(CorrelationId), LastFailure = max(TimeGenerated) by Workflow, Detail
+| order by Workflow asc, LastFailure desc

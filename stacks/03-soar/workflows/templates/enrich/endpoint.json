@@ -1,0 +1,159 @@
+{
+  "Filter_-_Hosts": {
+    "type": "Query",
+    "description": "The incident's devices.",
+    "inputs": {
+      "from": "@coalesce(triggerBody()?['incident']?['properties']?['relatedEntities'], json('[]'))",
+      "where": "@equals(toLower(coalesce(item()?['kind'], '')), 'host')"
+    },
+    "runAfter": {}
+  },
+  "Select_-_Host_lines": {
+    "type": "Select",
+    "description": "One line per device: its name, and its full name when the incident carries the domain.",
+    "inputs": {
+      "from": "@body('Filter_-_Hosts')",
+      "select": "@concat(coalesce(item()?['properties']?['friendlyName'], item()?['properties']?['hostName'], 'unnamed host'), if(empty(coalesce(item()?['properties']?['dnsDomain'], '')), '', concat(' | ', coalesce(item()?['properties']?['hostName'], ''), '.', coalesce(item()?['properties']?['dnsDomain'], ''))))"
+    },
+    "runAfter": {
+      "Filter_-_Hosts": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Filter_-_Accounts": {
+    "type": "Query",
+    "description": "The incident's accounts.",
+    "inputs": {
+      "from": "@coalesce(triggerBody()?['incident']?['properties']?['relatedEntities'], json('[]'))",
+      "where": "@equals(toLower(coalesce(item()?['kind'], '')), 'account')"
+    },
+    "runAfter": {
+      "Select_-_Host_lines": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Select_-_Account_lines": {
+    "type": "Select",
+    "description": "One line per account: its name, its sign-in name when the incident carries one, and its directory object id.",
+    "inputs": {
+      "from": "@body('Filter_-_Accounts')",
+      "select": "@concat(coalesce(item()?['properties']?['friendlyName'], item()?['properties']?['accountName'], 'unnamed account'), if(empty(coalesce(item()?['properties']?['upnSuffix'], '')), '', concat(' | ', coalesce(item()?['properties']?['accountName'], ''), '@', coalesce(item()?['properties']?['upnSuffix'], ''))), if(empty(coalesce(item()?['properties']?['aadUserId'], '')), '', concat(' | object id ', coalesce(item()?['properties']?['aadUserId'], ''))))"
+    },
+    "runAfter": {
+      "Filter_-_Accounts": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Filter_-_Files": {
+    "type": "Query",
+    "description": "The incident's files.",
+    "inputs": {
+      "from": "@coalesce(triggerBody()?['incident']?['properties']?['relatedEntities'], json('[]'))",
+      "where": "@equals(toLower(coalesce(item()?['kind'], '')), 'file')"
+    },
+    "runAfter": {
+      "Select_-_Account_lines": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Select_-_File_lines": {
+    "type": "Select",
+    "description": "One line per file: its name and the folder it was in.",
+    "inputs": {
+      "from": "@body('Filter_-_Files')",
+      "select": "@concat(coalesce(item()?['properties']?['friendlyName'], item()?['properties']?['fileName'], 'unnamed file'), if(empty(coalesce(item()?['properties']?['directory'], '')), '', concat(' | ', coalesce(item()?['properties']?['directory'], ''))))"
+    },
+    "runAfter": {
+      "Filter_-_Files": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Filter_-_File_hashes": {
+    "type": "Query",
+    "description": "The incident's file hashes.",
+    "inputs": {
+      "from": "@coalesce(triggerBody()?['incident']?['properties']?['relatedEntities'], json('[]'))",
+      "where": "@equals(toLower(coalesce(item()?['kind'], '')), 'filehash')"
+    },
+    "runAfter": {
+      "Select_-_File_lines": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Select_-_File_hash_lines": {
+    "type": "Select",
+    "description": "One line per file hash: the algorithm and the value.",
+    "inputs": {
+      "from": "@body('Filter_-_File_hashes')",
+      "select": "@concat(coalesce(item()?['properties']?['algorithm'], 'hash'), ': ', coalesce(item()?['properties']?['hashValue'], item()?['properties']?['friendlyName'], 'unknown'))"
+    },
+    "runAfter": {
+      "Filter_-_File_hashes": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Filter_-_Processes": {
+    "type": "Query",
+    "description": "The incident's processes.",
+    "inputs": {
+      "from": "@coalesce(triggerBody()?['incident']?['properties']?['relatedEntities'], json('[]'))",
+      "where": "@equals(toLower(coalesce(item()?['kind'], '')), 'process')"
+    },
+    "runAfter": {
+      "Select_-_File_hash_lines": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Select_-_Process_lines": {
+    "type": "Select",
+    "description": "One line per process: its command line.",
+    "inputs": {
+      "from": "@body('Filter_-_Processes')",
+      "select": "@coalesce(item()?['properties']?['commandLine'], item()?['properties']?['friendlyName'], 'unnamed process')"
+    },
+    "runAfter": {
+      "Filter_-_Processes": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Compose_-_Product_sections": {
+    "type": "Compose",
+    "description": "The sections this responder adds to the ticket. Every responder's enrichment ends with a step of this name that gives a list of sections, each a heading and its lines: that is the whole contract between a product and the rest of the responder. A section with no lines is left out of the ticket.",
+    "inputs": [
+      {
+        "heading": "Devices",
+        "lines": "@body('Select_-_Host_lines')"
+      },
+      {
+        "heading": "Accounts",
+        "lines": "@body('Select_-_Account_lines')"
+      },
+      {
+        "heading": "Files",
+        "lines": "@body('Select_-_File_lines')"
+      },
+      {
+        "heading": "File hashes",
+        "lines": "@body('Select_-_File_hash_lines')"
+      },
+      {
+        "heading": "Processes",
+        "lines": "@body('Select_-_Process_lines')"
+      }
+    ],
+    "runAfter": {
+      "Select_-_Process_lines": [
+        "Succeeded"
+      ]
+    }
+  }
+}

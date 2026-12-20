@@ -1,0 +1,6 @@
+# Who reviews what. In your own organisation, name a team here (for example @your-org/soc-platform)
+# and protect main so a pull request needs its review.
+*                @craigthackerx
+/stacks/         @craigthackerx
+/apps/           @craigthackerx
+/.github/        @craigthackerx

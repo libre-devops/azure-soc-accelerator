@@ -1,0 +1,12 @@
+# Secret scanning: gitleaks' default rules. Keep any allowance narrow, so a real secret beside one is
+# still caught.
+title = "azure-soc-accelerator"
+
+[extend]
+useDefault = true
+
+# What terraform init downloads into each stack: the providers and the module sources. Git ignores
+# it, so it is never committed, but `just secrets` scans the working tree, where it is.
+[[allowlists]]
+description = "Terraform's working directory"
+paths = ['''(^|/)\.terraform/''']

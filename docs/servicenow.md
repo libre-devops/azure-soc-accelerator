@@ -1,0 +1,195 @@
+# Connecting ServiceNow
+
+`ticket-servicenow`, the one Logic App that knows ServiceNow, calls the ServiceNow Table API as a
+managed identity. ServiceNow checks the token Microsoft Entra ID signed and runs the call as the
+ServiceNow user that identity is mapped to. No password, client secret or connection is stored on
+either side, so there is nothing to rotate and nothing to leak.
+
+Setting that up takes one app registration in Microsoft Entra ID, and two records, one user and one
+role in ServiceNow. `scripts/servicenow_setup.py` writes the ServiceNow side.
+
+## How the sign-in works
+
+1. `ticket-servicenow` asks Microsoft Entra ID for a token for the audience: an app registration
+   that stands for the ServiceNow instance and does nothing else.
+2. It sends the token to the Table API as a bearer token.
+3. ServiceNow fetches the tenant's signing keys, checks the token's signature, issuer and audience,
+   reads its `oid` claim (the identity's object id), and finds the user whose user ID is that value.
+4. The call runs as that user, with that user's roles and nothing more.
+
+The identity is a user-assigned managed identity (`id-<short>-<loc>-<env>-001`), not the Logic App's
+own. ServiceNow maps an object id to a user, and a Logic App's own identity gets a new object id
+whenever the Logic App is recreated, which would break the mapping without anyone noticing until a
+ticket failed. It holds no Azure role at all.
+
+## What you need
+
+- A ServiceNow instance you administer. A Personal Developer Instance is enough to try it; one that
+  has gone to sleep has to be woken in the developer portal first.
+- If tickets go to `sn_si_incident`, the default: the Security Incident Response application
+  installed on the instance. The table does not exist until it is. Install it from System
+  Definition > Plugins, and leave the demo data out, so that every record on the queue is one the
+  Logic Apps raised. To raise ordinary incidents instead, set `servicenow_table = "incident"`.
+- The Azure CLI, signed in as someone who may create an app registration.
+- Python 3, for the setup script. It uses the standard library only.
+- `jq`, to read one value out of a Terraform output.
+
+## 1. Create the audience
+
+The app registration has no secret, no redirect address and no permissions. It exists so that a
+token can be issued for it.
+
+```sh
+app_id=$(az ad app create --display-name "ServiceNow inbound (dev)" \
+  --sign-in-audience AzureADMyOrg --query appId --output tsv)
+
+az ad app update --id "$app_id" --identifier-uris "api://$app_id"
+
+az rest --method PATCH \
+  --uri "https://graph.microsoft.com/v1.0/applications(appId='$app_id')" \
+  --headers "Content-Type=application/json" \
+  --body '{"api":{"requestedAccessTokenVersion":2}}'
+
+az ad sp create --id "$app_id"
+echo "$app_id"
+```
+
+Two of those lines are easy to leave out, and each one stops every call:
+
+- **Version 2 tokens.** Their issuer is `https://login.microsoftonline.com/<tenant id>/v2.0` and
+  their audience is the application id, the two values ServiceNow is given below. A version 1 token
+  carries a different issuer and audience, and ServiceNow refuses it.
+- **The service principal.** Until `az ad sp create` has run, Microsoft Entra ID has nothing in the
+  tenant to issue a token for.
+
+Keep the application id: it is the audience.
+
+## 2. Apply the SOAR stack
+
+`stacks/03-soar` needs two values from you:
+
+```hcl
+servicenow_instance_url = "https://example.service-now.com"
+servicenow_audience     = "api://<application id>"
+```
+
+Setting `servicenow_instance_url` is what makes ServiceNow part of the deployment. Applying the
+stack creates ServiceNow's ticket identity. Its object id is the value ServiceNow maps to a user
+(`jq` reads it out of the output, which holds one for each ticket system):
+
+```sh
+object_id=$(terraform -chdir=stacks/03-soar output -json ticket_identity_principal_ids \
+  | jq -r .servicenow)
+echo "$object_id"
+```
+
+## 3. Set ServiceNow up
+
+```sh
+python3 scripts/servicenow_setup.py \
+  --instance-url "https://example.service-now.com" \
+  --tenant-id "$(az account show --query tenantId --output tsv)" \
+  --audience-client-id "$app_id" \
+  --identity-object-id "$object_id"
+```
+
+It signs in as `admin` (or `--username`, or `SERVICENOW_USERNAME`) and asks for the password without
+showing it, unless `SERVICENOW_PASSWORD` holds it. The password goes to the instance over HTTPS and
+nowhere else: the script refuses an address that is not HTTPS, and refuses to follow a redirect.
+`--dry-run` prints what it would write and calls nothing. It can be run again at any time: each
+record is looked up first and updated in place.
+
+What it writes, should you prefer to make the records by hand:
+
+| Record | Table | Settings that matter |
+| --- | --- | --- |
+| OIDC provider configuration | `oidc_provider_configuration` | `oidc_url`: `https://login.microsoftonline.com/<tenant id>/v2.0/.well-known/openid-configuration`. `issuer_uri`: the same address up to `/v2.0`. `user_claim`: `oid`. `user_field`: `user_name`. `enable_jti_verification`: `false`. `jti_claim`: `uti`. |
+| OIDC entity | `oauth_oidc_entity` | `client_id`: the application id from step 1. `type`: `oauth_provider`. `token_format`: `jwt`. `oidc_provider_configuration`: the record above. |
+| User | `sys_user` | `user_name`: the ticket identity's object id. `web_service_access_only`: `true`. |
+| Role | `sys_user_has_role` | `sn_si.basic` for the user, or the roles you name with `--role`. |
+
+Three of those settings are not the ones you would guess:
+
+- **`token_format` is `jwt`.** An entity created through the API defaults to `opaque`, and an opaque
+  entity never tries to read the token: every call is answered 401, with nothing in the log about
+  OIDC.
+- **JTI verification is off.** It accepts each token once. A managed identity reuses its token
+  until the token expires, so with verification on the first call works and the second is refused
+  as a replay. The token is short-lived, signed and sent over TLS, and that is the protection.
+- **The role is `sn_si.basic`.** `sn_si.integration_user` reads like the right one and cannot create
+  a record in `sn_si_incident` through the Table API. For the `incident` table, pass the role your
+  instance uses for that, such as `--role itil`.
+
+Do not add the user to the assignment group. Membership makes Security Incident Response assign
+each new record to the user that created it. The group is set on the record instead:
+
+```hcl
+servicenow_field_defaults = {
+  assignment_group = "<sys_id of the group>"
+}
+```
+
+## 4. Check the field values
+
+The numbers behind a state or a severity belong to the instance, not to ServiceNow, so check them
+before the first ticket:
+
+```sh
+python3 scripts/servicenow_setup.py --instance-url "https://example.service-now.com" --show-choices
+```
+
+| Variable | Default | What it is |
+| --- | --- | --- |
+| `servicenow_severity_map` | High `1`, Medium `2`, Low `3`, Informational `3` | The value of the severity field for each Microsoft Sentinel severity. |
+| `servicenow_close_fields` | `{ state = "3" }` | What is set when the incident is closed. An instance that insists on a close code takes it here, as `close_code`. |
+| `servicenow_reopen_fields` | `{ state = "16" }` | What is set when a closed incident is opened again: Analysis, on a stock Security Incident Response. |
+| `servicenow_field_defaults` | `{}` | Set on every ticket that is created. A value for a choice field must be one the instance has, or ServiceNow leaves the field blank and says nothing. |
+| `servicenow_note_field`, `servicenow_close_note_field` | `work_notes`, `close_notes` | Where an update, and the closing note, are written. |
+
+`ticket-servicenow` closes a ticket with one update. An instance whose rules refuse a move straight
+to closed from some states refuses that update, and the refusal is recorded like any other failure:
+a `failed` row in `SocIncidents_CL` and a comment on the incident, each with ServiceNow's own
+message.
+
+## 5. Prove it
+
+Let an analytics rule raise an incident, or create one by hand in Microsoft Sentinel. Within a
+minute or two:
+
+- the incident has a comment with the ticket's number and a link to it;
+- the ticket's `correlation_id` is the incident's resource name, its description links back to the
+  incident, and `sys_created_by` is the ticket identity's object id;
+- `SocIncidents_CL` has rows for the incident ending in `opened`, with the ticket's number.
+
+One thing a first ticket does not show. `ticket-servicenow` looks for a ticket with the incident's
+correlation id before it creates one, which is what stops a run that picks up a half-finished
+attempt from raising a second ticket. That lookup is a query on `correlation_id`, and access
+controls that hide the field from the user make it come back empty, without an error. Check that
+the user's roles can read `correlation_id` on the table and filter on it. When the lookup does find
+a ticket, the `opened` row says so: its detail begins "The ticket already existed for this
+correlation id".
+
+## When it does not work
+
+A refused call fails the run. The reason ServiceNow gave is in the `failed` row in `SocIncidents_CL`
+and in a comment on the incident. ServiceNow's 401 says nothing about why, so the place to look is
+its own log (System Logs > System Log > All).
+
+| What you see | Why |
+| --- | --- |
+| 401, and nothing in the log about OIDC | The entity's `token_format` is not `jwt`. |
+| 401, and the log says the `jti` claim is required, or that a duplicate JTI was found | JTI verification is on. |
+| 401, and the log names the issuer or the audience | The app registration issues version 1 tokens, or the entity's `client_id` is not its application id. |
+| 401, and the token is accepted but no user is found | No user has the ticket identity's object id as its user ID. If the identity was recreated, run the setup script again with the new object id. |
+| A log line that names `kaa_wrapper_required` | A second validator that runs alongside the OIDC entity. It is not the cause: once the entity accepts the token, the call succeeds. |
+| 403 | ServiceNow accepted the token and found the user, and the user's roles do not allow the call. |
+| Microsoft Entra ID refuses to issue the token | The app registration has no service principal in this tenant, or `servicenow_audience` is not its `api://<application id>`. |
+| You cannot open a security incident as `admin` | Security Incident Response keeps its records from platform administrators. Give your own account `sn_si.admin`, then sign out and in again. |
+
+## Hardening
+
+- By default any identity in the tenant can ask for a token for the audience, and ServiceNow admits
+  only the object ids it has a user for. To close the first door as well, require assignment on the
+  app registration's service principal and assign the ticket identity an app role on it.
+- Use one app registration, and one ServiceNow user, for each environment, so a test instance never
+  trusts production's identity.

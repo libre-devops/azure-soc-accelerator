@@ -1,0 +1,112 @@
+# 04-observability
+
+The SOC's own health, watched from outside the Logic Apps. If a Logic App breaks, something that does
+not depend on a Logic App has to say so, so this stack builds two things that run in Azure itself:
+
+- a shared Azure portal dashboard over `SocIncidents_CL`, keyed on the correlation id;
+- four Azure Monitor log search alerts (scheduled query rules), all sent to one action group.
+
+It runs after `01-platform`, whose resource group and Microsoft Sentinel workspace it finds by name,
+and it puts its resources in that resource group. It reads the run logs `03-soar` sends to the same
+workspace, but every query names only tables, so it applies with or without `03-soar`.
+
+## The dashboard
+
+`dshbrd-<short>-<loc>-<env>-001`, titled "SOC health (<env>)". Every tile is a Log Analytics query
+over the Sentinel workspace; the query behind each one is in `queries/`.
+
+| Tile | What it shows | Time range |
+| --- | --- | --- |
+| Incidents received and tickets opened | Per hour: incidents that reached the dispatcher, and tickets opened. The lines should track each other. | 1 day |
+| Decisions, and tickets by responder | Per hour: what the dispatcher decided (open, resume, sync, skip, defer), and tickets opened by each product responder. | 1 day |
+| Incidents with no ticket | Open Sentinel incidents older than the grace period with no `opened` row. Should be empty. | `open_item_lookback` |
+| Claims that never finished | Incidents whose latest row is `claimed` or `dispatched` and older than the grace period. Should be empty. | `open_item_lookback` |
+| Minutes from incident to ticket, by responder | Median and 95th percentile wait from Sentinel creating the incident to the ticket being opened. | 7 days |
+| Failures by Logic App | `failed` rows, by the Logic App that wrote them and the reason it gave. | 7 days |
+| Logic App runs that failed | Runs that ended Failed, TimedOut or Aborted, from the Logic Apps' own diagnostics. | 1 day |
+| Sentinel automation that did not succeed | `SentinelHealth` rows for automation rules and playbooks with any status but Success. | 1 day |
+| One incident's journey | Every `SocIncidents_CL` row and every Logic App run for one correlation id, oldest first. | 30 days |
+
+The journey tile ships with a placeholder correlation id and returns nothing until it is edited:
+open the tile's query, put a correlation id from any other tile in place of
+`replace-with-a-correlation-id`, and run it. Terraform owns the dashboard, so the next apply puts
+the placeholder back; that is intended.
+
+## The alerts
+
+Each alert is a scheduled query rule in the platform resource group, scoped to the Sentinel
+workspace, and fires when its query returns any row. Each is switched on by its own variable.
+
+| Alert | Severity | Fires when | What to do |
+| --- | --- | --- | --- |
+| An incident has no ticket | 1 | An open incident older than the grace period has no `opened` row. | Run `incidents-without-ticket.kql` to list them, then the journey query for each. No rows at all means the dispatcher never ran: check the "Sentinel could not run" alert and the automation rule. A `failed` row says which step broke. Raise the ticket by hand if the fix will take a while. |
+| A claim never finished | 2 | An incident's latest row is `claimed` or `dispatched` and older than the grace period. | Run `unfinished-claims.kql`, then the journey query: the last row names the Logic App and run. Open that run's history; if it failed, the "A Logic App run failed" alert has the error code. |
+| A Logic App run failed | 2 | A Logic App run ended Failed, TimedOut or Aborted. | Run `logic-app-failed-runs.kql`: it gives the workflow, run id, error code and correlation id. Open the run's history in the portal to see the failing action. |
+| Sentinel could not run a playbook or rule | 1 | `SentinelHealth` recorded an automation rule run or playbook trigger that did not succeed. | Run `sentinel-health.kql`: `Reason` and `Description` say why, and name the automation rule or playbook to fix. An incident whose playbook never started will usually show under "An incident has no ticket" too. |
+
+Every alert resolves itself once its query returns nothing, so a condition that lasts raises one
+alert rather than one per evaluation. While an alert is open, a second stuck incident or failed run
+does not notify again: the dashboard lists them all. The two alerts about incidents still waiting
+read `open_item_lookback` (two days by default) rather than one evaluation window. The other two read
+`alert_window_duration`, 30 minutes by default against a 15 minute frequency, so diagnostics that
+reach the workspace late are still read; Logic Apps' completed events can take 10 to 15 minutes to
+arrive.
+
+Each rule runs its query as its own system-assigned managed identity, which this stack grants Log
+Analytics Reader on the workspace. The first evaluations after the first apply can fail until that
+role assignment takes effect.
+
+Every alert goes to `ag-<short>-<loc>-<env>-001`. Its email receivers come from
+`alert_email_addresses`, empty by default. With no receiver the alerts still deploy and fire, but
+only show in the Azure portal (Monitor, Alerts), and the action group module warns at plan.
+
+## The queries
+
+Each query in `queries/` is plain KQL, with a leading comment saying what it answers, and runs as it
+stands in Log Analytics. The stack loads each with `file()`, so the dashboard and the alerts run the
+same text. The few parameters (`GracePeriod`, `Lookback`, `AccountedStages`) are `let` statements at
+the top holding the stack's defaults, which the stack swaps for values built from its variables; the
+`queries` output shows the result, and the plan stops if a parameter line has gone.
+
+A custom or diagnostic table does not exist in a new workspace until its first row arrives, and a
+scheduled query rule fails validation against a missing table. Every query therefore reads each
+table as `union isfuzzy=true (datatable (...) []), (Table)`: the empty typed `datatable` always
+resolves, so a missing table, or `AzureDiagnostics` without its Logic Apps columns yet, gives a
+warning and no rows rather than an error. The `datatable` columns must keep the types the real table
+has (`IncidentNumber` is `int` in both `SocIncidents_CL` and `SecurityIncident`), or the union splits
+the column in two.
+
+## Variables
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `alert_email_addresses` | `[]` | Who the action group emails. Empty leaves the alerts visible only in the portal. Set it in a tfvars file or `TF_VAR_alert_email_addresses`, not in the repository. |
+| `alert_evaluation_frequency` | `PT15M` | How often each rule runs. Sets the price (below). |
+| `alert_window_duration` | `PT30M` | How much data the failed run and Sentinel health alerts read each run. Not shorter than the frequency; longer catches late diagnostics. |
+| `open_item_lookback` | `P2D` | How far back the two open item alerts and tiles read. |
+| `grace_period_minutes` | `20` | How long an incident may wait for its ticket, or a claim for its next step, before it counts. |
+| `no_ticket_accounted_stages` | `["opened", "linked"]` | Stages that mean an incident is dealt with: a ticket was opened, or the incident was linked to another incident's ticket (`linked` is kept for the merge Logic App, which nothing writes yet). `skipped` is left out on purpose: the dispatcher only skips a closed incident, a closed incident is never listed, and counting the row would hide an incident that was skipped and then opened again. |
+| `alert_incident_without_ticket_enabled` | `true` | Run "An incident has no ticket". |
+| `alert_unfinished_claim_enabled` | `true` | Run "A claim never finished". |
+| `alert_logic_app_run_failed_enabled` | `true` | Run "A Logic App run failed". |
+| `alert_sentinel_health_enabled` | `true` | Run "Sentinel could not run a playbook or rule". |
+| `dashboard_api_version` | `2025-04-01-preview` | api-version for the dashboard. |
+| `short`, `loc`, `location` | `ldo`, `uks`, `uksouth` | Names and region. The environment is the Terraform workspace. |
+| `cost_centre`, `owner`, `deployed_branch`, `deployed_repo` | `soc`, `soc`, `local`, `azure-soc-accelerator` | Tags. |
+
+## Cost
+
+A log search alert rule is billed per rule per month, at a price set by how often it runs. From the
+Azure retail price list for Azure Monitor alerts in UK South, read on 19 December 2026 (meter
+"Alerts System Log Monitored at N Minute Frequency"):
+
+| Frequency | Per rule per month |
+| --- | --- |
+| 15 minutes (the default) | about £0.38 (USD 0.50) |
+| 10 minutes | about £0.76 (USD 1.00) |
+| 5 minutes | about £1.14 (USD 1.50) |
+| 1 minute (not offered here) | about £2.29 (USD 3.00) |
+
+All four alerts at the default frequency come to about £1.53 (USD 2.00) a month. The price list
+has meters only for these four frequencies. The dashboard has no meter of its own, and the action
+group's emails are billed separately as notifications.

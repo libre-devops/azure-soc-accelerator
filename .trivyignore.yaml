@@ -1,0 +1,18 @@
+# Trivy scan waivers for this repository, passed to Trivy with --ignorefile by `just scan` and the
+# CI scan. HIGH and CRITICAL findings otherwise fail the build, so every entry is a reviewed
+# decision with its reason, scoped by path so it applies only where intended.
+misconfigurations:
+  - id: AVD-AZU-0010
+    paths:
+      - "**/.terraform/modules/**"
+      - "libre-devops/**"
+    statement: >-
+      Storage account network rules without the trusted Microsoft services bypass, raised inside
+      libre-devops/storage-account/azurerm on the ledger account in stacks/01-platform, which sets
+      bypass None on purpose. Nothing relies on a trusted-service exception: the Logic Apps reach
+      the ledger with their managed identities through the network security perimeter's
+      subscription rule, and the table is created through the management plane. The account is in
+      the perimeter in Enforced mode, where trusted-service exceptions are not honoured at all, and
+      in Learning mode the account's own firewall is the fallback for a caller the perimeter does
+      not admit, so it has to refuse everything. Scoped to downloaded module paths only, so it
+      cannot hide a finding in this repository's own code.

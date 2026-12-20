@@ -1,0 +1,20 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Renovate opens a pull request for each new version of the modules, the providers, Terraform (.terraform-version), the tflint rulesets (.tflint.hcl), the actions, the tools CI downloads, and the npm packages the Jira app depends on. Each one is reviewed and has to pass CI before it merges.",
+  "extends": ["config:best-practices"],
+  "timezone": "Europe/London",
+  "schedule": ["* 0-6 * * 6"],
+  "minimumReleaseAge": "3 days",
+  "labels": ["dependencies"],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "The tools the workflows download (tflint, trivy, gitleaks, ldo-go), each version under a renovate comment that names its releases. Each download is checked against the SHA-256 beside its version, which Renovate cannot move: CI fails on the pull request until the hash from the release's checksums is pushed to it.",
+      "managerFilePatterns": ["/^\\.github/workflows/.+\\.ya?ml$/"],
+      "matchStrings": [
+        "#\\s*renovate:\\s*datasource=(?<datasource>\\S+)\\s+depName=(?<depName>\\S+)\\s*\\n\\s*[A-Z0-9_]+_VERSION:\\s*\"?(?<currentValue>[^\\s\"]+)\"?"
+      ],
+      "extractVersionTemplate": "^v?(?<version>.+)$"
+    }
+  ]
+}

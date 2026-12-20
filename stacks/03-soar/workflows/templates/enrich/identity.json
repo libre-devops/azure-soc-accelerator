@@ -1,0 +1,69 @@
+{
+  "Filter_-_Accounts": {
+    "type": "Query",
+    "description": "The incident's accounts.",
+    "inputs": {
+      "from": "@coalesce(triggerBody()?['incident']?['properties']?['relatedEntities'], json('[]'))",
+      "where": "@equals(toLower(coalesce(item()?['kind'], '')), 'account')"
+    },
+    "runAfter": {}
+  },
+  "Select_-_Account_lines": {
+    "type": "Select",
+    "description": "One line per account: its name, its sign-in name when the incident carries one, and its directory object id.",
+    "inputs": {
+      "from": "@body('Filter_-_Accounts')",
+      "select": "@concat(coalesce(item()?['properties']?['friendlyName'], item()?['properties']?['accountName'], 'unnamed account'), if(empty(coalesce(item()?['properties']?['upnSuffix'], '')), '', concat(' | ', coalesce(item()?['properties']?['accountName'], ''), '@', coalesce(item()?['properties']?['upnSuffix'], ''))), if(empty(coalesce(item()?['properties']?['aadUserId'], '')), '', concat(' | object id ', coalesce(item()?['properties']?['aadUserId'], ''))))"
+    },
+    "runAfter": {
+      "Filter_-_Accounts": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Filter_-_IP_addresses": {
+    "type": "Query",
+    "description": "The incident's IP addresses.",
+    "inputs": {
+      "from": "@coalesce(triggerBody()?['incident']?['properties']?['relatedEntities'], json('[]'))",
+      "where": "@equals(toLower(coalesce(item()?['kind'], '')), 'ip')"
+    },
+    "runAfter": {
+      "Select_-_Account_lines": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Select_-_IP_lines": {
+    "type": "Select",
+    "description": "One line per IP address.",
+    "inputs": {
+      "from": "@body('Filter_-_IP_addresses')",
+      "select": "@coalesce(item()?['properties']?['address'], item()?['properties']?['friendlyName'], 'unknown address')"
+    },
+    "runAfter": {
+      "Filter_-_IP_addresses": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Compose_-_Product_sections": {
+    "type": "Compose",
+    "description": "The sections this responder adds to the ticket. Every responder's enrichment ends with a step of this name that gives a list of sections, each a heading and its lines: that is the whole contract between a product and the rest of the responder. A section with no lines is left out of the ticket.",
+    "inputs": [
+      {
+        "heading": "Accounts",
+        "lines": "@body('Select_-_Account_lines')"
+      },
+      {
+        "heading": "IP addresses",
+        "lines": "@body('Select_-_IP_lines')"
+      }
+    ],
+    "runAfter": {
+      "Select_-_IP_lines": [
+        "Succeeded"
+      ]
+    }
+  }
+}

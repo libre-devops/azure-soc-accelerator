@@ -1,0 +1,261 @@
+{
+  "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "dispatcher_workflow_id": {
+      "type": "String"
+    },
+    "logs_ingestion_uri": {
+      "type": "String"
+    },
+    "query": {
+      "type": "String"
+    },
+    "query_uri": {
+      "type": "String"
+    },
+    "sentinel_api_version": {
+      "type": "String"
+    },
+    "tenant_id": {
+      "type": "String"
+    },
+    "workspace_arm_id": {
+      "type": "String"
+    }
+  },
+  "triggers": {
+    "Recurrence": {
+      "type": "Recurrence",
+      "description": "The sweep is the safety net under the automation rules: on a timer it asks Sentinel's own record which incidents have no ticket, or a ticket that is out of step, and drives each through the dispatcher again. It decides nothing itself, so a swept incident takes exactly the path a new one does.",
+      "recurrence": {
+        "frequency": "Minute",
+        "interval": ${interval_minutes}
+      }
+    }
+  },
+  "actions": {
+    "Scope_-_Sweep": {
+      "type": "Scope",
+      "description": "All of the sweep's work, so the one catch below records any failure and ends the run as failed.",
+      "actions": {
+        "HTTP_-_Find_incidents": {
+          "type": "Http",
+          "description": "Runs the sweep query in the Sentinel workspace. A failure here stops the run: a query that could not be run is never read as nothing to do.",
+          "inputs": {
+            "method": "POST",
+            "uri": "@parameters('query_uri')",
+            "headers": {
+              "Content-Type": "application/json"
+            },
+            "body": {
+              "query": "@parameters('query')"
+            },
+            "authentication": {
+              "type": "ManagedServiceIdentity",
+              "audience": "https://api.loganalytics.io"
+            }
+          },
+          "runAfter": {}
+        },
+        "Select_-_Incidents": {
+          "type": "Select",
+          "description": "The incidents the query returned. Each row holds one value, a bag of named fields, so nothing here depends on the order of the query's columns. The value is read as JSON whether the service sends it as text or as an object.",
+          "inputs": {
+            "from": "@coalesce(first(coalesce(body('HTTP_-_Find_incidents')?['tables'], json('[]')))?['rows'], json('[]'))",
+            "select": "@json(string(first(item())))"
+          },
+          "runAfter": {
+            "HTTP_-_Find_incidents": [
+              "Succeeded"
+            ]
+          }
+        },
+        "For_each_-_Incident": {
+          "type": "Foreach",
+          "description": "Drives each incident through the dispatcher, a few at a time. One incident that cannot be driven does not stop the others, and fails the run once all have been tried.",
+          "foreach": "@body('Select_-_Incidents')",
+          "actions": {
+            "HTTP_-_Run_dispatcher": {
+              "type": "Http",
+              "description": "Asks Sentinel to run the dispatcher on the incident, exactly as an analyst running the playbook by hand would. The dispatcher then decides from the ledger what the incident needs.",
+              "inputs": {
+                "method": "POST",
+                "uri": "https://management.azure.com@{parameters('workspace_arm_id')}/providers/Microsoft.SecurityInsights/incidents/@{items('For_each_-_Incident')?['correlationId']}/runPlaybook",
+                "queries": {
+                  "api-version": "@parameters('sentinel_api_version')"
+                },
+                "body": {
+                  "logicAppsResourceId": "@{parameters('dispatcher_workflow_id')}",
+                  "tenantId": "@{parameters('tenant_id')}"
+                },
+                "authentication": {
+                  "type": "ManagedServiceIdentity",
+                  "audience": "https://management.azure.com/"
+                }
+              },
+              "runAfter": {}
+            }
+          },
+          "runtimeConfiguration": {
+            "concurrency": {
+              "repetitions": 5
+            }
+          },
+          "runAfter": {
+            "Select_-_Incidents": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Select_-_Redriven_rows": {
+          "type": "Select",
+          "description": "One row per incident driven, for the incident table, with the reason the query gave. The rows that follow it in an incident's journey are the dispatcher's own.",
+          "inputs": {
+            "from": "@body('Select_-_Incidents')",
+            "select": {
+              "TimeGenerated": "@utcNow()",
+              "CorrelationId": "@item()?['correlationId']",
+              "IncidentNumber": "@item()?['incidentNumber']",
+              "IncidentTitle": "",
+              "Severity": "@item()?['severity']",
+              "Status": "@item()?['status']",
+              "ProviderIncidentId": "@{item()?['providerIncidentId']}",
+              "Stage": "redriven",
+              "Decision": "",
+              "Responder": "",
+              "TicketSystem": "",
+              "TicketId": "",
+              "TicketNumber": "",
+              "TicketUrl": "",
+              "Workflow": "@workflow()?['name']",
+              "RunId": "@workflow()?['run']?['name']",
+              "Detail": "@item()?['reason']"
+            }
+          },
+          "runAfter": {
+            "For_each_-_Incident": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Condition_-_Anything_driven": {
+          "type": "If",
+          "description": "Rows are written only when the sweep drove something: a sweep that found nothing leaves nothing behind but its run.",
+          "expression": {
+            "and": [
+              {
+                "greater": [
+                  "@length(body('Select_-_Redriven_rows'))",
+                  0
+                ]
+              }
+            ]
+          },
+          "actions": {
+            "HTTP_-_Record_redriven": {
+              "type": "Http",
+              "description": "The redriven rows, in one call.",
+              "inputs": {
+                "method": "POST",
+                "uri": "@parameters('logs_ingestion_uri')",
+                "headers": {
+                  "Content-Type": "application/json"
+                },
+                "body": "@body('Select_-_Redriven_rows')",
+                "authentication": {
+                  "type": "ManagedServiceIdentity",
+                  "audience": "https://monitor.azure.com"
+                }
+              },
+              "runAfter": {}
+            }
+          },
+          "else": {
+            "actions": {}
+          },
+          "runAfter": {
+            "Select_-_Redriven_rows": [
+              "Succeeded"
+            ]
+          }
+        }
+      },
+      "runAfter": {}
+    },
+    "Filter_-_Failed_steps": {
+      "type": "Query",
+      "description": "The sweep's steps that failed or timed out, so the failure row can name the first of them.",
+      "inputs": {
+        "from": "@result('Scope_-_Sweep')",
+        "where": "@or(equals(item()?['status'], 'Failed'), equals(item()?['status'], 'TimedOut'))"
+      },
+      "runAfter": {
+        "Scope_-_Sweep": [
+          "Failed",
+          "TimedOut"
+        ]
+      }
+    },
+    "HTTP_-_Record_failure": {
+      "type": "Http",
+      "description": "Run history expires and cannot be queried, so the failure goes to the incident table. The row has no correlation id, because a sweep is about no one incident.",
+      "inputs": {
+        "method": "POST",
+        "uri": "@parameters('logs_ingestion_uri')",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": [
+          {
+            "TimeGenerated": "@{utcNow()}",
+            "CorrelationId": "",
+            "IncidentTitle": "",
+            "Severity": "",
+            "Status": "",
+            "ProviderIncidentId": "",
+            "Stage": "failed",
+            "Decision": "",
+            "Responder": "",
+            "TicketSystem": "",
+            "TicketId": "",
+            "TicketNumber": "",
+            "TicketUrl": "",
+            "Workflow": "@{workflow()?['name']}",
+            "RunId": "@{workflow()?['run']?['name']}",
+            "Detail": "@{concat(coalesce(first(coalesce(actions('Filter_-_Failed_steps')?['outputs']?['body'], json('[]')))?['name'], 'The sweep'), ' failed (', string(coalesce(first(coalesce(actions('Filter_-_Failed_steps')?['outputs']?['body'], json('[]')))?['outputs']?['statusCode'], first(coalesce(actions('Filter_-_Failed_steps')?['outputs']?['body'], json('[]')))?['code'], 'no status')), '): ', take(string(coalesce(first(coalesce(actions('Filter_-_Failed_steps')?['outputs']?['body'], json('[]')))?['outputs']?['body'], first(coalesce(actions('Filter_-_Failed_steps')?['outputs']?['body'], json('[]')))?['error'], '')), 300))}"
+          }
+        ],
+        "authentication": {
+          "type": "ManagedServiceIdentity",
+          "audience": "https://monitor.azure.com"
+        }
+      },
+      "runAfter": {
+        "Filter_-_Failed_steps": [
+          "Succeeded",
+          "Failed"
+        ]
+      }
+    },
+    "Terminate_-_Sweep_failed": {
+      "type": "Terminate",
+      "description": "A caught failure is still a failure: without this the run would report Succeeded and every alert built on run status would stay quiet.",
+      "inputs": {
+        "runStatus": "Failed",
+        "runError": {
+          "code": "SweepFailed",
+          "message": "@{coalesce(first(coalesce(actions('Filter_-_Failed_steps')?['outputs']?['body'], json('[]')))?['name'], 'The sweep')} failed; the incident table and the run history have the detail."
+        }
+      },
+      "runAfter": {
+        "HTTP_-_Record_failure": [
+          "Succeeded",
+          "Failed",
+          "TimedOut"
+        ]
+      }
+    }
+  },
+  "outputs": {}
+}

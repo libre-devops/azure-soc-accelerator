@@ -1,0 +1,302 @@
+# The SOAR's Logic App definitions, rendered. This module creates nothing: it takes names, ids and
+# settings and gives back each workflow whole, ready for the workflow module to deploy. Keeping it
+# apart from the stack means the same render runs offline with made-up values (see render/), so the
+# definitions that are checked are the definitions that deploy.
+
+locals {
+  # The ticket systems this deployment has settings for. Each one gets its own ticket Logic App, and
+  # nothing is worked out for a system that has none.
+  ticket_settings = merge(
+    { for s in var.servicenow[*] : "servicenow" => s },
+    { for s in var.jira[*] : "jira" => s },
+  )
+
+  names = {
+    dispatcher = "${var.name_prefix}-dispatcher"
+    sync       = "${var.name_prefix}-sync"
+    sweep      = "${var.name_prefix}-sweep"
+    responders = { for k in keys(var.responders) : k => "${var.name_prefix}-responder-${k}" }
+    tickets    = { for k in keys(local.ticket_settings) : k => "${var.name_prefix}-ticket-${k}" }
+  }
+
+  # A call from one Logic App to another names its target by resource id, and the platform checks
+  # the target exists when the caller is deployed. The ids are built here and never read from the
+  # deployed workflows, which would make the workflows depend on one another in a circle.
+  workflow_id_prefix = "${var.resource_group_id}/providers/Microsoft.Logic/workflows"
+  ids = {
+    dispatcher = "${local.workflow_id_prefix}/${local.names.dispatcher}"
+    sync       = "${local.workflow_id_prefix}/${local.names.sync}"
+    responders = { for k, n in local.names.responders : k => "${local.workflow_id_prefix}/${n}" }
+    tickets    = { for k, n in local.names.tickets : k => "${local.workflow_id_prefix}/${n}" }
+  }
+
+  # Routes in the order the dispatcher tries them: lowest priority number first, the key breaking a tie.
+  # Product names are lower-cased here and in the dispatcher, so matching ignores case.
+  route_order = sort([for k, h in var.responders : format("%04d/%s", h.priority, k) if length(h.products) > 0])
+  routes = [
+    for entry in local.route_order : {
+      responder = split("/", entry)[1]
+      products  = [for p in var.responders[split("/", entry)[1]].products : lower(p)]
+    }
+  ]
+
+  # Each responder's enrichment fragment: the one it names, else the one named after it, else default.
+  enrich = {
+    for k, h in var.responders : k => coalesce(
+      h.enrich,
+      fileexists("${path.module}/templates/enrich/${k}.json") ? k : "default"
+    )
+  }
+
+  # Every action that calls another service is named HTTP_-_... or Workflow_-_.... The failure exit
+  # lists how each of them ended, and that list is found here from the rendered definition, so a
+  # call added to a template is covered without touching the failure exit.
+  call_pattern = "\"((?:HTTP|Workflow)_-_[^\"]+)\":\\s*\\{"
+  no_failure   = { failure_actions = "    \"Placeholder\": {}" }
+
+  common_parameters = {
+    ledger_table_url     = { type = "String", value = var.ledger_table_url }
+    logs_ingestion_uri   = { type = "String", value = var.logs_ingestion_uri }
+    sentinel_api_version = { type = "String", value = var.sentinel_api_version }
+    storage_api_version  = { type = "String", value = var.storage_api_version }
+  }
+
+  # Only another Logic App in this subscription's region may call these triggers: an empty list of
+  # caller addresses is how the platform spells that.
+  called_by_logic_apps_only = { trigger = { allowed_ips = [] } }
+}
+
+# Dispatcher --------------------------------------------------------------------------------------
+
+locals {
+  dispatcher_template = "${path.module}/templates/dispatcher.json.tftpl"
+  dispatcher_tokens = {
+    responders                    = [for k in sort(keys(var.responders)) : { key = k, workflow_id = local.ids.responders[k] }]
+    default_responder_workflow_id = local.ids.responders[var.default_responder]
+    sync_workflow_id              = local.ids.sync
+  }
+  dispatcher_calls = distinct(flatten(regexall(local.call_pattern, templatefile(local.dispatcher_template, merge(local.dispatcher_tokens, local.no_failure)))))
+  dispatcher_definition = templatefile(local.dispatcher_template, merge(local.dispatcher_tokens, {
+    failure_actions = templatefile("${path.module}/templates/fragments/failure.json.tftpl", {
+      scope          = "Scope_-_Dispatcher"
+      calls          = local.dispatcher_calls
+      incident       = "triggerBody()?['object']"
+      decision       = "first(split(coalesce(actions('Compose_-_Decision_code')?['outputs'], ''), ':'))"
+      responder      = "''"
+      comment_prefix = "000000f1"
+      terminate_code = "DispatcherFailed"
+    })
+  }))
+}
+
+# Responders --------------------------------------------------------------------------------------
+
+locals {
+  # Whether a responder asks the ticket Logic App again at once when an open fails, and the sentence
+  # that says so in the step's own description. Asking again is only safe where a second try is sure
+  # to find the first try's ticket. ServiceNow answers a lookup with a record made a moment ago.
+  # Jira's search trails a new issue by a moment, so there the open is left to fail, and the
+  # incident is tried again later by the dispatcher or the sweep.
+  ticket_open = {
+    servicenow = {
+      retried = true
+      note    = "A failed call is tried again in the platform's usual way: ServiceNow answers a lookup with a ticket made a moment ago, so a second try finds the first try's ticket."
+    }
+    jira = {
+      retried = false
+      note    = "A failed call is not tried again at once: Jira's search trails a new issue by a moment, so a second try could miss the first try's issue and make another. The run fails, and the dispatcher or the sweep tries the incident again later, when the search has caught up."
+    }
+  }
+
+  responder_template = "${path.module}/templates/responder.json.tftpl"
+  responder_tokens = {
+    for k in keys(var.responders) : k => {
+      enrich_actions         = trimspace(file("${path.module}/templates/enrich/${local.enrich[k]}.json"))
+      ticket_workflow_id     = local.ids.tickets[var.ticket_system]
+      ticket_open_retried    = local.ticket_open[var.ticket_system].retried
+      ticket_open_retry_note = local.ticket_open[var.ticket_system].note
+    }
+  }
+  responder_calls = {
+    for k, tokens in local.responder_tokens : k => distinct(flatten(regexall(local.call_pattern, templatefile(local.responder_template, merge(tokens, local.no_failure)))))
+  }
+  responder_definitions = {
+    for k, tokens in local.responder_tokens : k => templatefile(local.responder_template, merge(tokens, {
+      failure_actions = templatefile("${path.module}/templates/fragments/failure.json.tftpl", {
+        scope          = "Scope_-_Responder"
+        calls          = local.responder_calls[k]
+        incident       = "triggerBody()?['incident']"
+        decision       = "triggerBody()?['decision']"
+        responder      = "parameters('responder')"
+        comment_prefix = "000000f2"
+        terminate_code = "ResponderFailed"
+      })
+    }))
+  }
+}
+
+# Sync --------------------------------------------------------------------------------------------
+
+locals {
+  sync_template = "${path.module}/templates/sync.json.tftpl"
+  sync_tokens = {
+    ticket_systems = [for k in sort(keys(local.ids.tickets)) : { key = k, workflow_id = local.ids.tickets[k] }]
+  }
+  sync_calls = distinct(flatten(regexall(local.call_pattern, templatefile(local.sync_template, merge(local.sync_tokens, local.no_failure)))))
+  sync_definition = templatefile(local.sync_template, merge(local.sync_tokens, {
+    failure_actions = templatefile("${path.module}/templates/fragments/failure.json.tftpl", {
+      scope          = "Scope_-_Sync"
+      calls          = local.sync_calls
+      incident       = "triggerBody()?['incident']"
+      decision       = "triggerBody()?['decision']"
+      responder      = "'sync'"
+      comment_prefix = "000000f3"
+      terminate_code = "SyncFailed"
+    })
+  }))
+}
+
+# The ticket Logic Apps ---------------------------------------------------------------------------
+
+locals {
+  # One template per ticket system, templates/ticket-<system>.json.tftpl. The identity and the
+  # audience are written into the definition, not passed as parameters: an action's authentication
+  # cannot read a workflow parameter.
+  ticket_templates = { for k in keys(local.ticket_settings) : k => "${path.module}/templates/ticket-${k}.json.tftpl" }
+  ticket_tokens    = { for k, s in local.ticket_settings : k => { identity_id = s.identity_id, audience = s.audience } }
+  ticket_calls = {
+    for k, tokens in local.ticket_tokens : k => distinct(flatten(regexall(local.call_pattern, templatefile(local.ticket_templates[k], merge(tokens, local.no_failure)))))
+  }
+  ticket_definitions = {
+    for k, tokens in local.ticket_tokens : k => templatefile(local.ticket_templates[k], merge(tokens, {
+      failure_actions = templatefile("${path.module}/templates/fragments/failure-response.json.tftpl", {
+        scope          = "Scope_-_Ticket"
+        calls          = local.ticket_calls[k]
+        terminate_code = "TicketFailed"
+      })
+    }))
+  }
+}
+
+# Sweep -------------------------------------------------------------------------------------------
+
+locals {
+  # The query file runs as it stands, with its own defaults in three let lines. Those lines are
+  # swapped here for the deployment's values.
+  sweep_query_file = file("${path.module}/queries/sweep.kql")
+  sweep_query = replace(replace(replace(local.sweep_query_file,
+    "/let Lookback = [^;]+;/", "let Lookback = ${var.sweep.lookback_days}d;"),
+    "/let Grace = [^;]+;/", "let Grace = ${var.sweep.grace_minutes}m;"),
+  "/let Batch = [^;]+;/", "let Batch = ${var.sweep.batch_size};")
+
+  sweep_definition = templatefile("${path.module}/templates/sweep.json.tftpl", {
+    interval_minutes = var.sweep.interval_minutes
+  })
+}
+
+# Everything, in the form the workflow module takes -------------------------------------------------
+
+locals {
+  workflows = merge(
+    {
+      (local.names.dispatcher) = {
+        title      = "Microsoft Sentinel incident - the one way in: decides from the ledger what an incident needs and hands it on"
+        definition = local.dispatcher_definition
+        # The dispatcher calls the responders and sync, which call the ticket Logic App, so it deploys last.
+        deploy_tier = 2
+        parameters = merge(local.common_parameters, {
+          claim_stale_minutes = { type = "Int", value = tostring(var.claim_stale_minutes) }
+          default_responder   = { type = "String", value = var.default_responder }
+          routes              = { type = "Array", value = jsonencode(local.routes) }
+        })
+        connections = {
+          azuresentinel = {
+            connection_id         = var.sentinel_connection.connection_id
+            connection_name       = var.sentinel_connection.connection_name
+            managed_api_id        = var.sentinel_connection.managed_api_id
+            managed_identity_auth = true
+          }
+        }
+        access_control = length(var.dispatcher_allowed_caller_ips) > 0 ? { trigger = { allowed_ips = var.dispatcher_allowed_caller_ips } } : null
+      }
+
+      (local.names.sync) = {
+        title          = "Request - sync: tells an incident's ticket what changed, and closes or reopens it"
+        definition     = local.sync_definition
+        deploy_tier    = 1
+        parameters     = local.common_parameters
+        access_control = local.called_by_logic_apps_only
+      }
+
+      (local.names.sweep) = {
+        title       = "Recurrence - sweep: drives incidents whose ticket is missing or out of step through the dispatcher again"
+        definition  = local.sweep_definition
+        enabled     = var.sweep.enabled
+        deploy_tier = 0
+        parameters = {
+          dispatcher_workflow_id = { type = "String", value = local.ids.dispatcher }
+          logs_ingestion_uri     = { type = "String", value = var.logs_ingestion_uri }
+          query                  = { type = "String", value = local.sweep_query }
+          query_uri              = { type = "String", value = "https://api.loganalytics.io/v1/workspaces/${var.workspace_guid}/query" }
+          sentinel_api_version   = { type = "String", value = var.sentinel_api_version }
+          tenant_id              = { type = "String", value = var.tenant_id }
+          workspace_arm_id       = { type = "String", value = var.workspace_arm_id }
+        }
+      }
+    },
+    # A ticket Logic App signs in as a user assigned identity, the only workflows that do: the ticket
+    # system is told which identity may call it, and a workflow's own identity would change every
+    # time the workflow is recreated.
+    {
+      for s in var.servicenow[*] : local.names.tickets["servicenow"] => {
+        title       = "Request - ticket (ServiceNow): opens, notes, closes and reopens tickets through the Table API"
+        definition  = local.ticket_definitions["servicenow"]
+        deploy_tier = 0
+        identity    = { type = "UserAssigned", identity_ids = [s.identity_id] }
+        parameters = {
+          close_fields     = { type = "Object", value = jsonencode(s.close_fields) }
+          close_note_field = { type = "String", value = s.close_note_field }
+          field_defaults   = { type = "Object", value = jsonencode(s.field_defaults) }
+          instance_url     = { type = "String", value = s.instance_url }
+          note_field       = { type = "String", value = s.note_field }
+          reopen_fields    = { type = "Object", value = jsonencode(s.reopen_fields) }
+          severity_field   = { type = "String", value = s.severity_field }
+          severity_map     = { type = "Object", value = jsonencode(s.severity_map) }
+          table            = { type = "String", value = s.table }
+        }
+        access_control = local.called_by_logic_apps_only
+      }
+    },
+    {
+      for s in var.jira[*] : local.names.tickets["jira"] => {
+        title       = "Request - ticket (Jira): opens, notes, closes and reopens issues through the Forge app in apps/jira"
+        definition  = local.ticket_definitions["jira"]
+        deploy_tier = 0
+        identity    = { type = "UserAssigned", identity_ids = [s.identity_id] }
+        parameters = {
+          # Sent to the app with every request, under the names the app reads them by.
+          settings = { type = "Object", value = jsonencode({
+            project         = s.project
+            issueType       = s.issue_type
+            priorityMap     = s.priority_map
+            labels          = s.labels
+            closeStatus     = s.close_status
+            reopenStatus    = s.reopen_status
+            closeResolution = s.close_resolution
+          }) }
+          web_trigger_url = { type = "String", value = s.web_trigger_url }
+        }
+        access_control = local.called_by_logic_apps_only
+      }
+    },
+    {
+      for k, name in local.names.responders : name => {
+        title          = "Request - responder (${k}): builds the ticket for an incident the dispatcher has claimed and has it raised"
+        definition     = local.responder_definitions[k]
+        deploy_tier    = 1
+        parameters     = merge(local.common_parameters, { responder = { type = "String", value = k } })
+        access_control = local.called_by_logic_apps_only
+      }
+    }
+  )
+}

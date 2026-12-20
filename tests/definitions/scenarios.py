@@ -1,0 +1,785 @@
+#!/usr/bin/env python3
+"""Run the SOAR's Logic App definitions offline, one scenario at a time.
+
+Each scenario gives a rendered definition a trigger and a made-up answer for every call it makes to
+another service, runs it with `ldo-go logicapp eval`, and checks what the run did: which way it
+went, what it sent, and what it wrote to the incident table. Nothing here reaches Azure or a ticket
+system.
+
+Render first (`python3 scripts/render_definitions.py`), then:
+
+    python3 tests/definitions/scenarios.py [--ldo-go PATH] [--only TEXT]
+
+Scenarios marked `exit` run a workflow's failure exit, which reads how every step ended, including
+steps in a branch the run never took. They are skipped, and reported as skipped, when the ldo-go in
+use cannot model that (it is checked once, with a three action workflow, before the scenarios run).
+"""
+
+import argparse
+import copy
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
+DEFINITIONS = ROOT / "build" / "definitions"
+PARAMETERS = ROOT / "build" / "parameters"
+PREFIX = "logic-ldo-uks-dev-"
+NOW = "2026-01-10T00:00:05Z"
+
+CID = "11111111-2222-3333-4444-555555555555"
+WORKSPACE = "99999999-8888-7777-6666-555555555555"
+ARM = (
+    "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-dev-001"
+    "/providers/Microsoft.OperationalInsights/workspaces/log-ldo-uks-dev-001"
+    f"/providers/Microsoft.SecurityInsights/Incidents/{CID}"
+)
+PRODUCT = "Azure Active Directory Identity Protection"
+INCIDENT = {
+    "id": ARM,
+    "name": CID,
+    "type": "Microsoft.SecurityInsights/Incidents",
+    "properties": {
+        "title": 'Unfamiliar sign-in properties for "alex"',
+        "description": "A sign-in from an unfamiliar location.",
+        "severity": "High",
+        "status": "New",
+        "incidentNumber": 42,
+        "createdTimeUtc": "2026-01-09T22:00:00Z",
+        "providerIncidentId": "7001",
+        "incidentUrl": "https://portal.azure.com/#asset/Microsoft_Azure_Security_Insights/Incident" + ARM,
+        "providerIncidentUrl": "https://security.microsoft.com/incident2/7001/overview",
+        "owner": {"objectId": None, "email": None, "assignedTo": None, "userPrincipalName": None},
+        "labels": [],
+        "additionalData": {"alertsCount": 2, "alertProductNames": [PRODUCT], "tactics": ["InitialAccess"]},
+        "alerts": [
+            {"properties": {"alertDisplayName": "Unfamiliar sign-in properties", "severity": "High", "productName": PRODUCT}},
+            {"properties": {"alertDisplayName": "Atypical travel", "severity": "Medium", "productName": PRODUCT}},
+        ],
+        "relatedEntities": [
+            {"kind": "Account", "properties": {"accountName": "alex", "upnSuffix": "example.com", "aadUserId": "aaaaaaaa-0000-0000-0000-000000000001", "friendlyName": "alex"}},
+            {"kind": "Ip", "properties": {"address": "203.0.113.7", "friendlyName": "203.0.113.7"}},
+            {"kind": "Url", "properties": {"url": "http://bad.example.net/login", "friendlyName": "http://bad.example.net/login"}},
+            {"kind": "Host", "properties": {"hostName": "pc01", "dnsDomain": "example.com", "friendlyName": "pc01"}},
+        ],
+    },
+}
+WEBHOOK = {"objectSchemaType": "Incident", "objectEventType": "Create", "workspaceId": WORKSPACE, "object": INCIDENT}
+ETAG = "W/\"datetime'2026-01-09T23%3A00%3A00.0000000Z'\""
+ENVELOPE = {"correlationId": CID, "incidentArmId": ARM, "workspaceId": WORKSPACE, "ledgerEtag": ETAG, "decision": "open", "responder": "identity", "incident": INCIDENT}
+TICKET = {
+    "ticketSystem": "servicenow",
+    "ticketId": "9f3c",
+    "ticketNumber": "SIR0010042",
+    "ticketUrl": "https://example.service-now.com/nav_to.do?uri=%2Fsn_si_incident.do%3Fsys_id%3D9f3c",
+    "state": "open",
+    "created": True,
+}
+
+
+def ok(code=200, body=None):
+    """A call that succeeded."""
+    return {"status": "Succeeded", "outputs": {"statusCode": code, **({"body": body} if body is not None else {})}}
+
+
+def refused(code, body=None):
+    """A call the other side refused."""
+    return {"status": "Failed", "code": str(code), "outputs": {"statusCode": code, **({"body": body} if body is not None else {})}}
+
+
+def rows(*found):
+    """A ledger query's answer."""
+    return ok(200, {"value": list(found)})
+
+
+def row(etag='W/"e1"', **properties):
+    """One ledger row."""
+    return {"odata.etag": etag, "PartitionKey": WORKSPACE, "RowKey": CID, **properties}
+
+
+def webhook(**properties):
+    changed = copy.deepcopy(WEBHOOK)
+    changed["object"]["properties"].update(properties)
+    return changed
+
+
+def envelope(**properties):
+    changed = copy.deepcopy(ENVELOPE)
+    changed["incident"]["properties"].update(properties)
+    return changed
+
+
+def without(trigger, *names):
+    """The trigger with incident properties taken away, as a sparse incident has them."""
+    changed = copy.deepcopy(trigger)
+    properties = (changed.get("object") or changed["incident"])["properties"]
+    for name in names:
+        properties.pop(name, None)
+    properties["additionalData"] = {}
+    return changed
+
+
+class Run:
+    """What one offline run did."""
+
+    def __init__(self, steps, verdict):
+        self.steps = {step["action"].split("/")[-1]: step for step in steps}
+        self.verdict = verdict
+
+    @staticmethod
+    def _value(found):
+        if isinstance(found, str) and found[:1] in "[{":
+            try:
+                return json.loads(found)
+            except ValueError:
+                return found
+        return found
+
+    def status(self, name):
+        return self.steps[name]["status"] if name in self.steps else "not reached"
+
+    def gave(self, name):
+        """What an action produced."""
+        found = self._value(self.steps[name]["outputs"])
+        return found["body"] if isinstance(found, dict) and set(found) == {"body"} else found
+
+    def sent(self, name):
+        """What an action was given."""
+        return self._value(self.steps[name]["inputs"])
+
+    def body(self, name):
+        sent = self.sent(name)
+        return sent.get("body") if isinstance(sent, dict) else sent
+
+
+SCENARIOS = []
+
+
+def scenario(title, workflow, trigger, mocks, expect, checks, parameters=None, exit=False):
+    SCENARIOS.append({"title": title, "workflow": workflow, "trigger": trigger, "mocks": mocks, "expect": expect, "checks": checks, "parameters": parameters or {}, "exit": exit})
+
+
+def same(got, wanted):
+    return True if got == wanted else f"got {got!r}, wanted {wanted!r}"
+
+
+def idle(run, name):
+    """True when an action did not run, whether it was skipped or sat in a branch the run never took."""
+    status = run.status(name)
+    return True if status in ("Skipped", "not reached") else f"{name} ended {status}"
+
+
+def starts(got, wanted):
+    return True if str(got).startswith(wanted) else f"got {got!r}, wanted it to start {wanted!r}"
+
+
+# Dispatcher --------------------------------------------------------------------------------------
+
+OURS = rows(row(State="claimed", ClaimedBy="offline"))
+DISPATCH = {"Workflow_-_Responder_identity": ok(202, {}), "HTTP_-_Record_dispatch": ok(204)}
+EXIT = {"HTTP_-_Record_failure": ok(204), "HTTP_-_Comment_failure_on_incident": ok(201)}
+
+scenario("a new incident is claimed, routed by product and recorded", "dispatcher", WEBHOOK,
+    {"HTTP_-_Read_ledger_row": rows(), "HTTP_-_Claim_incident": ok(204), "HTTP_-_Confirm_claim": OURS, **DISPATCH}, "Succeeded", [
+        ("decision", lambda run: same(run.gave("Compose_-_Decision_code"), "open")),
+        ("claim", lambda run: same({key: run.body("HTTP_-_Claim_incident")[key] for key in ("State", "ClaimedBy", "RowKey", "PartitionKey", "ProviderIncidentId")},
+                                   {"State": "claimed", "ClaimedBy": "offline", "RowKey": CID, "PartitionKey": WORKSPACE, "ProviderIncidentId": "7001"})),
+        ("claim state", lambda run: same(run.gave("Compose_-_Claim_state"), "ours")),
+        ("responder", lambda run: same(run.gave("Compose_-_Responder"), "identity")),
+        ("the responder is handed the row version the dispatcher confirmed", lambda run: same(run.gave("Compose_-_Envelope")["ledgerEtag"], 'W/"e1"')),
+        ("rows", lambda run: same([(r["Stage"], r["Responder"], r["ProviderIncidentId"]) for r in run.body("HTTP_-_Record_dispatch")],
+                                  [("received", "", "7001"), ("claimed", "", "7001"), ("dispatched", "identity", "7001")])),
+        ("no fault", lambda run: same(run.gave("Compose_-_Run_result"), "ok")),
+    ])
+
+scenario("another run claimed first (409): a duplicate, nothing is raised", "dispatcher", WEBHOOK,
+    {"HTTP_-_Read_ledger_row": rows(), "HTTP_-_Claim_incident": refused(409), "HTTP_-_Confirm_claim": rows(row(State="claimed", ClaimedBy="another-run")), "HTTP_-_Record_duplicate": ok(204)}, "Succeeded", [
+        ("claim state", lambda run: same(run.gave("Compose_-_Claim_state"), "held")),
+        ("no responder", lambda run: idle(run, "Compose_-_Responder")),
+        ("rows", lambda run: same([(r["Stage"], r["Detail"]) for r in run.body("HTTP_-_Record_duplicate")], [("received", ""), ("duplicate", "The claim is held by run another-run")])),
+    ])
+
+scenario("the claim is refused (403) and the ledger shows no claim: the run fails", "dispatcher", WEBHOOK,
+    {"HTTP_-_Read_ledger_row": rows(), "HTTP_-_Claim_incident": refused(403, {"odata.error": {"code": "AuthorizationPermissionMismatch"}}), "HTTP_-_Confirm_claim": rows(), **EXIT}, "Failed", [
+        ("claim state", lambda run: same(run.gave("Compose_-_Claim_state"), "refused")),
+        ("verdict", lambda run: same(run.gave("Compose_-_Run_result"), "failed")),
+        ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "HTTP_-_Claim_incident failed (403): ")),
+        ("failed row", lambda run: same({key: run.body("HTTP_-_Record_failure")[0][key] for key in ("Stage", "Decision", "CorrelationId", "ProviderIncidentId")},
+                                        {"Stage": "failed", "Decision": "open", "CorrelationId": CID, "ProviderIncidentId": "7001"})),
+        ("the comment has an id made from the incident's", lambda run: same(run.sent("HTTP_-_Comment_failure_on_incident")["uri"].rsplit("/", 1)[1].split("?")[0], "000000f1-2222-3333-4444-555555555555")),
+    ], exit=True)
+
+scenario("the claim write is accepted but the ledger shows no claim: the run fails and says so", "dispatcher", WEBHOOK,
+    {"HTTP_-_Read_ledger_row": rows(), "HTTP_-_Claim_incident": ok(204), "HTTP_-_Confirm_claim": rows(), **EXIT}, "Failed", [
+        ("what failed", lambda run: same(run.gave("Compose_-_Failure_detail"), "The ledger did not confirm that this run holds the incident, and no other run holds it")),
+    ], exit=True)
+
+scenario("the ledger cannot be read (500): the run fails and nothing is decided", "dispatcher", WEBHOOK,
+    {"HTTP_-_Read_ledger_row": refused(500, {"odata.error": {"code": "InternalError"}}), **EXIT}, "Failed", [
+        ("nothing decided", lambda run: idle(run, "Compose_-_Decision_code")),
+        ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "HTTP_-_Read_ledger_row failed (500): ")),
+        ("failed row has no decision", lambda run: same(run.body("HTTP_-_Record_failure")[0]["Decision"], "")),
+    ], exit=True)
+
+scenario("closed before any ticket: skipped, with the reason", "dispatcher", webhook(status="Closed"),
+    {"HTTP_-_Read_ledger_row": rows(), "HTTP_-_Record_no_action": ok(204)}, "Succeeded", [
+        ("rows", lambda run: same([(r["Stage"], r["Decision"], r["Detail"]) for r in run.body("HTTP_-_Record_no_action")],
+                                  [("received", "skip", ""), ("skipped", "skip", "The incident was closed before a ticket was raised")])),
+    ])
+
+scenario("an incident with a ticket is handed to sync", "dispatcher", webhook(status="Active"),
+    {"HTTP_-_Read_ledger_row": rows(row(State="open", TicketSystem="servicenow", TicketId="9f3c", TicketNumber="SIR0010042", TicketUrl="https://x")), "Workflow_-_Sync": ok(202, {}), "HTTP_-_Record_sync_dispatch": ok(204)}, "Succeeded", [
+        ("rows", lambda run: same([(r["Stage"], r["Decision"], r["Responder"], r["TicketNumber"]) for r in run.body("HTTP_-_Record_sync_dispatch")],
+                                  [("received", "sync", "", "SIR0010042"), ("dispatched", "sync", "sync", "SIR0010042")])),
+    ])
+
+scenario("ticket and incident both closed: skipped", "dispatcher", webhook(status="Closed"),
+    {"HTTP_-_Read_ledger_row": rows(row(State="closed", TicketSystem="servicenow", TicketId="9f3c")), "HTTP_-_Record_no_action": ok(204)}, "Succeeded", [
+        ("decision", lambda run: same(run.gave("Compose_-_Decision_code"), "skip:The incident and its ticket are both closed")),
+    ])
+
+scenario("another run is raising the ticket (5 minutes ago): deferred, recorded as a duplicate", "dispatcher", WEBHOOK,
+    {"HTTP_-_Read_ledger_row": rows(row(State="opening", ClaimedBy="another-run", LastTouched="2026-01-09T23:55:05.0000000Z")), "HTTP_-_Record_no_action": ok(204)}, "Succeeded", [
+        ("rows", lambda run: same([(r["Stage"], r["Decision"]) for r in run.body("HTTP_-_Record_no_action")], [("received", "defer"), ("duplicate", "defer")])),
+    ])
+
+scenario("a claim gone quiet (16 minutes) is taken over by the row's version", "dispatcher", WEBHOOK,
+    {"HTTP_-_Read_ledger_row": rows(row('W/"old"', State="opening", ClaimedBy="another-run", LastTouched="2026-01-09T23:44:00.0000000Z")), "HTTP_-_Take_over_claim": ok(204),
+     "HTTP_-_Confirm_claim": rows(row('W/"new"', State="claimed", ClaimedBy="offline")), **DISPATCH}, "Succeeded", [
+        ("decision", lambda run: same(run.gave("Compose_-_Decision_code"), "resume")),
+        ("only if unchanged", lambda run: same(run.sent("HTTP_-_Take_over_claim")["headers"]["If-Match"], 'W/"old"')),
+        ("envelope", lambda run: same((run.gave("Compose_-_Envelope")["ledgerEtag"], run.gave("Compose_-_Envelope")["decision"]), ('W/"new"', "resume"))),
+    ])
+
+scenario("a take-over lost to another run (412): a duplicate", "dispatcher", WEBHOOK,
+    {"HTTP_-_Read_ledger_row": rows(row('W/"old"', State="claimed", ClaimedBy="another-run", LastTouched="2026-01-09T23:00:00.0000000Z")), "HTTP_-_Take_over_claim": refused(412),
+     "HTTP_-_Confirm_claim": rows(row('W/"theirs"', State="claimed", ClaimedBy="a-third-run")), "HTTP_-_Record_duplicate": ok(204)}, "Succeeded", [
+        ("claim state", lambda run: same(run.gave("Compose_-_Claim_state"), "held")),
+    ])
+
+scenario("a take-over refused (403) with the row unchanged: the run fails", "dispatcher", WEBHOOK,
+    {"HTTP_-_Read_ledger_row": rows(row('W/"old"', State="claimed", ClaimedBy="another-run", LastTouched="2026-01-09T23:00:00.0000000Z")), "HTTP_-_Take_over_claim": refused(403),
+     "HTTP_-_Confirm_claim": rows(row('W/"old"', State="claimed", ClaimedBy="another-run")), **EXIT}, "Failed", [
+        ("claim state", lambda run: same(run.gave("Compose_-_Claim_state"), "refused")),
+        ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "HTTP_-_Take_over_claim failed (403)")),
+    ], exit=True)
+
+scenario("a row with no time on it counts as quiet", "dispatcher", WEBHOOK,
+    {"HTTP_-_Read_ledger_row": rows(row(State="claimed", ClaimedBy="another-run")), "HTTP_-_Take_over_claim": ok(204), "HTTP_-_Confirm_claim": OURS, **DISPATCH}, "Succeeded", [
+        ("decision", lambda run: same(run.gave("Compose_-_Decision_code"), "resume")),
+    ])
+
+scenario("a route tag overrides the product routes", "dispatcher", webhook(labels=[{"labelName": "Route:Email", "labelType": "User"}]),
+    {"HTTP_-_Read_ledger_row": rows(), "HTTP_-_Claim_incident": ok(204), "HTTP_-_Confirm_claim": OURS, "Workflow_-_Responder_email": ok(202, {}), "HTTP_-_Record_dispatch": ok(204)}, "Succeeded", [
+        ("responder", lambda run: same(run.gave("Compose_-_Responder"), "email")),
+    ])
+
+scenario("a route tag that names no responder goes to the default responder", "dispatcher", webhook(labels=[{"labelName": "route:nosuch", "labelType": "User"}]),
+    {"HTTP_-_Read_ledger_row": rows(), "HTTP_-_Claim_incident": ok(204), "HTTP_-_Confirm_claim": OURS, "Workflow_-_Responder_fallback": ok(202, {}), "HTTP_-_Record_dispatch": ok(204)}, "Succeeded", [
+        ("the default responder is called", lambda run: same(run.status("Workflow_-_Responder_fallback"), "Succeeded")),
+    ])
+
+scenario("two products: the route with the lower priority number wins", "dispatcher",
+    webhook(additionalData={"alertProductNames": ["Microsoft Defender for Cloud", "Office 365 Advanced Threat Protection"]}),
+    {"HTTP_-_Read_ledger_row": rows(), "HTTP_-_Claim_incident": ok(204), "HTTP_-_Confirm_claim": OURS, "Workflow_-_Responder_email": ok(202, {}), "HTTP_-_Record_dispatch": ok(204)}, "Succeeded", [
+        ("responder", lambda run: same(run.gave("Compose_-_Responder"), "email")),
+    ])
+
+scenario("an incident with no tags, products, alerts or entities is still claimed", "dispatcher",
+    without(WEBHOOK, "labels", "alerts", "relatedEntities", "owner", "description", "providerIncidentId", "providerIncidentUrl"),
+    {"HTTP_-_Read_ledger_row": rows(), "HTTP_-_Claim_incident": ok(204), "HTTP_-_Confirm_claim": OURS, "Workflow_-_Responder_default": ok(202, {}), "HTTP_-_Record_dispatch": ok(204)}, "Succeeded", [
+        ("responder", lambda run: same(run.gave("Compose_-_Responder"), "default")),
+        ("rows", lambda run: same([r["ProviderIncidentId"] for r in run.body("HTTP_-_Record_dispatch")], ["", "", ""])),
+    ])
+
+scenario("the responder cannot be called (400): the run fails and names the call", "dispatcher", WEBHOOK,
+    {"HTTP_-_Read_ledger_row": rows(), "HTTP_-_Claim_incident": ok(204), "HTTP_-_Confirm_claim": OURS,
+     "Workflow_-_Responder_identity": refused(400, {"error": {"code": "TriggerInputSchemaMismatch"}}), **EXIT}, "Failed", [
+        ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "Workflow_-_Responder_identity failed (400): ")),
+    ], exit=True)
+
+# Responders --------------------------------------------------------------------------------------
+
+TAKEN = {"HTTP_-_Take_incident": ok(204), "HTTP_-_Confirm_take": rows(row('W/"h1"', State="opening", ClaimedBy="dispatcher-run", ResponderRunId="offline"))}
+RAISED = {**TAKEN, "Workflow_-_Open_ticket": ok(200, TICKET), "HTTP_-_Record_ticket_on_ledger": ok(204), "HTTP_-_Comment_on_incident": ok(201), "HTTP_-_Record_opened": ok(204)}
+ACCOUNT = "alex | alex@example.com | object id aaaaaaaa-0000-0000-0000-000000000001"
+
+
+def sections(run):
+    return [(section["heading"], section["lines"]) for section in run.gave("Compose_-_Ticket")["sections"]]
+
+
+scenario("identity: takes the incident, raises the ticket and records it", "responder-identity", ENVELOPE, RAISED, "Succeeded", [
+    ("the take is conditional on the version the dispatcher confirmed", lambda run: same(run.sent("HTTP_-_Take_incident")["headers"]["If-Match"], ETAG)),
+    ("the title carries the number the Defender portal shows", lambda run: same(run.gave("Compose_-_Ticket")["title"], 'Incident 7001: Unfamiliar sign-in properties for "alex"')),
+    ("the link opens the incident in the Defender portal", lambda run: same(run.gave("Compose_-_Ticket")["sourceUrl"], "https://security.microsoft.com/incident2/7001/overview")),
+    ("facts", lambda run: same({fact["name"]: fact["value"] for fact in run.gave("Compose_-_Ticket")["facts"]},
+        {"Incident number": "7001", "Microsoft Sentinel incident number": "42", "Severity": "High", "Status": "New", "Created (UTC)": "2026-01-09T22:00:00Z",
+         "Products": PRODUCT, "Tactics": "InitialAccess", "Owner": "Unassigned", "Correlation id": CID})),
+    ("sections", lambda run: same(sections(run), [
+        ("Alerts", [f"Unfamiliar sign-in properties ({PRODUCT}, High)", f"Atypical travel ({PRODUCT}, Medium)"]),
+        ("Accounts", [ACCOUNT]),
+        ("IP addresses", ["203.0.113.7"])])),
+    ("the ledger write is conditional on the version this run confirmed", lambda run: same(run.sent("HTTP_-_Record_ticket_on_ledger")["headers"]["If-Match"], 'W/"h1"')),
+    ("ledger", lambda run: same({key: run.body("HTTP_-_Record_ticket_on_ledger")[key] for key in ("State", "TicketId", "TicketNumber", "SyncedStatus", "SyncedSeverity", "SyncedOwner", "SyncedAlertCount")},
+        {"State": "open", "TicketId": "9f3c", "TicketNumber": "SIR0010042", "SyncedStatus": "New", "SyncedSeverity": "High", "SyncedOwner": "", "SyncedAlertCount": "2"})),
+    ("opened row", lambda run: same({key: run.body("HTTP_-_Record_opened")[0][key] for key in ("Stage", "Decision", "Responder", "TicketSystem", "TicketNumber", "Detail")},
+        {"Stage": "opened", "Decision": "open", "Responder": "identity", "TicketSystem": "servicenow", "TicketNumber": "SIR0010042", "Detail": ""})),
+    ("comment", lambda run: starts(run.body("HTTP_-_Comment_on_incident")["properties"]["message"], "Ticket SIR0010042 (servicenow) holds this incident: https://example.service-now.com/")),
+])
+
+scenario("default: every entity by kind, and web addresses made safe to read", "responder-default", ENVELOPE, RAISED, "Succeeded", [
+    ("sections", lambda run: same(sections(run)[1:], [("Entities", ["Account: alex", "Ip: 203.0.113.7", "Host: pc01"]), ("URLs (made safe)", ["hxxp://bad[.]example[.]net/login"])])),
+], parameters={"responder": "default"})
+
+scenario("endpoint: devices and accounts, and a section with nothing in it is left out", "responder-endpoint", ENVELOPE, RAISED, "Succeeded", [
+    ("sections", lambda run: same(sections(run)[1:], [("Devices", ["pc01 | pc01.example.com"]), ("Accounts", [ACCOUNT])])),
+])
+
+scenario("email: web addresses made safe to read", "responder-email", ENVELOPE, RAISED, "Succeeded", [
+    ("sections", lambda run: same(sections(run)[1:], [("URLs (made safe)", ["hxxp://bad[.]example[.]net/login"])])),
+])
+
+scenario("cloud: accounts and addresses", "responder-cloud", ENVELOPE, RAISED, "Succeeded", [
+    ("sections", lambda run: same([heading for heading, _ in sections(run)], ["Alerts", "Accounts", "IP addresses"])),
+])
+
+scenario("a sparse incident still gets a ticket, with Sentinel's own number and link", "responder-identity",
+    without(ENVELOPE, "labels", "alerts", "relatedEntities", "owner", "description", "providerIncidentId", "providerIncidentUrl"), RAISED, "Succeeded", [
+    ("title", lambda run: same(run.gave("Compose_-_Ticket")["title"], 'Incident 42: Unfamiliar sign-in properties for "alex"')),
+    ("link", lambda run: starts(run.gave("Compose_-_Ticket")["sourceUrl"], "https://portal.azure.com/")),
+    ("summary", lambda run: same(run.gave("Compose_-_Ticket")["summary"], "The incident has no description.")),
+    ("sections", lambda run: same(run.gave("Compose_-_Ticket")["sections"], [])),
+    ("alert count", lambda run: same(run.body("HTTP_-_Record_ticket_on_ledger")["SyncedAlertCount"], "0")),
+])
+
+scenario("the incident was taken over before this run (412): a duplicate, no ticket", "responder-identity", ENVELOPE,
+    {"HTTP_-_Take_incident": refused(412), "HTTP_-_Confirm_take": rows(row('W/"moved"', State="claimed", ClaimedBy="a-later-dispatcher-run")), "HTTP_-_Record_duplicate": ok(204)}, "Succeeded", [
+    ("take state", lambda run: same(run.gave("Compose_-_Take_state"), "held")),
+    ("no ticket", lambda run: idle(run, "Workflow_-_Open_ticket")),
+    ("row", lambda run: same(run.body("HTTP_-_Record_duplicate")[0]["Stage"], "duplicate")),
+])
+
+scenario("the take's answer was lost and retried (412, but the row is this run's): carries on", "responder-identity", ENVELOPE,
+    {**RAISED, "HTTP_-_Take_incident": refused(412)}, "Succeeded", [
+    ("take state", lambda run: same(run.gave("Compose_-_Take_state"), "ours")),
+])
+
+scenario("the take is refused (403) and the row is unchanged: the run fails", "responder-identity", ENVELOPE,
+    {"HTTP_-_Take_incident": refused(403), "HTTP_-_Confirm_take": rows(row(ETAG, State="claimed", ClaimedBy="dispatcher-run")), **EXIT}, "Failed", [
+    ("take state", lambda run: same(run.gave("Compose_-_Take_state"), "refused")),
+    ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "HTTP_-_Take_incident failed (403)")),
+    ("failed row", lambda run: same((run.body("HTTP_-_Record_failure")[0]["Responder"], run.body("HTTP_-_Record_failure")[0]["Decision"]), ("identity", "open"))),
+    ("comment id", lambda run: same(run.sent("HTTP_-_Comment_failure_on_incident")["uri"].rsplit("/", 1)[1].split("?")[0], "000000f2-2222-3333-4444-555555555555")),
+], exit=True)
+
+scenario("a call that carries no row version is refused: the take is never unconditional", "responder-identity", {**ENVELOPE, "ledgerEtag": ""},
+    {"HTTP_-_Take_incident": refused(400), "HTTP_-_Confirm_take": rows(row('W/"h0"', State="claimed", ClaimedBy="dispatcher-run")), **EXIT}, "Failed", [
+    ("the take cannot match any row", lambda run: same(run.sent("HTTP_-_Take_incident")["headers"]["If-Match"], "missing")),
+    ("take state", lambda run: same(run.gave("Compose_-_Take_state"), "refused")),
+    ("no ticket", lambda run: idle(run, "Workflow_-_Open_ticket")),
+], exit=True)
+
+scenario("the ticket system refuses: the run fails with what it said, and the ledger is not touched", "responder-identity", ENVELOPE,
+    {**TAKEN, "Workflow_-_Open_ticket": refused(502, {"error": {"code": "TicketFailed", "message": "HTTP_-_Create_ticket failed (403): User Not Authorized"}}), **EXIT}, "Failed", [
+    ("ledger untouched", lambda run: idle(run, "HTTP_-_Record_ticket_on_ledger")),
+    ("what failed", lambda run: same("User Not Authorized" in run.gave("Compose_-_Failure_detail") and run.gave("Compose_-_Failure_detail").startswith("Workflow_-_Open_ticket failed (502): "), True)),
+], exit=True)
+
+scenario("an answer with no ticket id is refused before the ledger is written", "responder-identity", ENVELOPE,
+    {**TAKEN, "Workflow_-_Open_ticket": ok(200, {"ticketSystem": "servicenow", "ticketId": "", "ticketNumber": ""}), **EXIT}, "Failed", [
+    ("ledger untouched", lambda run: idle(run, "HTTP_-_Record_ticket_on_ledger")),
+    ("what failed", lambda run: same(run.gave("Compose_-_Failure_detail"), "The ticket Logic App answered without a ticket id, so nothing was recorded")),
+], exit=True)
+
+scenario("the ticket already existed: the opened row says so", "responder-identity", ENVELOPE,
+    {**RAISED, "Workflow_-_Open_ticket": ok(200, {**TICKET, "created": False})}, "Succeeded", [
+    ("detail", lambda run: starts(run.body("HTTP_-_Record_opened")[0]["Detail"], "The ticket already existed for this correlation id.")),
+])
+
+# The ServiceNow ticket Logic App -------------------------------------------------------------------
+
+RECORD = {"sys_id": "9f3c", "number": "SIR0010042", "active": "true"}
+ASKED = {
+    "title": 'Incident 7001: Unfamiliar sign-in properties for "alex"',
+    "severity": "High",
+    "category": "identity",
+    "summary": "A sign-in from an unfamiliar location.",
+    "sourceUrl": "https://security.microsoft.com/incident2/7001/overview",
+    "facts": [{"name": "Incident number", "value": "7001"}, {"name": "Tactics", "value": ""}, {"name": "Owner", "value": "Unassigned"}],
+    "sections": [{"heading": "Alerts", "lines": ["One", "Two"]}, {"heading": "Accounts", "lines": ["alex"]}],
+}
+
+
+def ask(**request):
+    return {"correlationId": CID, **request}
+
+
+scenario("open: no ticket carries the correlation id, so one is created", "ticket-servicenow", ask(operation="open", ticket=ASKED),
+    {"HTTP_-_Find_ticket": ok(200, {"result": []}), "HTTP_-_Create_ticket": ok(201, {"result": RECORD})}, "Succeeded", [
+    ("lookup", lambda run: same(run.sent("HTTP_-_Find_ticket")["queries"]["sysparm_query"], f"correlation_id={CID}^ORDERBYsys_created_on")),
+    ("table", lambda run: same(run.sent("HTTP_-_Create_ticket")["uri"], "https://example.service-now.com/api/now/table/sn_si_incident")),
+    ("identity", lambda run: same(run.sent("HTTP_-_Create_ticket")["authentication"]["type"], "ManagedServiceIdentity")),
+    ("the create is never sent twice", lambda run: same(run.sent("HTTP_-_Create_ticket").get("retryPolicy"), {"type": "none"})),
+    ("the lookup keeps the platform's retries", lambda run: same(run.sent("HTTP_-_Find_ticket").get("retryPolicy"), None)),
+    ("fields", lambda run: same({key: value for key, value in run.body("HTTP_-_Create_ticket").items() if key != "description"},
+        {"contact_type": "integration", "short_description": ASKED["title"], "correlation_id": CID, "correlation_display": "Microsoft Sentinel", "severity": "1"})),
+    ("description", lambda run: same(run.body("HTTP_-_Create_ticket")["description"],
+        "A sign-in from an unfamiliar location.\n\nIncident number: 7001\nOwner: Unassigned\n\nAlerts\n- One\n- Two\n\nAccounts\n- alex\n\nIncident: https://security.microsoft.com/incident2/7001/overview")),
+    ("answer", lambda run: same(run.body("Response_-_Created"), TICKET)),
+])
+
+scenario("open: a ticket already carries the correlation id, so none is created", "ticket-servicenow", ask(operation="open", ticket=ASKED),
+    {"HTTP_-_Find_ticket": ok(200, {"result": [{**RECORD, "active": "false"}]})}, "Succeeded", [
+    ("nothing created", lambda run: idle(run, "HTTP_-_Create_ticket")),
+    ("answer", lambda run: same({key: run.body("Response_-_Found")[key] for key in ("ticketNumber", "state", "created")}, {"ticketNumber": "SIR0010042", "state": "closed", "created": False})),
+])
+
+scenario("open: a long title is cut to fit, and a severity with no mapping is sent empty", "ticket-servicenow", ask(operation="open", ticket={**ASKED, "title": "T" * 400, "severity": "Odd"}),
+    {"HTTP_-_Find_ticket": ok(200, {"result": []}), "HTTP_-_Create_ticket": ok(201, {"result": RECORD})}, "Succeeded", [
+    ("title", lambda run: same(len(run.body("HTTP_-_Create_ticket")["short_description"]), 160)),
+    ("severity", lambda run: same(run.body("HTTP_-_Create_ticket")["severity"], "")),
+])
+
+scenario("open: a ticket with nothing but a title", "ticket-servicenow", ask(operation="open", ticket={"title": "Only a title"}),
+    {"HTTP_-_Find_ticket": ok(200, {"result": []}), "HTTP_-_Create_ticket": ok(201, {"result": RECORD})}, "Succeeded", [
+    ("created", lambda run: same(run.status("HTTP_-_Create_ticket"), "Succeeded")),
+])
+
+scenario("note", "ticket-servicenow", ask(operation="note", ticketId="9f3c", note="The incident changed.\n- Status: New to Active"),
+    {"HTTP_-_Add_note": ok(200, {"result": RECORD})}, "Succeeded", [
+    ("record", lambda run: same(run.sent("HTTP_-_Add_note")["uri"], "https://example.service-now.com/api/now/table/sn_si_incident/9f3c")),
+    ("fields", lambda run: same(run.body("HTTP_-_Add_note"), {"work_notes": "The incident changed.\n- Status: New to Active"})),
+    ("answer", lambda run: same(run.body("Response_-_Noted")["created"], False)),
+])
+
+scenario("close", "ticket-servicenow", ask(operation="close", ticketId="9f3c", resolution="The incident was closed. Classification: TruePositive."),
+    {"HTTP_-_Close_ticket": ok(200, {"result": {**RECORD, "active": "false"}})}, "Succeeded", [
+    ("fields", lambda run: same(run.body("HTTP_-_Close_ticket"), {"state": "3", "close_notes": "The incident was closed. Classification: TruePositive."})),
+    ("answer", lambda run: same(run.body("Response_-_Closed")["state"], "closed")),
+])
+
+scenario("reopen", "ticket-servicenow", ask(operation="reopen", ticketId="9f3c", note="The incident was reopened."),
+    {"HTTP_-_Reopen_ticket": ok(200, {"result": RECORD})}, "Succeeded", [
+    ("fields", lambda run: same(run.body("HTTP_-_Reopen_ticket"), {"state": "16", "work_notes": "The incident was reopened."})),
+])
+
+scenario("ServiceNow refuses the create (403): the caller is told why and the run fails", "ticket-servicenow", ask(operation="open", ticket=ASKED),
+    {"HTTP_-_Find_ticket": ok(200, {"result": []}), "HTTP_-_Create_ticket": refused(403, {"error": {"message": "User Not Authorized"}})}, "Failed", [
+    ("answer", lambda run: same((run.sent("Response_-_Failed")["statusCode"], run.body("Response_-_Failed")["error"]["code"]), (502, "TicketFailed"))),
+    ("what failed", lambda run: starts(run.body("Response_-_Failed")["error"]["message"], "HTTP_-_Create_ticket failed (403): ")),
+], exit=True)
+
+scenario("the lookup fails (401): nothing is created", "ticket-servicenow", ask(operation="open", ticket=ASKED),
+    {"HTTP_-_Find_ticket": refused(401, "<html>sign in</html>")}, "Failed", [
+    ("nothing created", lambda run: idle(run, "HTTP_-_Create_ticket")),
+    ("what failed", lambda run: starts(run.body("Response_-_Failed")["error"]["message"], "HTTP_-_Find_ticket failed (401): ")),
+], exit=True)
+
+# The Jira ticket Logic App -------------------------------------------------------------------------
+
+ISSUE = {"ticketSystem": "jira", "ticketId": "10042", "ticketNumber": "SOC-7", "ticketUrl": "https://example.atlassian.net/browse/SOC-7", "state": "open", "created": True}
+JIRA = {
+    "project": "SOC",
+    "issueType": "Task",
+    "priorityMap": {"High": "High", "Medium": "Medium", "Low": "Low", "Informational": "Lowest"},
+    "labels": ["sentinel-incident"],
+    "closeStatus": "",
+    "reopenStatus": "",
+    "closeResolution": "",
+}
+APP = "https://00000000-0000-0000-0000-000000000000.hello.atlassian-dev.net/x1/made-up"
+
+scenario("open: the app is asked once, with this deployment's settings, and only its six answers are passed on", "ticket-jira", ask(operation="open", ticket=ASKED),
+    {"HTTP_-_Open_ticket": ok(200, {**ISSUE, "somethingElse": "never passed on"})}, "Succeeded", [
+    ("address", lambda run: same((run.sent("HTTP_-_Open_ticket")["method"], run.sent("HTTP_-_Open_ticket")["uri"]), ("POST", APP))),
+    ("signed in as Jira's ticket identity, for Jira's audience", lambda run: same(
+        (run.sent("HTTP_-_Open_ticket")["authentication"]["type"], run.sent("HTTP_-_Open_ticket")["authentication"]["identity"].rsplit("/", 1)[1], run.sent("HTTP_-_Open_ticket")["authentication"]["audience"]),
+        ("ManagedServiceIdentity", "id-ldo-uks-dev-002", "api://00000000-0000-0000-0000-000000000001"))),
+    ("the open is never sent twice", lambda run: same(run.sent("HTTP_-_Open_ticket").get("retryPolicy"), {"type": "none"})),
+    ("request", lambda run: same(run.body("HTTP_-_Open_ticket"), {"correlationId": CID, "operation": "open", "ticket": ASKED, "jira": JIRA})),
+    ("answer", lambda run: same(run.body("Response_-_Opened"), ISSUE)),
+    ("the other step did not run", lambda run: idle(run, "HTTP_-_Tell_ticket")),
+])
+
+scenario("open: an issue already carries the correlation id, so the app made none", "ticket-jira", ask(operation="open", ticket=ASKED),
+    {"HTTP_-_Open_ticket": ok(200, {**ISSUE, "state": "closed", "created": False})}, "Succeeded", [
+    ("answer", lambda run: same({key: run.body("Response_-_Opened")[key] for key in ("ticketNumber", "state", "created")}, {"ticketNumber": "SOC-7", "state": "closed", "created": False})),
+])
+
+scenario("note: sent by the step that may be tried again", "ticket-jira", ask(operation="note", ticketId="10042", note="The incident changed.\n- Status: New to Active"),
+    {"HTTP_-_Tell_ticket": ok(200, {**ISSUE, "created": False})}, "Succeeded", [
+    ("request", lambda run: same(run.body("HTTP_-_Tell_ticket"), {"correlationId": CID, "operation": "note", "ticketId": "10042", "note": "The incident changed.\n- Status: New to Active", "jira": JIRA})),
+    ("it keeps the platform's retries", lambda run: same(run.sent("HTTP_-_Tell_ticket").get("retryPolicy"), None)),
+    ("answer", lambda run: same(run.body("Response_-_Told"), {**ISSUE, "created": False})),
+    ("the open step did not run", lambda run: idle(run, "HTTP_-_Open_ticket")),
+])
+
+scenario("close: the resolution is sent and the answer says closed", "ticket-jira", ask(operation="close", ticketId="10042", resolution="The incident was closed. Classification: TruePositive."),
+    {"HTTP_-_Tell_ticket": ok(200, {**ISSUE, "state": "closed", "created": False})}, "Succeeded", [
+    ("request", lambda run: same((run.body("HTTP_-_Tell_ticket")["operation"], run.body("HTTP_-_Tell_ticket")["resolution"]), ("close", "The incident was closed. Classification: TruePositive."))),
+    ("answer", lambda run: same((run.body("Response_-_Told")["state"], run.body("Response_-_Told")["created"]), ("closed", False))),
+])
+
+scenario("reopen", "ticket-jira", ask(operation="reopen", ticketId="10042", note="The incident was reopened."),
+    {"HTTP_-_Tell_ticket": ok(200, {**ISSUE, "created": False})}, "Succeeded", [
+    ("request", lambda run: same((run.body("HTTP_-_Tell_ticket")["operation"], run.body("HTTP_-_Tell_ticket")["note"]), ("reopen", "The incident was reopened."))),
+    ("answer", lambda run: same(run.body("Response_-_Told")["state"], "open")),
+])
+
+scenario("the app refuses a close (409, the issue is not this incident's): the caller is told why and the run fails", "ticket-jira", ask(operation="close", ticketId="10042"),
+    {"HTTP_-_Tell_ticket": refused(409, {"error": {"code": "TicketMismatch", "message": "The issue SOC-7 does not carry this correlation id, so it is left alone."}})}, "Failed", [
+    ("answer", lambda run: same((run.sent("Response_-_Failed")["statusCode"], run.body("Response_-_Failed")["error"]["code"]), (502, "TicketFailed"))),
+    ("what failed", lambda run: starts(run.body("Response_-_Failed")["error"]["message"], "HTTP_-_Tell_ticket failed (409): ")),
+    ("why", lambda run: True if "TicketMismatch" in run.body("Response_-_Failed")["error"]["message"] else "the app's reason is missing"),
+], exit=True)
+
+scenario("the app cannot check a token for an open (503): the run fails, and the open is not sent again", "ticket-jira", ask(operation="open", ticket=ASKED),
+    {"HTTP_-_Open_ticket": refused(503, {"error": {"code": "KeysUnavailable", "message": "Microsoft Entra ID's signing keys could not be read, so no token can be checked."}})}, "Failed", [
+    ("what failed", lambda run: starts(run.body("Response_-_Failed")["error"]["message"], "HTTP_-_Open_ticket failed (503): ")),
+    ("no answer of success", lambda run: idle(run, "Response_-_Opened")),
+], exit=True)
+
+# A responder where Jira is the system new tickets are raised in. It differs from the responders
+# above in one step: which ticket Logic App it calls, and that a failed call is not tried again.
+scenario("with Jira for new tickets: raised through Jira's ticket Logic App, and a failed open is not tried again at once", "jira-responder-identity", ENVELOPE,
+    {**RAISED, "Workflow_-_Open_ticket": ok(200, ISSUE)}, "Succeeded", [
+    ("the ticket Logic App called", lambda run: same(run.sent("Workflow_-_Open_ticket")["host"]["workflow"]["id"].rsplit("/", 1)[1], "logic-ldo-uks-dev-jira-ticket-jira")),
+    ("not tried again", lambda run: same(run.sent("Workflow_-_Open_ticket").get("retryPolicy"), {"type": "none"})),
+    ("ledger", lambda run: same({key: run.body("HTTP_-_Record_ticket_on_ledger")[key] for key in ("State", "TicketSystem", "TicketId", "TicketNumber")},
+        {"State": "open", "TicketSystem": "jira", "TicketId": "10042", "TicketNumber": "SOC-7"})),
+    ("comment", lambda run: same(run.body("HTTP_-_Comment_on_incident")["properties"]["message"].split(": ", 1)[0], "Ticket SOC-7 (jira) holds this incident")),
+])
+
+scenario("with ServiceNow for new tickets: a failed open keeps the platform's retries", "responder-identity", ENVELOPE, RAISED, "Succeeded", [
+    ("the ticket Logic App called", lambda run: same(run.sent("Workflow_-_Open_ticket")["host"]["workflow"]["id"].rsplit("/", 1)[1], "logic-ldo-uks-dev-ticket-servicenow")),
+    ("tried again in the usual way", lambda run: same(run.sent("Workflow_-_Open_ticket").get("retryPolicy"), None)),
+])
+
+# Sync --------------------------------------------------------------------------------------------
+
+SYNC = {key: value for key, value in ENVELOPE.items() if key != "ledgerEtag"} | {"decision": "sync"}
+LEDGER = dict(State="open", TicketSystem="servicenow", TicketId="9f3c", TicketNumber="SIR0010042", TicketUrl="https://x", SyncedStatus="New", SyncedSeverity="High", SyncedOwner="", SyncedAlertCount="2")
+TOLD = {"Workflow_-_Ticket_servicenow": ok(200, TICKET), "HTTP_-_Record_sync_on_ledger": ok(204), "HTTP_-_Record_synced": ok(204)}
+
+
+def changed(**properties):
+    trigger = copy.deepcopy(SYNC)
+    trigger["incident"]["properties"].update(properties)
+    return trigger
+
+
+scenario("status and owner changed: one note that lists both", "sync", changed(status="Active", owner={"userPrincipalName": "sam@example.com"}),
+    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), **TOLD}, "Succeeded", [
+    ("request", lambda run: same({key: run.gave("Compose_-_Request")[key] for key in ("operation", "ticketId", "note")},
+        {"operation": "note", "ticketId": "9f3c", "note": "The incident changed.\n- Status: New to Active\n- Owner: nobody to sam@example.com"})),
+    ("ledger", lambda run: same({key: run.body("HTTP_-_Record_sync_on_ledger")[key] for key in ("State", "SyncedStatus", "SyncedOwner")}, {"State": "open", "SyncedStatus": "Active", "SyncedOwner": "sam@example.com"})),
+    ("row", lambda run: same({key: run.body("HTTP_-_Record_synced")[0][key] for key in ("Stage", "Detail", "TicketNumber", "Status")},
+        {"Stage": "noted", "Detail": "Status: New to Active; Owner: nobody to sam@example.com", "TicketNumber": "SIR0010042", "Status": "Active"})),
+])
+
+scenario("the incident was closed: the ticket is closed with the classification", "sync",
+    changed(status="Closed", classification="TruePositive", classificationReason="SuspiciousActivity", classificationComment="Confirmed with the user"),
+    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), **TOLD}, "Succeeded", [
+    ("request", lambda run: same((run.gave("Compose_-_Request")["operation"], run.gave("Compose_-_Request")["resolution"]),
+        ("close", "The incident was closed. Classification: TruePositive. Reason: SuspiciousActivity. Comment: Confirmed with the user."))),
+    ("ledger", lambda run: same(run.body("HTTP_-_Record_sync_on_ledger")["State"], "closed")),
+    ("row", lambda run: same(run.body("HTTP_-_Record_synced")[0]["Stage"], "closed")),
+])
+
+scenario("the incident was reopened: the ticket is reopened", "sync", changed(status="Active"),
+    {"HTTP_-_Read_ledger_row": rows(row(**{**LEDGER, "State": "closed", "SyncedStatus": "Closed"})), **TOLD}, "Succeeded", [
+    ("request", lambda run: same((run.gave("Compose_-_Request")["operation"], run.gave("Compose_-_Request")["note"]), ("reopen", "The incident was reopened.\n- Status: Closed to Active"))),
+    ("ledger", lambda run: same(run.body("HTTP_-_Record_sync_on_ledger")["State"], "open")),
+    ("row", lambda run: same((run.body("HTTP_-_Record_synced")[0]["Stage"], run.body("HTTP_-_Record_synced")[0]["Detail"]), ("noted", "Reopened. Status: Closed to Active"))),
+])
+
+scenario("nothing the ticket shows has changed: skipped, and the ticket system is not called", "sync", changed(),
+    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), "HTTP_-_Record_nothing_to_tell": ok(204)}, "Succeeded", [
+    ("no call", lambda run: idle(run, "Workflow_-_Ticket_servicenow")),
+    ("row", lambda run: same((run.body("HTTP_-_Record_nothing_to_tell")[0]["Stage"], run.body("HTTP_-_Record_nothing_to_tell")[0]["Detail"]), ("skipped", "Nothing changed that the ticket shows"))),
+])
+
+scenario("an alert was added: a note", "sync", changed(additionalData={"alertsCount": 3}),
+    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), **TOLD}, "Succeeded", [
+    ("note", lambda run: same(run.gave("Compose_-_Request")["note"], "The incident changed.\n- Alerts: 2 to 3")),
+])
+
+scenario("a ticket raised in Jira is told through Jira's ticket Logic App, whichever system new tickets go to", "sync", changed(status="Active"),
+    {"HTTP_-_Read_ledger_row": rows(row(**{**LEDGER, "TicketSystem": "jira", "TicketId": "10042", "TicketNumber": "SOC-7"})),
+     "Workflow_-_Ticket_jira": ok(200, {**ISSUE, "created": False}), "HTTP_-_Record_sync_on_ledger": ok(204), "HTTP_-_Record_synced": ok(204)}, "Succeeded", [
+    ("ServiceNow is not called", lambda run: idle(run, "Workflow_-_Ticket_servicenow")),
+    ("request", lambda run: same({key: run.body("Workflow_-_Ticket_jira")[key] for key in ("operation", "ticketId", "correlationId")}, {"operation": "note", "ticketId": "10042", "correlationId": CID})),
+    ("row", lambda run: same({key: run.body("HTTP_-_Record_synced")[0][key] for key in ("Stage", "TicketSystem", "TicketNumber")}, {"Stage": "noted", "TicketSystem": "jira", "TicketNumber": "SOC-7"})),
+])
+
+scenario("the ledger has no row for the incident: the run fails and guesses nothing", "sync", changed(status="Active"),
+    {"HTTP_-_Read_ledger_row": rows(), **EXIT}, "Failed", [
+    ("what failed", lambda run: same(run.gave("Compose_-_Failure_detail"), "The ledger holds no ticket for this incident, so there is nothing to tell")),
+    ("the ticket system is not called", lambda run: idle(run, "Workflow_-_Ticket_servicenow")),
+    ("failed row", lambda run: same((run.body("HTTP_-_Record_failure")[0]["Responder"], run.body("HTTP_-_Record_failure")[0]["Decision"]), ("sync", "sync"))),
+    ("comment id", lambda run: same(run.sent("HTTP_-_Comment_failure_on_incident")["uri"].rsplit("/", 1)[1].split("?")[0], "000000f3-2222-3333-4444-555555555555")),
+], exit=True)
+
+scenario("the ledger names a ticket system this deployment does not have: a failed row and a failed run", "sync", changed(status="Active"),
+    {"HTTP_-_Read_ledger_row": rows(row(**{**LEDGER, "TicketSystem": "another"})), "HTTP_-_Record_unknown_ticket_system": ok(204)}, "Failed", [
+    ("row", lambda run: same((run.body("HTTP_-_Record_unknown_ticket_system")[0]["Stage"], run.body("HTTP_-_Record_unknown_ticket_system")[0]["Detail"]),
+        ("failed", "The ledger names the ticket system another, which this deployment has no ticket Logic App for"))),
+])
+
+scenario("the ticket system refuses the close: the ledger is not marked closed", "sync", changed(status="Closed"),
+    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), "Workflow_-_Ticket_servicenow": refused(502, {"error": {"code": "TicketFailed", "message": "HTTP_-_Close_ticket failed (403)"}}), **EXIT}, "Failed", [
+    ("ledger untouched", lambda run: idle(run, "HTTP_-_Record_sync_on_ledger")),
+    ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "Workflow_-_Ticket_servicenow failed (502): ")),
+], exit=True)
+
+# Sweep -------------------------------------------------------------------------------------------
+
+
+def found(number, reason):
+    return json.dumps({"correlationId": f"{number:08d}-0000-0000-0000-000000000000", "incidentNumber": number, "providerIncidentId": str(7000 + number), "severity": "High", "status": "New", "reason": reason})
+
+
+scenario("two incidents found (each value sent as text): both are driven and recorded", "sweep", None,
+    {"HTTP_-_Find_incidents": ok(200, {"tables": [{"name": "PrimaryResult", "rows": [[found(7, "The incident has no ticket")], [found(8, "The incident's status is Closed and its ticket was last told Active")]]}]}),
+     "HTTP_-_Run_dispatcher": ok(204), "HTTP_-_Record_redriven": ok(204)}, "Succeeded", [
+    ("rows", lambda run: same([(r["Stage"], r["CorrelationId"], r["IncidentNumber"], r["ProviderIncidentId"], r["Detail"]) for r in run.body("HTTP_-_Record_redriven")],
+        [("redriven", "00000007-0000-0000-0000-000000000000", 7, "7007", "The incident has no ticket"),
+         ("redriven", "00000008-0000-0000-0000-000000000000", 8, "7008", "The incident's status is Closed and its ticket was last told Active")])),
+    ("the playbook run is asked of the incident", lambda run: same(run.sent("HTTP_-_Run_dispatcher")["uri"].split("/providers/Microsoft.SecurityInsights/")[1].split("?")[0], "incidents/00000008-0000-0000-0000-000000000000/runPlaybook")),
+    ("the playbook is the dispatcher", lambda run: same(run.body("HTTP_-_Run_dispatcher")["logicAppsResourceId"].rsplit("/", 1)[1], "logic-ldo-uks-dev-dispatcher")),
+])
+
+scenario("a value sent as an object is read the same way", "sweep", None,
+    {"HTTP_-_Find_incidents": ok(200, {"tables": [{"rows": [[json.loads(found(9, "The incident has no ticket"))]]}]}), "HTTP_-_Run_dispatcher": ok(204), "HTTP_-_Record_redriven": ok(204)}, "Succeeded", [
+    ("rows", lambda run: same([r["IncidentNumber"] for r in run.body("HTTP_-_Record_redriven")], [9])),
+])
+
+scenario("nothing found: nothing is driven and no row is written", "sweep", None,
+    {"HTTP_-_Find_incidents": ok(200, {"tables": [{"name": "PrimaryResult", "rows": []}]})}, "Succeeded", [
+    ("no rows", lambda run: idle(run, "HTTP_-_Record_redriven")),
+])
+
+scenario("the query is refused (403): a failed row and a failed run, and nothing is driven", "sweep", None,
+    {"HTTP_-_Find_incidents": refused(403, {"error": {"code": "InsufficientAccessError"}}), "HTTP_-_Record_failure": ok(204)}, "Failed", [
+    ("row", lambda run: same(run.body("HTTP_-_Record_failure")[0]["Stage"], "failed")),
+    ("what failed", lambda run: starts(run.body("HTTP_-_Record_failure")[0]["Detail"], "HTTP_-_Find_incidents failed (403): ")),
+])
+
+scenario("one incident cannot be driven: the others still are, and the run fails", "sweep", None,
+    {"HTTP_-_Find_incidents": ok(200, {"tables": [{"rows": [[found(7, "x")], [found(8, "y")]]}]}), "HTTP_-_Run_dispatcher": [refused(404), ok(204)], "HTTP_-_Record_failure": ok(204)}, "Failed", [
+    ("what failed", lambda run: starts(run.body("HTTP_-_Record_failure")[0]["Detail"], "For_each_-_Incident failed")),
+])
+
+# Running -----------------------------------------------------------------------------------------
+
+PROBE = {
+    "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+    "contentVersion": "1.0.0.0",
+    "parameters": {},
+    "triggers": {"When_called": {"type": "Request", "kind": "Http", "inputs": {"schema": {}}}},
+    "actions": {
+        "Condition": {"type": "If", "expression": {"and": [{"equals": [1, 2]}]}, "actions": {"Not_taken": {"type": "Compose", "inputs": "x", "runAfter": {}}}, "else": {"actions": {}}, "runAfter": {}},
+        "Read": {"type": "Compose", "inputs": "@coalesce(actions('Not_taken')?['status'], 'none')", "runAfter": {"Condition": ["Succeeded"]}},
+    },
+    "outputs": {},
+}
+
+
+def evaluate(ldo_go, work, definition, trigger, parameters, mocks):
+    """Run one definition offline. Gives the steps it took and the last line it said."""
+    command = [ldo_go, "logicapp", "eval", str(definition), "--now", NOW, "-o", "json"]
+    if parameters is not None:
+        (work / "parameters.json").write_text(json.dumps(parameters), encoding="utf-8")
+        command += ["--parameters", str(work / "parameters.json")]
+    if trigger is not None:
+        (work / "trigger.json").write_text(json.dumps(trigger), encoding="utf-8")
+        command += ["--trigger", str(work / "trigger.json")]
+    for position, (name, result) in enumerate(mocks.items()):
+        (work / f"mock{position}.json").write_text(json.dumps(result), encoding="utf-8")
+        command += ["--mock", f"{name}={work / f'mock{position}.json'}"]
+    # NO_COLOR, not a flag: ldo and ldo-go both honour it, and only one of them has --no-colour.
+    done = subprocess.run(command, capture_output=True, text=True, check=False, env={**os.environ, "NO_COLOR": "1"})
+    said = done.stderr.strip().splitlines()[-1] if done.stderr.strip() else done.stdout.strip()[:300]
+    try:
+        steps = json.loads(done.stdout)
+    except ValueError:
+        steps = []
+    return steps, said, done.returncode
+
+
+def responses(definition):
+    """A stand-in answer for every Response action: sending a response reaches nothing offline."""
+    names = []
+
+    def walk(actions):
+        for name, action in actions.items():
+            if action.get("type") == "Response":
+                names.append(name)
+            walk(action.get("actions", {}))
+            walk(action.get("else", {}).get("actions", {}))
+            walk(action.get("default", {}).get("actions", {}))
+            for case in action.get("cases", {}).values():
+                walk(case.get("actions", {}))
+
+    walk(json.loads(definition.read_text(encoding="utf-8"))["actions"])
+    return {name: {"status": "Succeeded"} for name in names}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n", maxsplit=1)[0])
+    parser.add_argument("--ldo-go", default="ldo-go", help="the ldo-go to run (default: the one on PATH)")
+    parser.add_argument("--only", default="", help="run only the scenarios whose workflow or title holds this text")
+    arguments = parser.parse_args()
+    if not DEFINITIONS.is_dir():
+        sys.exit("No rendered definitions: run scripts/render_definitions.py first")
+
+    failed = skipped = passed = 0
+    with tempfile.TemporaryDirectory() as folder:
+        work = pathlib.Path(folder)
+        (work / "probe.json").write_text(json.dumps(PROBE), encoding="utf-8")
+        _, _, code = evaluate(arguments.ldo_go, work, work / "probe.json", {}, None, {})
+        reads_untaken = code == 0
+
+        for case in SCENARIOS:
+            label = f"{case['workflow']:18} {case['title']}"
+            if arguments.only and arguments.only not in label:
+                continue
+            if case["exit"] and not reads_untaken:
+                skipped += 1
+                print(f"SKIP {label}")
+                continue
+            definition = DEFINITIONS / f"{PREFIX}{case['workflow']}.json"
+            values = json.loads((PARAMETERS / f"{PREFIX}{case['workflow']}.json").read_text(encoding="utf-8")) | case["parameters"]
+            steps, said, _ = evaluate(arguments.ldo_go, work, definition, case["trigger"], values, responses(definition) | case["mocks"])
+            run = Run(steps, said)
+            problems = []
+            if f"the run {case['expect']}" not in said:
+                problems.append(f"expected the run to have {case['expect']}; it said: {said}")
+            for name, check in case["checks"]:
+                try:
+                    outcome = check(run)
+                except (KeyError, IndexError, TypeError, AttributeError) as error:
+                    outcome = f"could not be read ({type(error).__name__}: {error})"
+                if outcome is not True:
+                    problems.append(f"{name}: {outcome}")
+            if problems:
+                failed += 1
+                print(f"FAIL {label}")
+                for problem in problems:
+                    print(f"       {problem}")
+            else:
+                passed += 1
+                print(f"PASS {label}")
+
+    print(f"\n{passed} passed, {failed} failed, {skipped} skipped")
+    if skipped:
+        print("Skipped scenarios run a failure exit, which reads steps in branches the run did not take; this ldo-go stops on such a read.")
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

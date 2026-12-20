@@ -1,0 +1,337 @@
+# 03-soar
+
+The automation that turns a Microsoft Sentinel incident into a ticket and keeps the two in step.
+It is a handful of small Logic Apps, each with one job and its own managed identity, and it stores
+no secret.
+
+It runs after `01-platform`, whose Sentinel workspace, data collection rule and ledger table it
+finds by name, and it puts everything it creates in a resource group of its own.
+
+## What it deploys
+
+| Resource | Name | What it is for |
+| --- | --- | --- |
+| Resource group | `rg-<short>-<loc>-<env>-002` | Holds everything below. Microsoft Sentinel is given the right to run playbooks in it and nowhere else. |
+| Logic App | `logic-<short>-<loc>-<env>-dispatcher` | The one way in. Sentinel runs it for every incident it creates or changes. |
+| Logic Apps | `logic-<short>-<loc>-<env>-responder-<key>` | One for each product. Builds the ticket for an incident that product raised. |
+| Logic Apps | `logic-<short>-<loc>-<env>-ticket-<system>` | One for each ticket system that is configured: `ticket-servicenow`, `ticket-jira`. The only ones that know a ticket system. |
+| Logic App | `logic-<short>-<loc>-<env>-sync` | Tells the ticket what changed on the incident, and closes or reopens it. |
+| Logic App | `logic-<short>-<loc>-<env>-sweep` | A timer. Finds incidents whose ticket is missing or out of step and sends them through the dispatcher again. |
+| Managed identities | `id-<short>-<loc>-<env>-001`, `-002` | One for each ticket system that is configured: what `ticket-servicenow` (001) and `ticket-jira` (002) sign in to their ticket system as. They hold no Azure role. |
+| API connection | `azuresentinel` | The dispatcher's trigger. It signs in with the dispatcher's own identity. |
+| Automation rules | three | Run the dispatcher when an incident is created, and when its status or its severity changes. |
+| Role assignments | | Each Logic App's own identity is given what that Logic App does, at the narrowest scope that holds it. |
+
+All are Consumption Logic Apps: they cost nothing while no incident arrives.
+
+## How an incident becomes a ticket
+
+1. Sentinel creates an incident and an automation rule runs `dispatcher`.
+2. `dispatcher` reads the incident's row in the ledger, an Azure Storage table with one row for each
+   incident, and decides what the incident needs:
+
+   | Decision | When | What happens |
+   | --- | --- | --- |
+   | `open` | The ledger has no row, and the incident is not closed. | The dispatcher claims the incident and calls the product's responder. |
+   | `resume` | A claim was made, no ticket followed, and the claim is older than `claim_stale_minutes`. | The dispatcher takes the claim over and calls the responder. |
+   | `defer` | A claim was made and is still fresh. | Nothing. Another run is raising the ticket. |
+   | `sync` | The incident has a ticket. | The dispatcher calls `sync`. |
+   | `skip` | The incident was closed before a ticket was raised, or it and its ticket are both closed. | Nothing. |
+
+3. The responder takes the claim, builds the ticket in a form no ticket system owns, and calls the
+   ticket Logic App. It writes the ticket's number to the ledger and comments on the incident with
+   the number and a link.
+4. The ticket Logic App looks for a ticket that already carries the incident's correlation id, and
+   creates one only when there is none.
+
+Later changes take the same way in. A status or severity change runs `dispatcher` again, which finds the
+ticket in the ledger and calls `sync`; `sync` compares the incident with what the ticket was last
+told and sends a note, a close or a reopen. Nothing to tell is a result too, and is recorded.
+
+### The claim
+
+Sentinel can run a playbook twice for one incident, and two runs must never raise two tickets. The
+claim is what prevents it, and it rests on two things Azure Table storage guarantees: an insert of
+a row that exists is refused, and an update that names a version of the row is refused when the row
+has changed since.
+
+- To open, the dispatcher inserts the row. One run's insert succeeds and every other is refused.
+- To resume, the dispatcher updates the stale row, naming the version it read.
+- Either way it reads the row back and trusts only that: the run holds the incident when the row
+  names this run. A row that names another run means the incident is theirs. Anything else is a
+  failure, never a guess.
+- The responder takes the claim the same way, with the version the dispatcher confirmed, before it calls the
+  ticket system. A responder that was overtaken raises nothing.
+
+The row's partition key is the workspace's id and its row key is the correlation id. It moves
+through `claimed`, `opening`, `open` and `closed`, and holds the ticket's system, id, number and
+address, and what the ticket was last told (status, severity, owner, number of alerts).
+
+### One correlation id
+
+The correlation id is the incident's resource name in Microsoft Sentinel, a GUID that never changes.
+It is:
+
+- on the ticket, which is how a ticket is found again: the `correlation_id` field in ServiceNow,
+  the `socIncident` issue property in Jira;
+- the ledger's row key;
+- `CorrelationId` on every row in `SocIncidents_CL`;
+- the client tracking id of every Logic App run, so the run logs can be searched by it.
+
+Given one id, `04-observability` shows everything that happened to an incident, in order.
+
+## What is recorded
+
+Every Logic App writes a row to `SocIncidents_CL` in the Sentinel workspace at each step. Run
+history expires and cannot be queried; the table can.
+
+| Stage | Written by | Meaning |
+| --- | --- | --- |
+| `received` | dispatcher | A run started for the incident. The row carries the decision. |
+| `claimed` | dispatcher | The ledger confirmed this run holds the incident. |
+| `dispatched` | dispatcher | The responder, or `sync`, was called. |
+| `duplicate` | dispatcher, responder | Another run holds the incident, so this one stopped. |
+| `skipped` | dispatcher, sync | Nothing needed doing, and the row says why. |
+| `opened` | responder | The ticket was raised, or one that already existed was found. The row carries its number and address. |
+| `noted` | sync | The ticket was told what changed. |
+| `closed` | sync | The ticket was closed. |
+| `redriven` | sweep | The sweep sent the incident through the dispatcher again, and the row says why. |
+| `failed` | any | A run failed, and the row says which call failed and what the other side answered. |
+
+## When something fails
+
+- Each Logic App does its work inside one scope, and a run in which that scope fails ends as
+  Failed: a broken run never reports success. The dispatcher, a responder and `sync` first write a `failed`
+  row and comment on the incident. The sweep writes a `failed` row. The ticket Logic App, which may
+  write nowhere but the ticket system, answers its caller with the reason.
+- The detail names the call that failed, its status and what the other service said. A refusal from
+  the ticket system travels back through the ticket Logic App and the responder and lands on the
+  incident.
+- A failure to read is never treated as an empty answer. If the ledger cannot be read, the dispatcher stops:
+  it does not conclude the incident is new.
+- The product's own section of a ticket is the one thing allowed to fail. The ticket is raised
+  without it, and the row says so.
+- The sweep runs every `sweep.interval_minutes`. It reads Sentinel's own record of its incidents,
+  so it finds an incident no Logic App ever ran for, one whose run failed, and one whose status or
+  severity no longer matches what the ticket was told. It sends each through the dispatcher, at most
+  `sweep.batch_size` a run, oldest first.
+
+## Adding a product
+
+`responders` maps a short key to the alert products it takes. Every key becomes a Logic App,
+`responder-<key>`, rendered from one template (`workflows/templates/responder.json.tftpl`).
+
+```hcl
+responders = {
+  default = {}
+  network = {
+    priority = 25
+    products = ["Azure Firewall"]
+  }
+}
+```
+
+What differs between products is one fragment, `workflows/templates/enrich/<key>.json`: a few steps
+that read the incident's entities and end with `Compose_-_Product_sections`, a list of headings and
+lines. A key with no fragment of its own uses `default.json`. An incident with alerts from several
+products goes to the responder with the lowest `priority`; one that matches no product goes to
+`default_responder`.
+
+Each product has a Logic App of its own on purpose. A failure, a change or a run history then
+belongs to one product, and the others are untouched.
+
+## Ticket systems
+
+Two come with the stack, ServiceNow and Jira, and a ticket system is part of a deployment when its
+address is given: `servicenow_instance_url`, `jira_web_trigger_url`, or both. Each one configured
+gets a ticket Logic App and an identity of its own. `ticket_system` says where new tickets are
+raised; left empty, it is the one that is configured, and with both it must be set.
+
+Responders and `sync` know one contract and no ticket system. A ticket Logic App takes:
+
+```json
+{
+  "operation": "open | note | close | reopen",
+  "correlationId": "the incident's resource name",
+  "ticket": { "title": "", "severity": "", "category": "", "summary": "", "sourceUrl": "", "facts": [], "sections": [] },
+  "ticketId": "for note, close and reopen",
+  "note": "for note",
+  "resolution": "for close"
+}
+```
+
+and answers:
+
+```json
+{ "ticketSystem": "servicenow", "ticketId": "", "ticketNumber": "", "ticketUrl": "", "state": "open | closed", "created": true }
+```
+
+or, when the ticket system refuses, HTTP 502 with `{ "error": { "code": "", "message": "" } }`.
+
+`sync` is rendered with a case for every ticket system deployed, and the ledger records which one
+holds each ticket. So a ticket goes on being told through the system it was raised in after
+`ticket_system` changes, and moving new tickets from one system to the other strands none.
+
+Another ticket system is one more Logic App that keeps this contract: a template,
+`workflows/templates/ticket-<system>.json.tftpl`, its settings, and its entry in
+`workflows/main.tf`.
+
+### Asking twice
+
+An open has to be safe to ask for twice, because a run can fail after the ticket exists. Every
+ticket Logic App therefore looks for a ticket with the correlation id before it creates one, and
+never sends a create a second time by itself. What differs between ticket systems is how soon a
+lookup sees a new ticket:
+
+- ServiceNow answers a lookup with a record made a moment ago, so a responder whose call failed
+  tries again in the platform's usual way, and the second try finds the first try's ticket.
+- Jira's search trails a new issue by a moment, so a second try straight away could find nothing
+  and raise a second issue. With Jira, a responder's failed open is not tried again at once. The
+  run fails, and the incident is taken up again once its claim has gone quiet, by the dispatcher or
+  the sweep, by which time the search has caught up.
+
+### ServiceNow
+
+`ticket-servicenow` calls the Table API with a token for its managed identity, which ServiceNow
+verifies and maps to a user. [docs/servicenow.md](../../docs/servicenow.md) sets that up, and
+`scripts/servicenow_setup.py` writes the ServiceNow side.
+
+### Jira
+
+Jira Cloud has no way to trust a managed identity itself, so `ticket-jira` calls a small Forge app
+that does: the app in [apps/jira](../../apps/jira/README.md) checks the token Microsoft Entra ID
+issued to the Logic App's identity, and then works in Jira as itself. The project, the issue type,
+the priorities and the statuses are Terraform values that travel with each request.
+[docs/jira.md](../../docs/jira.md) sets it up.
+
+## The Microsoft Defender portal and cases
+
+Microsoft Sentinel is moving into the Microsoft Defender portal, where an incident is managed as a
+case. Nothing here needs changing for that:
+
+- The dispatcher's trigger, the Microsoft Sentinel incident trigger, is the one the Defender portal calls
+  the case trigger. The rules that run it are standard automation rules, which run in both portals.
+- A ticket's title carries the number analysts see: the Defender incident number when the incident
+  has one, and the Microsoft Sentinel number otherwise. Its link opens the Defender portal when
+  Sentinel gives one, and the Azure portal otherwise.
+- `ProviderIncidentId` is on every `SocIncidents_CL` row and on the ledger, so an incident can be
+  found by either number.
+- The messages written to tickets name the incident, not a portal.
+
+What to expect once a workspace is onboarded to the Defender portal:
+
+- Automation rules can run several minutes after an incident is created, and changes made close
+  together can arrive as one. `sync` compares the incident with what the ticket was last told, so
+  a merged or late update loses nothing.
+- An incident's title can change as Defender correlates alerts into it. The ticket keeps the title
+  it was opened with; the correlation id is what ties the two together.
+- A comment edited through the API is not updated in the Defender portal. A run that fails twice for
+  one incident rewrites its one failure comment, so the Defender portal may show the first.
+- An incident created by hand or through the API in the Azure portal does not appear in the
+  Defender portal.
+- The case features that are new in the Defender portal (custom fields, tasks, cases opened by hand)
+  are reached through a Microsoft Graph API that is still in beta, or a connector that is in
+  preview. They are not used here.
+
+Microsoft's pages: [cases in the Defender portal](https://learn.microsoft.com/defender-xdr/cases-overview),
+[moving Microsoft Sentinel to the Defender portal](https://learn.microsoft.com/en-us/azure/sentinel/move-to-defender),
+[playbooks](https://learn.microsoft.com/en-us/azure/sentinel/automation/create-playbooks) and
+[automation rules](https://learn.microsoft.com/en-us/azure/sentinel/create-manage-use-automation-rules).
+
+## Who may do what
+
+| Identity | Role | Scope | Why |
+| --- | --- | --- | --- |
+| dispatcher, responders, sync | Storage Table Data Contributor | the ledger table | Claim, read and update rows. |
+| dispatcher, responders, sync, sweep | Monitoring Metrics Publisher | the data collection rule | Write rows to `SocIncidents_CL`. |
+| dispatcher, responders, sync, sweep | Microsoft Sentinel Responder | the Sentinel workspace | Read incidents and comment on them; for the sweep, query the workspace and ask Sentinel to run the dispatcher. |
+| sweep | Microsoft Sentinel Playbook Operator | dispatcher | Name the dispatcher as the playbook to run. |
+| Microsoft Sentinel's own service principal | Microsoft Sentinel Automation Contributor | this stack's resource group | Run the dispatcher when an automation rule fires. |
+| the ticket identities | none | | Each signs in to its own ticket system and to nothing in Azure. |
+
+Responders, `sync` and the ticket Logic Apps take calls from other Logic Apps only. The dispatcher's
+trigger is open to any address by default, with the signed address Sentinel holds as the gate,
+because the addresses Sentinel calls from are a long list that changes;
+`dispatcher_allowed_caller_ips` narrows it.
+
+The ledger's storage account refuses shared keys and public network access, and sits inside the
+network security perimeter `01-platform` builds. The Logic Apps reach it with their identities
+through the perimeter's rule for the subscription.
+
+## Variables
+
+Every variable has a default, but a ticket system has to be configured, and giving its address is
+what configures it:
+
+| Variable | What it is |
+| --- | --- |
+| `servicenow_instance_url` | The instance, such as `https://example.service-now.com`. Setting it deploys `ticket-servicenow`. |
+| `servicenow_audience` | The audience ServiceNow's ticket identity asks for a token for: `api://<application id>` of the app registration that stands for the instance. |
+| `jira_web_trigger_url` | The web trigger of the Forge app, as `forge webtrigger create` prints it. Setting it deploys `ticket-jira`. |
+| `jira_audience` | The audience Jira's ticket identity asks for a token for: `api://<application id>` of the app registration that stands for the app. |
+| `jira_project` | The key of the project issues are raised in. |
+| `ticket_system` | Where new tickets are raised, `servicenow` or `jira`. Needed only when both are configured. |
+
+The ones most often changed:
+
+| Variable | Default | What it is |
+| --- | --- | --- |
+| `responders` | default, identity, endpoint, email, cloud | The product responders and the alert products each takes. |
+| `default_responder` | `default` | Where an incident goes when no responder names its product. |
+| `claim_stale_minutes` | `15` | How long a claim may sit with no ticket before another run takes it over. |
+| `sweep` | every 15 minutes, 7 days back, 20 minutes' grace, 20 a run | The sweep's timer and limits. `grace_minutes` must be longer than `claim_stale_minutes`. |
+| `servicenow_table` | `sn_si_incident` | The table tickets are raised in. |
+| `servicenow_field_defaults` | `{}` | Fields set on every new ticket, such as the assignment group. |
+| `servicenow_severity_map`, `servicenow_close_fields`, `servicenow_reopen_fields` | stock values | The instance's own values for severity and state. |
+| `jira_issue_type` | `Task` | The type of issue raised. |
+| `jira_priority_map` | High, Medium, Low, Lowest | The priority an issue takes for each severity. |
+| `jira_labels` | `["sentinel-incident"]` | Labels put on every issue. |
+| `jira_close_status`, `jira_reopen_status`, `jira_close_resolution` | empty | A status to close or reopen into, and a resolution to close with, when the workflow's own are not wanted. |
+| `dispatcher_allowed_caller_ips` | `[]` | Address ranges allowed to call the dispatcher. |
+| `sentinel_automation_principal_object_id` | looked up | Object id of Microsoft Sentinel's service principal, for a deploying identity that may not read Microsoft Entra ID. |
+| `automation_rule_order` | `100` | Where the three rules run among the workspace's automation rules. |
+
+`variables.tf` describes every one.
+
+## Checking it without Azure
+
+The definitions are rendered by `./workflows`, a module that creates nothing, so what is checked is
+what is deployed.
+
+```sh
+just gate        # render every definition, check each one, then run the scenarios
+just test        # plan the stack with every provider mocked
+just test-app    # the Jira app's own tests
+```
+
+- `scripts/render_definitions.py` renders each definition with made-up values and gives it to
+  `ldo-go logicapp check`, along with the parameters and connections the stack supplies.
+- `tests/definitions/scenarios.py` runs each rendered definition against a made-up incident with
+  every call mocked, and asserts the path taken and what was sent: a claim that is refused, a
+  responder that is overtaken, a ticket system that says no, a ledger that cannot be read.
+- `tests/plan.tftest.hcl` plans the stack from nothing and checks what it would create, with
+  ServiceNow, with Jira and with both.
+- `apps/jira/test` runs the Forge app against stand-ins for Microsoft Entra ID's signing keys and
+  for Jira: tokens that must be refused, and each operation.
+
+## Not yet proven in Azure
+
+Everything above is checked offline. These are the points only a deployment settles, and the first
+one is where each will be confirmed or corrected:
+
+- the ledger claim through the Table storage REST API with a managed identity, from inside the
+  network security perimeter;
+- the correlation id as the client tracking id of a run started by the Sentinel trigger;
+- the sweep asking Sentinel to run the dispatcher as a managed identity;
+- the failure comment being replaced, not repeated, when a run fails twice;
+- the Defender incident number and link arriving in the trigger's payload;
+- the ServiceNow sign-in and field values, against a real instance;
+- the Jira sign-in, the Forge app checking a managed identity's token, and the issue fields,
+  workflow transitions and search, against a real site.
+
+## Cost
+
+Consumption Logic Apps bill for each action that runs, so the cost follows the number of incidents.
+With none, the only thing running is the sweep, a few actions every fifteen minutes. The run logs
+are billed as data in the Sentinel workspace. The identity, the connection, the role assignments
+and the automation rules cost nothing.

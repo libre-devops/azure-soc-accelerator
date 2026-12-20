@@ -1,0 +1,445 @@
+{
+  "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "close_fields": {
+      "type": "Object"
+    },
+    "close_note_field": {
+      "type": "String"
+    },
+    "field_defaults": {
+      "type": "Object"
+    },
+    "instance_url": {
+      "type": "String"
+    },
+    "note_field": {
+      "type": "String"
+    },
+    "reopen_fields": {
+      "type": "Object"
+    },
+    "severity_field": {
+      "type": "String"
+    },
+    "severity_map": {
+      "type": "Object"
+    },
+    "table": {
+      "type": "String"
+    }
+  },
+  "triggers": {
+    "When_called": {
+      "type": "Request",
+      "kind": "Http",
+      "description": "The contract every ticket Logic App answers, whatever the ticket system: open a ticket from a ticket in a form no system owns, add a note, close, or reopen, and answer with the ticket's id, number, link and state. Callers know this contract and nothing about ServiceNow. The body is checked against the schema before a run starts. The client tracking id is the correlation id.",
+      "inputs": {
+        "schema": {
+          "type": "object",
+          "required": [
+            "operation",
+            "correlationId"
+          ],
+          "properties": {
+            "operation": {
+              "type": "string",
+              "enum": [
+                "open",
+                "note",
+                "close",
+                "reopen"
+              ]
+            },
+            "correlationId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "ticket": {
+              "type": "object"
+            },
+            "ticketId": {
+              "type": "string"
+            },
+            "note": {
+              "type": "string"
+            },
+            "resolution": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "operationOptions": "EnableSchemaValidation",
+      "correlation": {
+        "clientTrackingId": "@{triggerBody()?['correlationId']}"
+      }
+    }
+  },
+  "actions": {
+    "Scope_-_Ticket": {
+      "type": "Scope",
+      "description": "All of the ticket work, so the one failure exit below answers the caller whatever goes wrong in it.",
+      "actions": {
+        "Switch_-_Operation": {
+          "type": "Switch",
+          "description": "One case per operation in the contract. Each makes one change in ServiceNow through the Table API, signed in as this workflow's managed identity: ServiceNow trusts the token Microsoft Entra issues for it, so no password, key or client secret exists anywhere.",
+          "expression": "@triggerBody()?['operation']",
+          "cases": {
+            "Open": {
+              "case": "open",
+              "actions": {
+                "HTTP_-_Find_ticket": {
+                  "type": "Http",
+                  "description": "Looks for a ticket that already carries this correlation id before creating one, so asking twice for the same incident gives the same ticket. It takes the oldest. A failure here stops the run: an outage is never read as no ticket found.",
+                  "inputs": {
+                    "method": "GET",
+                    "uri": "@{parameters('instance_url')}/api/now/table/@{parameters('table')}",
+                    "queries": {
+                      "sysparm_query": "correlation_id=@{triggerBody()?['correlationId']}^ORDERBYsys_created_on",
+                      "sysparm_fields": "sys_id,number,active",
+                      "sysparm_limit": "1"
+                    },
+                    "headers": {
+                      "Accept": "application/json"
+                    },
+                    "authentication": {
+                      "type": "ManagedServiceIdentity",
+                      "identity": "${identity_id}",
+                      "audience": "${audience}"
+                    }
+                  },
+                  "runAfter": {}
+                },
+                "Compose_-_Found": {
+                  "type": "Compose",
+                  "description": "The ticket the lookup found, or an empty object when it found none.",
+                  "inputs": "@coalesce(first(coalesce(body('HTTP_-_Find_ticket')?['result'], json('[]'))), json('{}'))",
+                  "runAfter": {
+                    "HTTP_-_Find_ticket": [
+                      "Succeeded"
+                    ]
+                  }
+                },
+                "Condition_-_Create": {
+                  "type": "If",
+                  "description": "Creates the ticket only when there is none for this correlation id.",
+                  "expression": {
+                    "and": [
+                      {
+                        "equals": [
+                          "@empty(outputs('Compose_-_Found'))",
+                          true
+                        ]
+                      }
+                    ]
+                  },
+                  "actions": {
+                    "Filter_-_Facts_with_values": {
+                      "type": "Query",
+                      "description": "The ticket's facts that have a value, so the ticket shows no empty lines.",
+                      "inputs": {
+                        "from": "@coalesce(triggerBody()?['ticket']?['facts'], json('[]'))",
+                        "where": "@not(empty(string(coalesce(item()?['value'], ''))))"
+                      },
+                      "runAfter": {}
+                    },
+                    "Select_-_Fact_lines": {
+                      "type": "Select",
+                      "description": "Each fact as a line of plain text: its name, a colon and its value.",
+                      "inputs": {
+                        "from": "@body('Filter_-_Facts_with_values')",
+                        "select": "@concat(coalesce(item()?['name'], ''), ': ', string(coalesce(item()?['value'], '')))"
+                      },
+                      "runAfter": {
+                        "Filter_-_Facts_with_values": [
+                          "Succeeded"
+                        ]
+                      }
+                    },
+                    "Select_-_Section_blocks": {
+                      "type": "Select",
+                      "description": "Each section as plain text: its heading, then one line for each of its lines. ServiceNow shows the description as plain text, so this is where the ticket takes ServiceNow's form.",
+                      "inputs": {
+                        "from": "@coalesce(triggerBody()?['ticket']?['sections'], json('[]'))",
+                        "select": "@concat(coalesce(item()?['heading'], ''), decodeUriComponent('%0A'), '- ', join(coalesce(item()?['lines'], json('[]')), concat(decodeUriComponent('%0A'), '- ')))"
+                      },
+                      "runAfter": {
+                        "Select_-_Fact_lines": [
+                          "Succeeded"
+                        ]
+                      }
+                    },
+                    "Compose_-_Description": {
+                      "type": "Compose",
+                      "description": "The ticket's description: the summary, the facts, the sections and a link back to the incident.",
+                      "inputs": "@concat(coalesce(triggerBody()?['ticket']?['summary'], ''), decodeUriComponent('%0A'), decodeUriComponent('%0A'), join(body('Select_-_Fact_lines'), decodeUriComponent('%0A')), decodeUriComponent('%0A'), decodeUriComponent('%0A'), join(body('Select_-_Section_blocks'), concat(decodeUriComponent('%0A'), decodeUriComponent('%0A'))), decodeUriComponent('%0A'), decodeUriComponent('%0A'), 'Incident: ', coalesce(triggerBody()?['ticket']?['sourceUrl'], ''))",
+                      "runAfter": {
+                        "Select_-_Section_blocks": [
+                          "Succeeded"
+                        ]
+                      }
+                    },
+                    "Compose_-_Fields": {
+                      "type": "Compose",
+                      "description": "The record to create. It starts from the fields the deployment sets on every ticket, then adds the title, the description, the correlation id and the severity, mapped to this table's own field and values. Which table, which fields and which values are all parameters, so a different table needs no change here.",
+                      "inputs": "@setProperty(setProperty(setProperty(setProperty(setProperty(parameters('field_defaults'), 'short_description', take(coalesce(triggerBody()?['ticket']?['title'], 'Microsoft Sentinel incident'), 160)), 'description', outputs('Compose_-_Description')), 'correlation_id', triggerBody()?['correlationId']), 'correlation_display', 'Microsoft Sentinel'), parameters('severity_field'), coalesce(parameters('severity_map')?[coalesce(triggerBody()?['ticket']?['severity'], 'Informational')], ''))",
+                      "runAfter": {
+                        "Compose_-_Description": [
+                          "Succeeded"
+                        ]
+                      }
+                    },
+                    "HTTP_-_Create_ticket": {
+                      "type": "Http",
+                      "description": "Creates the ticket. The correlation id goes on the record, which is what the lookup above searches for. It is not retried: if ServiceNow made the record and its answer was lost, sending the same create again would make a second ticket. A failure goes to the caller, and asking again starts with the lookup.",
+                      "inputs": {
+                        "method": "POST",
+                        "uri": "@{parameters('instance_url')}/api/now/table/@{parameters('table')}",
+                        "queries": {
+                          "sysparm_fields": "sys_id,number,active"
+                        },
+                        "headers": {
+                          "Accept": "application/json",
+                          "Content-Type": "application/json"
+                        },
+                        "body": "@outputs('Compose_-_Fields')",
+                        "authentication": {
+                          "type": "ManagedServiceIdentity",
+                          "identity": "${identity_id}",
+                          "audience": "${audience}"
+                        },
+                        "retryPolicy": {
+                          "type": "none"
+                        }
+                      },
+                      "runAfter": {
+                        "Compose_-_Fields": [
+                          "Succeeded"
+                        ]
+                      }
+                    },
+                    "Response_-_Created": {
+                      "type": "Response",
+                      "kind": "Http",
+                      "description": "The answer every ticket Logic App gives, in the same form whatever the ticket system: which system, the ticket's id, the number a person reads, a link, whether it is open or closed, and whether this call created it.",
+                      "inputs": {
+                        "statusCode": 200,
+                        "headers": {
+                          "Content-Type": "application/json"
+                        },
+                        "body": {
+                          "ticketSystem": "servicenow",
+                          "ticketId": "@{body('HTTP_-_Create_ticket')?['result']?['sys_id']}",
+                          "ticketNumber": "@{body('HTTP_-_Create_ticket')?['result']?['number']}",
+                          "ticketUrl": "@{parameters('instance_url')}/nav_to.do?uri=%2F@{parameters('table')}.do%3Fsys_id%3D@{body('HTTP_-_Create_ticket')?['result']?['sys_id']}",
+                          "state": "@{if(equals(toLower(string(coalesce(body('HTTP_-_Create_ticket')?['result']?['active'], 'true'))), 'false'), 'closed', 'open')}",
+                          "created": true
+                        }
+                      },
+                      "runAfter": {
+                        "HTTP_-_Create_ticket": [
+                          "Succeeded"
+                        ]
+                      }
+                    }
+                  },
+                  "else": {
+                    "actions": {
+                      "Response_-_Found": {
+                        "type": "Response",
+                        "kind": "Http",
+                        "description": "The same answer, for a ticket that already existed: nothing was created.",
+                        "inputs": {
+                          "statusCode": 200,
+                          "headers": {
+                            "Content-Type": "application/json"
+                          },
+                          "body": {
+                            "ticketSystem": "servicenow",
+                            "ticketId": "@{outputs('Compose_-_Found')?['sys_id']}",
+                            "ticketNumber": "@{outputs('Compose_-_Found')?['number']}",
+                            "ticketUrl": "@{parameters('instance_url')}/nav_to.do?uri=%2F@{parameters('table')}.do%3Fsys_id%3D@{outputs('Compose_-_Found')?['sys_id']}",
+                            "state": "@{if(equals(toLower(string(coalesce(outputs('Compose_-_Found')?['active'], 'true'))), 'false'), 'closed', 'open')}",
+                            "created": false
+                          }
+                        },
+                        "runAfter": {}
+                      }
+                    }
+                  },
+                  "runAfter": {
+                    "Compose_-_Found": [
+                      "Succeeded"
+                    ]
+                  }
+                }
+              }
+            },
+            "Note": {
+              "case": "note",
+              "actions": {
+                "HTTP_-_Add_note": {
+                  "type": "Http",
+                  "description": "Adds the note to the ticket, in the field the deployment names for notes.",
+                  "inputs": {
+                    "method": "PATCH",
+                    "uri": "@{parameters('instance_url')}/api/now/table/@{parameters('table')}/@{triggerBody()?['ticketId']}",
+                    "queries": {
+                      "sysparm_fields": "sys_id,number,active"
+                    },
+                    "headers": {
+                      "Accept": "application/json",
+                      "Content-Type": "application/json"
+                    },
+                    "body": "@setProperty(json('{}'), parameters('note_field'), coalesce(triggerBody()?['note'], ''))",
+                    "authentication": {
+                      "type": "ManagedServiceIdentity",
+                      "identity": "${identity_id}",
+                      "audience": "${audience}"
+                    }
+                  },
+                  "runAfter": {}
+                },
+                "Response_-_Noted": {
+                  "type": "Response",
+                  "kind": "Http",
+                  "description": "The same answer, for the ticket the note was added to.",
+                  "inputs": {
+                    "statusCode": 200,
+                    "headers": {
+                      "Content-Type": "application/json"
+                    },
+                    "body": {
+                      "ticketSystem": "servicenow",
+                      "ticketId": "@{body('HTTP_-_Add_note')?['result']?['sys_id']}",
+                      "ticketNumber": "@{body('HTTP_-_Add_note')?['result']?['number']}",
+                      "ticketUrl": "@{parameters('instance_url')}/nav_to.do?uri=%2F@{parameters('table')}.do%3Fsys_id%3D@{body('HTTP_-_Add_note')?['result']?['sys_id']}",
+                      "state": "@{if(equals(toLower(string(coalesce(body('HTTP_-_Add_note')?['result']?['active'], 'true'))), 'false'), 'closed', 'open')}",
+                      "created": false
+                    }
+                  },
+                  "runAfter": {
+                    "HTTP_-_Add_note": [
+                      "Succeeded"
+                    ]
+                  }
+                }
+              }
+            },
+            "Close": {
+              "case": "close",
+              "actions": {
+                "HTTP_-_Close_ticket": {
+                  "type": "Http",
+                  "description": "Closes the ticket: the fields the deployment sets on close, and the resolution in the field it names for it.",
+                  "inputs": {
+                    "method": "PATCH",
+                    "uri": "@{parameters('instance_url')}/api/now/table/@{parameters('table')}/@{triggerBody()?['ticketId']}",
+                    "queries": {
+                      "sysparm_fields": "sys_id,number,active"
+                    },
+                    "headers": {
+                      "Accept": "application/json",
+                      "Content-Type": "application/json"
+                    },
+                    "body": "@setProperty(parameters('close_fields'), parameters('close_note_field'), coalesce(triggerBody()?['resolution'], 'The incident was closed.'))",
+                    "authentication": {
+                      "type": "ManagedServiceIdentity",
+                      "identity": "${identity_id}",
+                      "audience": "${audience}"
+                    }
+                  },
+                  "runAfter": {}
+                },
+                "Response_-_Closed": {
+                  "type": "Response",
+                  "kind": "Http",
+                  "description": "The same answer, for the ticket that was closed.",
+                  "inputs": {
+                    "statusCode": 200,
+                    "headers": {
+                      "Content-Type": "application/json"
+                    },
+                    "body": {
+                      "ticketSystem": "servicenow",
+                      "ticketId": "@{body('HTTP_-_Close_ticket')?['result']?['sys_id']}",
+                      "ticketNumber": "@{body('HTTP_-_Close_ticket')?['result']?['number']}",
+                      "ticketUrl": "@{parameters('instance_url')}/nav_to.do?uri=%2F@{parameters('table')}.do%3Fsys_id%3D@{body('HTTP_-_Close_ticket')?['result']?['sys_id']}",
+                      "state": "@{if(equals(toLower(string(coalesce(body('HTTP_-_Close_ticket')?['result']?['active'], 'true'))), 'false'), 'closed', 'open')}",
+                      "created": false
+                    }
+                  },
+                  "runAfter": {
+                    "HTTP_-_Close_ticket": [
+                      "Succeeded"
+                    ]
+                  }
+                }
+              }
+            },
+            "Reopen": {
+              "case": "reopen",
+              "actions": {
+                "HTTP_-_Reopen_ticket": {
+                  "type": "Http",
+                  "description": "Reopens the ticket: the fields the deployment sets on reopen, and a note saying why.",
+                  "inputs": {
+                    "method": "PATCH",
+                    "uri": "@{parameters('instance_url')}/api/now/table/@{parameters('table')}/@{triggerBody()?['ticketId']}",
+                    "queries": {
+                      "sysparm_fields": "sys_id,number,active"
+                    },
+                    "headers": {
+                      "Accept": "application/json",
+                      "Content-Type": "application/json"
+                    },
+                    "body": "@setProperty(parameters('reopen_fields'), parameters('note_field'), coalesce(triggerBody()?['note'], 'Reopened in Microsoft Sentinel.'))",
+                    "authentication": {
+                      "type": "ManagedServiceIdentity",
+                      "identity": "${identity_id}",
+                      "audience": "${audience}"
+                    }
+                  },
+                  "runAfter": {}
+                },
+                "Response_-_Reopened": {
+                  "type": "Response",
+                  "kind": "Http",
+                  "description": "The same answer, for the ticket that was reopened.",
+                  "inputs": {
+                    "statusCode": 200,
+                    "headers": {
+                      "Content-Type": "application/json"
+                    },
+                    "body": {
+                      "ticketSystem": "servicenow",
+                      "ticketId": "@{body('HTTP_-_Reopen_ticket')?['result']?['sys_id']}",
+                      "ticketNumber": "@{body('HTTP_-_Reopen_ticket')?['result']?['number']}",
+                      "ticketUrl": "@{parameters('instance_url')}/nav_to.do?uri=%2F@{parameters('table')}.do%3Fsys_id%3D@{body('HTTP_-_Reopen_ticket')?['result']?['sys_id']}",
+                      "state": "@{if(equals(toLower(string(coalesce(body('HTTP_-_Reopen_ticket')?['result']?['active'], 'true'))), 'false'), 'closed', 'open')}",
+                      "created": false
+                    }
+                  },
+                  "runAfter": {
+                    "HTTP_-_Reopen_ticket": [
+                      "Succeeded"
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "actions": {}
+          },
+          "runAfter": {}
+        }
+      },
+      "runAfter": {}
+    },
+${failure_actions}
+  },
+  "outputs": {}
+}

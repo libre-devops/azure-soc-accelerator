@@ -1,0 +1,19 @@
+// Incidents received against tickets opened, per hour.
+//
+// An incident counts once, at the first "received" row for its correlation id, and a ticket once, at
+// the first "opened" row. Over a day the two lines should track each other: a gap that does not
+// close is work that did not finish (incidents-without-ticket.kql and unfinished-claims.kql name
+// the incidents).
+//
+// The empty datatable gives the union a typed leg, so the query returns no rows rather than an error
+// while SocIncidents_CL has no rows yet.
+let SocIncidents = union isfuzzy=true
+    (datatable (TimeGenerated: datetime, CorrelationId: string, Stage: string) []),
+    (SocIncidents_CL);
+SocIncidents
+| where Stage in ("received", "opened") and isnotempty(CorrelationId)
+| summarize TimeGenerated = min(TimeGenerated) by CorrelationId, Stage
+| extend Series = iff(Stage == "received", "Incidents received", "Tickets opened")
+| make-series Count = count() default = 0 on TimeGenerated step 1h by Series
+| mv-expand TimeGenerated to typeof(datetime), Count to typeof(long)
+| project TimeGenerated, Series, Count

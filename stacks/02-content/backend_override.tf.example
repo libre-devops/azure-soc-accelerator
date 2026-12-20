@@ -1,0 +1,8 @@
+# For a plan on your own machine without the remote state: copy this to backend_override.tf (git
+# ignores it) and run terraform init -reconfigure. Never commit it, and never apply from it to an
+# estate the deploy workflow manages: that state would not know about the workflow's resources.
+terraform {
+  backend "local" {
+    path = "terraform.tfstate.local"
+  }
+}

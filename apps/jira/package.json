@@ -1,0 +1,17 @@
+{
+  "name": "soc-accelerator-jira-tickets",
+  "version": "1.0.0",
+  "description": "A Forge app that opens, notes, closes and reopens Jira issues for a caller that proves who it is with a Microsoft Entra managed identity token. It stores no secret.",
+  "private": true,
+  "license": "MIT",
+  "main": "src/index.js",
+  "scripts": {
+    "test": "node --test \"test/*.test.js\""
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@forge/api": "^8.6.1"
+  }
+}

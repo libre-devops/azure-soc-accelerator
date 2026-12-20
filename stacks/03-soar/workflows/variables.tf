@@ -1,0 +1,211 @@
+variable "claim_stale_minutes" {
+  description = "How long a claim may sit on the ledger with no ticket before the dispatcher lets another run take it over."
+  type        = number
+}
+
+variable "default_responder" {
+  description = "The responder an incident goes to when no route names one of its products. It must be a key of responders."
+  type        = string
+
+  validation {
+    condition     = contains(keys(var.responders), var.default_responder)
+    error_message = "default_responder must be one of the keys of responders."
+  }
+}
+
+variable "dispatcher_allowed_caller_ips" {
+  description = "Address ranges allowed to call the dispatcher's trigger. Empty leaves the trigger open to any address, with the signed callback URL as the gate. It is never passed as an empty list, which the platform reads as other Logic Apps only and would shut Microsoft Sentinel out."
+  type        = list(string)
+  default     = []
+}
+
+variable "jira" {
+  description = <<-EOT
+    Settings for the Jira ticket Logic App. Left unset, the deployment has none.
+      web_trigger_url   The address of the web trigger of the Forge app in apps/jira, which every
+                        request is posted to.
+      audience          The audience of the token the Logic App asks Microsoft Entra for, which the
+                        Forge app expects.
+      identity_id       The user assigned managed identity the Logic App signs in as. The Forge app
+                        answers only the identities it has been given.
+      project           The key of the project issues are created in.
+      issue_type        The issue type created.
+      priority_map      The priority an issue takes for each Sentinel severity. A severity that is
+                        not listed sets none, and Jira gives the issue its default.
+      labels            Labels put on every issue created.
+      close_status      The status an issue is moved to on close. Empty takes the first transition
+                        the workflow offers into a status in the Done category.
+      reopen_status     The status an issue is moved to on reopen. Empty takes the first transition
+                        into a status in the In Progress category, or failing that a To Do one.
+      close_resolution  The resolution set on close, for a workflow whose closing transition asks
+                        for one. Empty sets none.
+  EOT
+  type = object({
+    web_trigger_url  = string
+    audience         = string
+    identity_id      = string
+    project          = string
+    issue_type       = string
+    priority_map     = map(string)
+    labels           = list(string)
+    close_status     = string
+    reopen_status    = string
+    close_resolution = string
+  })
+  default = null
+}
+
+variable "ledger_table_url" {
+  description = "The ledger table's URL on the table endpoint, https://<account>.table.<suffix>/<table>."
+  type        = string
+}
+
+variable "logs_ingestion_uri" {
+  description = "The Logs Ingestion API URL that rows for the incident table are posted to: the data collection endpoint, rule and stream, with the api-version."
+  type        = string
+}
+
+variable "name_prefix" {
+  description = "What every Logic App name starts with, for example logic-ldo-uks-dev. The role is appended: -dispatcher, -responder-<key>, -ticket-<system>, -sync, -sweep."
+  type        = string
+}
+
+variable "resource_group_id" {
+  description = "The resource group the Logic Apps deploy into. Each call from one Logic App to another names its target by an id built from this, because the target is checked when the caller is deployed."
+  type        = string
+}
+
+variable "responders" {
+  description = <<-EOT
+    The product responders, keyed by a short name that becomes part of the Logic App's name
+    (responder-<key>). Each is its own Logic App, rendered from the one responder template with its own
+    enrichment fragment.
+      enrich    The fragment under templates/enrich that builds this product's ticket sections,
+                without the .json. Left unset, the fragment named after the key is used when there
+                is one, and "default" otherwise.
+      products  The alert product names this responder takes, as Microsoft Sentinel gives them in an
+                incident's alertProductNames. Matched without regard to case.
+      priority  The order routes are tried in when an incident carries alerts from more than one
+                product: the lowest number wins, and the key breaks a tie.
+  EOT
+  type = map(object({
+    enrich   = optional(string)
+    products = optional(list(string), [])
+    priority = optional(number, 100)
+  }))
+
+  validation {
+    condition     = alltrue([for k in keys(var.responders) : can(regex("^[a-z][a-z0-9]{1,19}$", k))])
+    error_message = "A responder key is 2 to 20 lower case letters and digits, starting with a letter: it is part of a Logic App name and of action names."
+  }
+
+  validation {
+    condition     = alltrue([for k in keys(var.responders) : !contains(["fallback", "sync"], k)])
+    error_message = "The responder keys fallback and sync are taken: the dispatcher uses those names for its own steps."
+  }
+
+  validation {
+    condition     = alltrue([for h in values(var.responders) : h.priority >= 0 && h.priority <= 9999 && floor(h.priority) == h.priority])
+    error_message = "A responder's priority is a whole number from 0 to 9999."
+  }
+}
+
+variable "sentinel_api_version" {
+  description = "The Microsoft.SecurityInsights api-version used for incident comments and for running the dispatcher on an incident."
+  type        = string
+}
+
+variable "sentinel_connection" {
+  description = "The Microsoft Sentinel API connection the dispatcher's trigger uses, signed in with the dispatcher's managed identity."
+  type = object({
+    connection_id   = string
+    connection_name = string
+    managed_api_id  = string
+  })
+}
+
+variable "servicenow" {
+  description = <<-EOT
+    Settings for the ServiceNow ticket Logic App. Left unset, the deployment has none.
+      instance_url          https://<instance>.service-now.com, with no trailing slash.
+      audience              The audience of the token the Logic App asks Microsoft Entra for, which
+                            ServiceNow's OIDC provider entry expects.
+      identity_id           The user assigned managed identity the Logic App signs in as. User
+                            assigned, so the identity ServiceNow trusts survives a redeploy.
+      table                 The table tickets are created in.
+      field_defaults        Fields set on every ticket created.
+      severity_field        The field that takes the severity.
+      severity_map          The value that field takes for each Sentinel severity.
+      note_field            The field a note is written to.
+      close_fields          Fields set when a ticket is closed.
+      close_note_field      The field the resolution is written to on close.
+      reopen_fields         Fields set when a ticket is reopened.
+  EOT
+  type = object({
+    instance_url     = string
+    audience         = string
+    identity_id      = string
+    table            = string
+    field_defaults   = map(string)
+    severity_field   = string
+    severity_map     = map(string)
+    note_field       = string
+    close_fields     = map(string)
+    close_note_field = string
+    reopen_fields    = map(string)
+  })
+  default = null
+}
+
+variable "storage_api_version" {
+  description = "The x-ms-version sent to the table endpoint."
+  type        = string
+}
+
+variable "sweep" {
+  description = <<-EOT
+    Settings for the sweep.
+      enabled           Whether the sweep's timer runs.
+      interval_minutes  How often it runs.
+      lookback_days     How far back it reads incidents.
+      grace_minutes     How long an incident may sit after its last change before the sweep drives it.
+      batch_size        The most incidents one sweep drives.
+  EOT
+  type = object({
+    enabled          = bool
+    interval_minutes = number
+    lookback_days    = number
+    grace_minutes    = number
+    batch_size       = number
+  })
+}
+
+variable "tenant_id" {
+  description = "The tenant the Logic Apps are in, which the sweep names when it asks Microsoft Sentinel to run the dispatcher."
+  type        = string
+}
+
+variable "ticket_system" {
+  description = "The ticket system the responders raise new tickets in: servicenow or jira. It must be one this deployment has settings for. Every system with settings gets its own ticket Logic App, and a ticket already open is told of changes in its own system, whichever this names."
+  type        = string
+
+  validation {
+    condition     = contains(["servicenow", "jira"], var.ticket_system)
+    error_message = "ticket_system must be servicenow or jira."
+  }
+
+  validation {
+    condition     = (var.ticket_system != "servicenow" || var.servicenow != null) && (var.ticket_system != "jira" || var.jira != null)
+    error_message = "ticket_system names a ticket system this deployment has no settings for: give the servicenow or the jira settings to match."
+  }
+}
+
+variable "workspace_arm_id" {
+  description = "The resource id of the Microsoft Sentinel workspace."
+  type        = string
+}
+
+variable "workspace_guid" {
+  description = "The workspace id (a GUID) of the Microsoft Sentinel workspace, which the sweep's query is sent to."
+  type        = string
+}

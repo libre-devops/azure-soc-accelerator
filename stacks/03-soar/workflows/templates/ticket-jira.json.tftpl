@@ -1,0 +1,190 @@
+{
+  "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "settings": {
+      "type": "Object"
+    },
+    "web_trigger_url": {
+      "type": "String"
+    }
+  },
+  "triggers": {
+    "When_called": {
+      "type": "Request",
+      "kind": "Http",
+      "description": "The contract every ticket Logic App answers, whatever the ticket system: open a ticket from a ticket in a form no system owns, add a note, close, or reopen, and answer with the ticket's id, number, link and state. Callers know this contract and nothing about Jira. The body is checked against the schema before a run starts. The client tracking id is the correlation id.",
+      "inputs": {
+        "schema": {
+          "type": "object",
+          "required": [
+            "operation",
+            "correlationId"
+          ],
+          "properties": {
+            "operation": {
+              "type": "string",
+              "enum": [
+                "open",
+                "note",
+                "close",
+                "reopen"
+              ]
+            },
+            "correlationId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "ticket": {
+              "type": "object"
+            },
+            "ticketId": {
+              "type": "string"
+            },
+            "note": {
+              "type": "string"
+            },
+            "resolution": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "operationOptions": "EnableSchemaValidation",
+      "correlation": {
+        "clientTrackingId": "@{triggerBody()?['correlationId']}"
+      }
+    }
+  },
+  "actions": {
+    "Scope_-_Ticket": {
+      "type": "Scope",
+      "description": "All of the ticket work, so the one failure exit below answers the caller whatever goes wrong in it.",
+      "actions": {
+        "Compose_-_Request": {
+          "type": "Compose",
+          "description": "The request as it arrived, with this deployment's Jira settings added: the project, the issue type, the priority each severity takes, the labels, and the statuses to close and reopen into when the workflow's own are not wanted. The settings live here, not in the app, so changing them is a Terraform change and never a new version of the app.",
+          "inputs": "@setProperty(triggerBody(), 'jira', parameters('settings'))",
+          "runAfter": {}
+        },
+        "Condition_-_Open": {
+          "type": "If",
+          "description": "An open is kept apart from the other operations for one reason: it is never tried twice in a row (see the step itself).",
+          "expression": {
+            "and": [
+              {
+                "equals": [
+                  "@triggerBody()?['operation']",
+                  "open"
+                ]
+              }
+            ]
+          },
+          "actions": {
+            "HTTP_-_Open_ticket": {
+              "type": "Http",
+              "description": "Asks the Forge app in Jira to open the issue, signed in as this workflow's managed identity: the app checks the token Microsoft Entra issues for it, so no password, key or API token exists anywhere. The app looks for an issue that already carries this correlation id before it creates one. It is not retried: Jira's search trails a new issue by a moment, so asking again at once could find nothing and create a second. A failure goes to the caller, and by the time the incident is tried again the search has caught up.",
+              "inputs": {
+                "method": "POST",
+                "uri": "@parameters('web_trigger_url')",
+                "headers": {
+                  "Accept": "application/json",
+                  "Content-Type": "application/json"
+                },
+                "body": "@outputs('Compose_-_Request')",
+                "authentication": {
+                  "type": "ManagedServiceIdentity",
+                  "identity": "${identity_id}",
+                  "audience": "${audience}"
+                },
+                "retryPolicy": {
+                  "type": "none"
+                }
+              },
+              "runAfter": {}
+            },
+            "Response_-_Opened": {
+              "type": "Response",
+              "kind": "Http",
+              "description": "The answer every ticket Logic App gives, in the same form whatever the ticket system: which system, the ticket's id, the number a person reads, a link, whether it is open or closed, and whether this call created it. It is built field by field from what the app said, so nothing else the app might send reaches the caller.",
+              "inputs": {
+                "statusCode": 200,
+                "headers": {
+                  "Content-Type": "application/json"
+                },
+                "body": {
+                  "ticketSystem": "jira",
+                  "ticketId": "@{body('HTTP_-_Open_ticket')?['ticketId']}",
+                  "ticketNumber": "@{body('HTTP_-_Open_ticket')?['ticketNumber']}",
+                  "ticketUrl": "@{body('HTTP_-_Open_ticket')?['ticketUrl']}",
+                  "state": "@{if(equals(body('HTTP_-_Open_ticket')?['state'], 'closed'), 'closed', 'open')}",
+                  "created": "@equals(body('HTTP_-_Open_ticket')?['created'], true)"
+                }
+              },
+              "runAfter": {
+                "HTTP_-_Open_ticket": [
+                  "Succeeded"
+                ]
+              }
+            }
+          },
+          "else": {
+            "actions": {
+              "HTTP_-_Tell_ticket": {
+                "type": "Http",
+                "description": "Asks the Forge app to add a note to the issue, close it or reopen it, signed in the same way. The app touches an issue only if it carries this correlation id. Closing a closed issue and reopening an open one change nothing, so these are safe to try again and keep the platform's usual retries.",
+                "inputs": {
+                  "method": "POST",
+                  "uri": "@parameters('web_trigger_url')",
+                  "headers": {
+                    "Accept": "application/json",
+                    "Content-Type": "application/json"
+                  },
+                  "body": "@outputs('Compose_-_Request')",
+                  "authentication": {
+                    "type": "ManagedServiceIdentity",
+                    "identity": "${identity_id}",
+                    "audience": "${audience}"
+                  }
+                },
+                "runAfter": {}
+              },
+              "Response_-_Told": {
+                "type": "Response",
+                "kind": "Http",
+                "description": "The same answer, for the issue that was noted, closed or reopened.",
+                "inputs": {
+                  "statusCode": 200,
+                  "headers": {
+                    "Content-Type": "application/json"
+                  },
+                  "body": {
+                    "ticketSystem": "jira",
+                    "ticketId": "@{body('HTTP_-_Tell_ticket')?['ticketId']}",
+                    "ticketNumber": "@{body('HTTP_-_Tell_ticket')?['ticketNumber']}",
+                    "ticketUrl": "@{body('HTTP_-_Tell_ticket')?['ticketUrl']}",
+                    "state": "@{if(equals(body('HTTP_-_Tell_ticket')?['state'], 'closed'), 'closed', 'open')}",
+                    "created": false
+                  }
+                },
+                "runAfter": {
+                  "HTTP_-_Tell_ticket": [
+                    "Succeeded"
+                  ]
+                }
+              }
+            }
+          },
+          "runAfter": {
+            "Compose_-_Request": [
+              "Succeeded"
+            ]
+          }
+        }
+      },
+      "runAfter": {}
+    },
+${failure_actions}
+  },
+  "outputs": {}
+}

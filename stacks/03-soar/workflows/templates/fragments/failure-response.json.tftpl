@@ -1,0 +1,97 @@
+    "Scope_-_Failed": {
+      "type": "Scope",
+      "description": "The one way a failed operation ends: the caller is told what failed, and the run fails. It runs only when the work above did not succeed, so a successful operation never reaches it.",
+      "actions": {
+        "Compose_-_Calls": {
+          "type": "Compose",
+          "description": "How each call this workflow makes to another service ended. The list is generated from the definition when it is rendered, so a call added to the workflow is covered without editing this step. A call that did not run reads as empty.",
+          "inputs": [
+    %{ for i, c in calls ~}
+            {
+              "name": "${c}",
+              "status": "@{actions('${c}')?['status']}",
+              "code": "@{coalesce(actions('${c}')?['outputs']?['statusCode'], actions('${c}')?['code'])}",
+              "message": "@{take(string(coalesce(actions('${c}')?['outputs']?['body'], actions('${c}')?['error'], '')), 300)}"
+            }%{ if i < length(calls) - 1 },%{ endif }
+    %{ endfor ~}
+          ],
+          "runAfter": {}
+        },
+        "Filter_-_Failed_calls": {
+          "type": "Query",
+          "description": "The calls that failed or timed out.",
+          "inputs": {
+            "from": "@outputs('Compose_-_Calls')",
+            "where": "@or(equals(item()?['status'], 'Failed'), equals(item()?['status'], 'TimedOut'))"
+          },
+          "runAfter": {
+            "Compose_-_Calls": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Compose_-_Failure_detail": {
+          "type": "Compose",
+          "description": "The failure in words: the call that failed, its status and what the ticket system said.",
+          "inputs": "@if(greater(length(coalesce(actions('Filter_-_Failed_calls')?['outputs']?['body'], json('[]'))), 0), concat(last(coalesce(actions('Filter_-_Failed_calls')?['outputs']?['body'], json('[]')))?['name'], ' failed (', last(coalesce(actions('Filter_-_Failed_calls')?['outputs']?['body'], json('[]')))?['code'], '): ', last(coalesce(actions('Filter_-_Failed_calls')?['outputs']?['body'], json('[]')))?['message']), 'The ticket operation failed before it reached the ticket system; the run history has the detail')",
+          "runAfter": {
+            "Filter_-_Failed_calls": [
+              "Succeeded",
+              "Failed",
+              "Skipped",
+              "TimedOut"
+            ]
+          }
+        },
+        "Response_-_Failed": {
+          "type": "Response",
+          "kind": "Http",
+          "description": "Tells the caller the operation failed and why, so the reason reaches the incident table through the caller's own failure row. This workflow writes no rows itself: it holds no permission on anything but the ticket system.",
+          "inputs": {
+            "statusCode": 502,
+            "headers": {
+              "Content-Type": "application/json"
+            },
+            "body": {
+              "error": {
+                "code": "${terminate_code}",
+                "message": "@{coalesce(actions('Compose_-_Failure_detail')?['outputs'], 'The ticket operation failed; the run history has the detail')}"
+              }
+            }
+          },
+          "runAfter": {
+            "Compose_-_Failure_detail": [
+              "Succeeded",
+              "Failed",
+              "Skipped",
+              "TimedOut"
+            ]
+          }
+        },
+        "Terminate_-_Run_failed": {
+          "type": "Terminate",
+          "description": "A caught failure is still a failure: without this the run would report Succeeded and every alert built on run status would stay quiet.",
+          "inputs": {
+            "runStatus": "Failed",
+            "runError": {
+              "code": "${terminate_code}",
+              "message": "@{coalesce(actions('Compose_-_Failure_detail')?['outputs'], 'The ticket operation failed; the run history has the detail')}"
+            }
+          },
+          "runAfter": {
+            "Response_-_Failed": [
+              "Succeeded",
+              "Failed",
+              "Skipped",
+              "TimedOut"
+            ]
+          }
+        }
+      },
+      "runAfter": {
+        "${scope}": [
+          "Failed",
+          "TimedOut"
+        ]
+      }
+    }

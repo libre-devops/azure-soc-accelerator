@@ -1,0 +1,45 @@
+# The Forge app that stands in front of Jira for the ticket-jira Logic App.
+#
+# A web trigger takes each request. Left as it comes, a web trigger answers anyone who has its
+# address, so the function proves the caller itself: the caller presents a token Microsoft Entra ID
+# issued to a managed identity, and the function checks the signature, the tenant, the audience and
+# the identity before it touches Jira. Forge's own check for a web trigger is a shared secret, which
+# is not used here: neither side stores a secret. docs/jira.md in this repository has the steps.
+modules:
+  webtrigger:
+    - key: ticket
+      function: ticket
+      urlFormat: v2
+      response:
+        type: dynamic
+  function:
+    - key: ticket
+      handler: index.trigger
+  # Asks Jira to index the correlation id the app stores on each issue it opens. That is what lets
+  # the app find the issue again, and lets a person search for one:
+  # socCorrelationId = "<correlation id>"
+  jira:entityProperty:
+    - key: soc-incident
+      entityType: issue
+      propertyKey: socIncident
+      values:
+        - path: correlationId
+          type: string
+          searchAlias: socCorrelationId
+permissions:
+  scopes:
+    # Read issues and search for them.
+    - read:jira-work
+    # Create issues, comment on them and move them through their workflow.
+    - write:jira-work
+  external:
+    fetch:
+      backend:
+        # The tenant's public signing keys, which every token is checked against. A national cloud
+        # signs tokens somewhere else and needs its own host here.
+        - login.microsoftonline.com
+app:
+  # `forge register` writes your own app id here.
+  id: ari:cloud:ecosystem::app/00000000-0000-0000-0000-000000000000
+  runtime:
+    name: nodejs24.x

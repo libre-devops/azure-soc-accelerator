@@ -1,0 +1,61 @@
+# CodeQL's security-and-quality queries, written to the repository's code scanning. The repository
+# holds Terraform and Logic App definitions, which CodeQL does not read, and three things it does:
+# its workflows (actions), the scripts under scripts/ and tests/ (python), and the Jira app under
+# apps/jira (javascript-typescript), which checks the tokens callers present and so is the code here
+# that most needs reading this way. Weekly too, since new queries need no change here to matter.
+name: CodeQL
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    # Mondays, 03:00 UTC
+    - cron: '0 3 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  analyse:
+    name: Analyse (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      # Writing the findings to code scanning.
+      security-events: write
+      # Reading this run's own workflow.
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The workflows themselves.
+          - language: actions
+            build-mode: none
+          # The scripts that render and test the Logic App definitions and set ServiceNow up.
+          - language: python
+            build-mode: none
+          # The Forge app that stands in front of Jira.
+          - language: javascript-typescript
+            build-mode: none
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialise CodeQL
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          # Vulnerability patterns and bad practice both.
+          queries: security-and-quality
+
+      - name: Perform CodeQL analysis
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: /language:${{ matrix.language }}

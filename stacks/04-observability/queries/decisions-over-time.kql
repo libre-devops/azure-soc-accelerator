@@ -1,0 +1,24 @@
+// What the dispatcher decided, by type, and the tickets each product responder opened, per hour.
+//
+// A decision (open, resume, sync, skip, defer) counts once per dispatcher run, at the "received" row
+// the dispatcher writes for the run. A responder and sync repeat the decision they were handed on their own
+// rows, under their own run ids, so counting every row would count one decision twice. A ticket
+// counts once per incident, at its first "opened" row, under the responder that opened it.
+//
+// The empty datatable gives the union a typed leg, so the query returns no rows rather than an error
+// while SocIncidents_CL has no rows yet.
+let SocIncidents = union isfuzzy=true
+    (datatable (TimeGenerated: datetime, CorrelationId: string, RunId: string, Stage: string, Decision: string, Responder: string) []),
+    (SocIncidents_CL);
+let Decisions = SocIncidents
+    | where Stage == "received" and isnotempty(Decision)
+    | summarize TimeGenerated = min(TimeGenerated) by CorrelationId, RunId, Decision
+    | project TimeGenerated, Series = strcat("Decision: ", Decision);
+let Tickets = SocIncidents
+    | where Stage == "opened" and isnotempty(CorrelationId)
+    | summarize arg_min(TimeGenerated, Responder) by CorrelationId
+    | project TimeGenerated, Series = strcat("Tickets: ", iff(isempty(Responder), "no responder", Responder));
+union Decisions, Tickets
+| make-series Count = count() default = 0 on TimeGenerated step 1h by Series
+| mv-expand TimeGenerated to typeof(datetime), Count to typeof(long)
+| project TimeGenerated, Series, Count

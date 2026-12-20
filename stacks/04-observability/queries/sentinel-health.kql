@@ -1,0 +1,24 @@
+// Microsoft Sentinel's own view of the automation: automation rule runs and playbook triggers whose
+// status is anything but Success (Failure or Partial success). When Sentinel could not start the dispatcher,
+// no Logic App runs and no SocIncidents_CL row is written, so this is the only record of it.
+//
+// SentinelHealth names the resource types "Automation rule" and "Playbook", with the operations
+// "Automation rule run" and "Playbook was triggered"; either test selects the row. Matching is
+// case-insensitive so that a value such as "Partial success" matches in either capitalisation. The
+// incident's number and name come from ExtendedProperties; the name is given as the incident's
+// resource id, so its last segment, the resource name, is taken as the correlation id.
+//
+// The empty datatable gives the union a typed leg, so the query returns no rows rather than an error
+// while SentinelHealth has no rows yet.
+let Health = union isfuzzy=true
+    (datatable (TimeGenerated: datetime, OperationName: string, SentinelResourceType: string, SentinelResourceName: string, Status: string, Reason: string, Description: string, ExtendedProperties: dynamic) []),
+    (SentinelHealth);
+Health
+| where SentinelResourceType in~ ("Automation rule", "Playbook")
+    or OperationName in~ ("Automation rule run", "Playbook was triggered")
+| where Status !~ "Success"
+| extend
+    IncidentNumber = tostring(ExtendedProperties.IncidentNumber),
+    CorrelationId = tostring(split(tostring(ExtendedProperties.IncidentName), "/")[-1])
+| project TimeGenerated, SentinelResourceType, SentinelResourceName, OperationName, Status, Reason, Description, IncidentNumber, CorrelationId
+| order by TimeGenerated desc

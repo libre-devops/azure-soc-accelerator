@@ -1,0 +1,86 @@
+# Plans and applies one stack, or every numbered stack in order, and only when run by hand. It goes
+# through libre-devops/terraform-azure, signed in with OIDC, so no secret is stored: the identity
+# and the state account are repository (or environment) variables, listed in README.md. The job
+# runs in the GitHub environment of the same name as the Terraform workspace, so that environment's
+# protection rules, its required reviewers included, hold for every apply.
+name: Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      stack:
+        description: The stack to apply, or all of them in order.
+        type: choice
+        options: [all, platform, content, soar, observability]
+        default: all
+      environment:
+        description: The environment, which is both the Terraform workspace and the GitHub environment.
+        type: choice
+        options: [dev, tst, uat, ppd, prd]
+        default: dev
+
+permissions: {}
+
+concurrency:
+  # One run at a time against an environment's state, a deploy or a destroy, never cancelled
+  # halfway through an apply.
+  group: terraform-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  apply:
+    name: Plan and apply (${{ inputs.stack }}, ${{ inputs.environment }})
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      # The token azure/login exchanges for an Entra one.
+      id-token: write
+    env:
+      # What says which ticket systems stacks/03-soar deploys: a system whose address is not set is
+      # left out. They are addresses and names, not credentials, and are set as variables on the
+      # repository or the environment. A run's log shows the plan, and so these values, to whoever
+      # may read it: set as secrets of the same names instead, GitHub masks them there. Other
+      # stacks do not read them.
+      TF_VAR_servicenow_instance_url: ${{ secrets.SERVICENOW_INSTANCE_URL || vars.SERVICENOW_INSTANCE_URL }}
+      TF_VAR_servicenow_audience: ${{ secrets.SERVICENOW_AUDIENCE || vars.SERVICENOW_AUDIENCE }}
+      TF_VAR_jira_web_trigger_url: ${{ secrets.JIRA_WEB_TRIGGER_URL || vars.JIRA_WEB_TRIGGER_URL }}
+      TF_VAR_jira_audience: ${{ secrets.JIRA_AUDIENCE || vars.JIRA_AUDIENCE }}
+      TF_VAR_jira_project: ${{ vars.JIRA_PROJECT }}
+      TF_VAR_ticket_system: ${{ vars.TICKET_SYSTEM }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the Terraform version
+        id: terraform
+        run: echo "version=$(tr -d '[:space:]' < .terraform-version)" >> "$GITHUB_OUTPUT"
+
+      - name: Plan and apply
+        uses: libre-devops/terraform-azure@3b6488e447065ba997b656b68a13b7a5264e29dc # v1.0.6
+        with:
+          terraform-code-location: stacks
+          # A numbered folder is named without its number (01-platform is platform), and all runs
+          # every numbered stack in order.
+          terraform-stack-to-run-json: '["${{ inputs.stack }}"]'
+          terraform-workspace: ${{ inputs.environment }}
+          terraform-version: ${{ steps.terraform.outputs.version }}
+          run-terraform-plan: true
+          run-terraform-apply: true
+          tflint-config-file: ${{ github.workspace }}/.tflint.hcl
+          arm-client-id: ${{ vars.AZURE_CLIENT_ID }}
+          arm-tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          arm-subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          firewall-storage-account-name: ${{ vars.TFSTATE_STORAGE_ACCOUNT }}
+          firewall-storage-resource-group: ${{ vars.TFSTATE_RESOURCE_GROUP }}
+          # One state per stack, each key named from this prefix and the stack's folder, so the key
+          # does not depend on the folder the repository is checked out to.
+          terraform-init-create-backend-state-file-prefix: azure-soc-accelerator
+          # No -upgrade, so init keeps to each stack's committed lock file.
+          terraform-init-extra-args-json: >-
+            ["-reconfigure",
+            "-backend-config=resource_group_name=${{ vars.TFSTATE_RESOURCE_GROUP }}",
+            "-backend-config=storage_account_name=${{ vars.TFSTATE_STORAGE_ACCOUNT }}",
+            "-backend-config=container_name=${{ vars.TFSTATE_BLOB_CONTAINER }}"]

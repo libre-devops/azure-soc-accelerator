@@ -1,0 +1,38 @@
+locals {
+  env = terraform.workspace
+
+  platform_rg_name = "rg-${var.short}-${var.loc}-${local.env}-001"
+  workspace_name   = "log-${var.short}-${var.loc}-${local.env}-001"
+  nsp_law_name     = "log-${var.short}-${var.loc}-${local.env}-002"
+  dce_name         = "dce-${var.short}-${var.loc}-${local.env}-001"
+  dcr_name         = "dcr-${var.short}-${var.loc}-${local.env}-001"
+  ledger_sa_name   = "sa${var.short}${var.loc}${local.env}001"
+  nsp_name         = "nsp-${var.short}-${var.loc}-${local.env}-001"
+
+  # The custom log table every Logic App writes to, one row per step in an incident's journey, and
+  # the stream the data collection rule takes those rows on. The schema is part of the product:
+  # the dashboard, the alerts and the sweep all read these columns.
+  incident_table  = "SocIncidents_CL"
+  incident_stream = "Custom-${local.incident_table}"
+
+  incident_columns = [
+    { name = "TimeGenerated", type = "datetime", description = "When the step happened." },
+    { name = "CorrelationId", type = "string", description = "The Microsoft Sentinel incident's resource name. One per incident, on every row, ticket and Logic App run." },
+    { name = "IncidentNumber", type = "int", description = "The Microsoft Sentinel incident number." },
+    { name = "IncidentTitle", type = "string", description = "The incident's title at the time." },
+    { name = "Severity", type = "string", description = "High, Medium, Low or Informational." },
+    { name = "Status", type = "string", description = "The incident's status at the time: New, Active or Closed." },
+    { name = "IncidentCreatedTime", type = "datetime", description = "When Microsoft Sentinel created the incident." },
+    { name = "ProviderIncidentId", type = "string", description = "The Microsoft Defender incident id, when there is one." },
+    { name = "Stage", type = "string", description = "What happened: received, claimed, dispatched, duplicate, skipped, opened, noted, closed, redriven or failed." },
+    { name = "Decision", type = "string", description = "What the dispatcher decided the incident needs: open, resume, defer, sync or skip." },
+    { name = "Responder", type = "string", description = "The product responder chosen for the incident." },
+    { name = "TicketSystem", type = "string", description = "The ticket system the ticket is in." },
+    { name = "TicketId", type = "string", description = "The ticket system's own id for the ticket." },
+    { name = "TicketNumber", type = "string", description = "The ticket number a person reads." },
+    { name = "TicketUrl", type = "string", description = "A link to the ticket." },
+    { name = "Workflow", type = "string", description = "The Logic App that wrote the row." },
+    { name = "RunId", type = "string", description = "That Logic App's run id." },
+    { name = "Detail", type = "string", description = "A reason or an error, in words." },
+  ]
+}

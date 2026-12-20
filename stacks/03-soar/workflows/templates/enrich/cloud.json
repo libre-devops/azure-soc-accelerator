@@ -1,0 +1,129 @@
+{
+  "Filter_-_Azure_resources": {
+    "type": "Query",
+    "description": "The incident's Azure resources.",
+    "inputs": {
+      "from": "@coalesce(triggerBody()?['incident']?['properties']?['relatedEntities'], json('[]'))",
+      "where": "@equals(toLower(coalesce(item()?['kind'], '')), 'azureresource')"
+    },
+    "runAfter": {}
+  },
+  "Select_-_Azure_resource_lines": {
+    "type": "Select",
+    "description": "One line per Azure resource: its resource id.",
+    "inputs": {
+      "from": "@body('Filter_-_Azure_resources')",
+      "select": "@coalesce(item()?['properties']?['resourceId'], item()?['properties']?['friendlyName'], 'unnamed resource')"
+    },
+    "runAfter": {
+      "Filter_-_Azure_resources": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Filter_-_Cloud_applications": {
+    "type": "Query",
+    "description": "The incident's cloud applications.",
+    "inputs": {
+      "from": "@coalesce(triggerBody()?['incident']?['properties']?['relatedEntities'], json('[]'))",
+      "where": "@equals(toLower(coalesce(item()?['kind'], '')), 'cloudapplication')"
+    },
+    "runAfter": {
+      "Select_-_Azure_resource_lines": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Select_-_Cloud_application_lines": {
+    "type": "Select",
+    "description": "One line per cloud application: its name.",
+    "inputs": {
+      "from": "@body('Filter_-_Cloud_applications')",
+      "select": "@coalesce(item()?['properties']?['appName'], item()?['properties']?['friendlyName'], 'unnamed application')"
+    },
+    "runAfter": {
+      "Filter_-_Cloud_applications": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Filter_-_Accounts": {
+    "type": "Query",
+    "description": "The incident's accounts.",
+    "inputs": {
+      "from": "@coalesce(triggerBody()?['incident']?['properties']?['relatedEntities'], json('[]'))",
+      "where": "@equals(toLower(coalesce(item()?['kind'], '')), 'account')"
+    },
+    "runAfter": {
+      "Select_-_Cloud_application_lines": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Select_-_Account_lines": {
+    "type": "Select",
+    "description": "One line per account: its name, its sign-in name when the incident carries one, and its directory object id.",
+    "inputs": {
+      "from": "@body('Filter_-_Accounts')",
+      "select": "@concat(coalesce(item()?['properties']?['friendlyName'], item()?['properties']?['accountName'], 'unnamed account'), if(empty(coalesce(item()?['properties']?['upnSuffix'], '')), '', concat(' | ', coalesce(item()?['properties']?['accountName'], ''), '@', coalesce(item()?['properties']?['upnSuffix'], ''))), if(empty(coalesce(item()?['properties']?['aadUserId'], '')), '', concat(' | object id ', coalesce(item()?['properties']?['aadUserId'], ''))))"
+    },
+    "runAfter": {
+      "Filter_-_Accounts": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Filter_-_IP_addresses": {
+    "type": "Query",
+    "description": "The incident's IP addresses.",
+    "inputs": {
+      "from": "@coalesce(triggerBody()?['incident']?['properties']?['relatedEntities'], json('[]'))",
+      "where": "@equals(toLower(coalesce(item()?['kind'], '')), 'ip')"
+    },
+    "runAfter": {
+      "Select_-_Account_lines": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Select_-_IP_lines": {
+    "type": "Select",
+    "description": "One line per IP address.",
+    "inputs": {
+      "from": "@body('Filter_-_IP_addresses')",
+      "select": "@coalesce(item()?['properties']?['address'], item()?['properties']?['friendlyName'], 'unknown address')"
+    },
+    "runAfter": {
+      "Filter_-_IP_addresses": [
+        "Succeeded"
+      ]
+    }
+  },
+  "Compose_-_Product_sections": {
+    "type": "Compose",
+    "description": "The sections this responder adds to the ticket. Every responder's enrichment ends with a step of this name that gives a list of sections, each a heading and its lines: that is the whole contract between a product and the rest of the responder. A section with no lines is left out of the ticket.",
+    "inputs": [
+      {
+        "heading": "Azure resources",
+        "lines": "@body('Select_-_Azure_resource_lines')"
+      },
+      {
+        "heading": "Cloud applications",
+        "lines": "@body('Select_-_Cloud_application_lines')"
+      },
+      {
+        "heading": "Accounts",
+        "lines": "@body('Select_-_Account_lines')"
+      },
+      {
+        "heading": "IP addresses",
+        "lines": "@body('Select_-_IP_lines')"
+      }
+    ],
+    "runAfter": {
+      "Select_-_IP_lines": [
+        "Succeeded"
+      ]
+    }
+  }
+}

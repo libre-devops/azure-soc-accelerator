@@ -1,0 +1,44 @@
+// One incident's whole journey, oldest first: every SocIncidents_CL row for its correlation id and
+// the start and end of every Logic App run whose client tracking id is that correlation id.
+//
+// Replace the placeholder in TargetCorrelationId with the incident's correlation id (the Microsoft
+// Sentinel incident's resource name, a GUID; every other query here shows it). With the placeholder
+// the query runs and returns no rows.
+//
+// The empty datatables give each union a typed leg, so the query returns no rows rather than an
+// error while either table, or the Logic Apps columns of AzureDiagnostics, do not exist yet.
+let TargetCorrelationId = "replace-with-a-correlation-id";
+let SocIncidents = union isfuzzy=true
+    (datatable (TimeGenerated: datetime, CorrelationId: string, Stage: string, Decision: string, Responder: string, TicketSystem: string, TicketNumber: string, Workflow: string, RunId: string, Detail: string) []),
+    (SocIncidents_CL);
+let LogicAppEvents = union isfuzzy=true
+    (datatable (TimeGenerated: datetime, ResourceProvider: string, Category: string, OperationName: string, status_s: string, resource_workflowName_s: string, resource_runId_s: string, error_code_s: string, correlation_clientTrackingId_s: string) []),
+    (AzureDiagnostics | where ResourceProvider == "MICROSOFT.LOGIC");
+let Steps = SocIncidents
+    | where CorrelationId == TargetCorrelationId
+    | project
+        TimeGenerated,
+        Source = "SocIncidents_CL",
+        Workflow,
+        RunId,
+        Event = Stage,
+        Outcome = Decision,
+        Responder,
+        Ticket = iff(isempty(TicketNumber), "", strcat(TicketSystem, " ", TicketNumber)),
+        Detail;
+let Runs = LogicAppEvents
+    | where Category == "WorkflowRuntime"
+    | where correlation_clientTrackingId_s == TargetCorrelationId
+    | where OperationName has "workflowRunStarted" or OperationName has "workflowRunCompleted"
+    | project
+        TimeGenerated,
+        Source = "Logic App run",
+        Workflow = resource_workflowName_s,
+        RunId = resource_runId_s,
+        Event = tostring(split(OperationName, "/")[-1]),
+        Outcome = status_s,
+        Responder = "",
+        Ticket = "",
+        Detail = error_code_s;
+union Steps, Runs
+| order by TimeGenerated asc

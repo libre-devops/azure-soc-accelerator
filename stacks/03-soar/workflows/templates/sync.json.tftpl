@@ -1,0 +1,443 @@
+{
+  "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "ledger_table_url": {
+      "type": "String"
+    },
+    "logs_ingestion_uri": {
+      "type": "String"
+    },
+    "sentinel_api_version": {
+      "type": "String"
+    },
+    "storage_api_version": {
+      "type": "String"
+    }
+  },
+  "triggers": {
+    "When_called": {
+      "type": "Request",
+      "kind": "Http",
+      "description": "Called by the dispatcher only, for an incident that already has a ticket. The body is checked against the schema before a run starts. The client tracking id is the correlation id.",
+      "inputs": {
+        "schema": {
+          "type": "object",
+          "required": [
+            "correlationId",
+            "incidentArmId",
+            "workspaceId",
+            "incident"
+          ],
+          "properties": {
+            "correlationId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "incidentArmId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "workspaceId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "decision": {
+              "type": "string"
+            },
+            "incident": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      "operationOptions": "EnableSchemaValidation",
+      "correlation": {
+        "clientTrackingId": "@{triggerBody()?['correlationId']}"
+      }
+    }
+  },
+  "actions": {
+    "Initialize_variable_-_Fault": {
+      "type": "InitializeVariable",
+      "description": "Empty unless the work below finds something it cannot carry on from without any step failing, such as a claim the ledger does not show. The failure exit reads it, so that case fails the run like any other.",
+      "inputs": {
+        "variables": [
+          {
+            "name": "fault",
+            "type": "string",
+            "value": ""
+          }
+        ]
+      },
+      "runAfter": {}
+    },
+    "Scope_-_Sync": {
+      "type": "Scope",
+      "description": "All of sync's work, so the one failure exit below sees anything that goes wrong in it.",
+      "actions": {
+        "Response_-_Accepted": {
+          "type": "Response",
+          "kind": "Http",
+          "description": "Answers the dispatcher at once, so the dispatcher does not wait for the ticket system.",
+          "inputs": {
+            "statusCode": 202,
+            "headers": {
+              "Content-Type": "application/json"
+            },
+            "body": {
+              "correlationId": "@{triggerBody()?['correlationId']}",
+              "runId": "@{workflow()?['run']?['name']}"
+            }
+          },
+          "runAfter": {}
+        },
+        "HTTP_-_Read_ledger_row": {
+          "type": "Http",
+          "description": "The incident's ledger row: its ticket, and the status, severity, owner and alert count the ticket was last told. A failure here stops the run.",
+          "inputs": {
+            "method": "GET",
+            "uri": "@{parameters('ledger_table_url')}()",
+            "queries": {
+              "$filter": "PartitionKey eq '@{triggerBody()?['workspaceId']}' and RowKey eq '@{triggerBody()?['correlationId']}'"
+            },
+            "headers": {
+              "Accept": "application/json;odata=nometadata",
+              "x-ms-date": "@{utcNow('R')}",
+              "x-ms-version": "@parameters('storage_api_version')"
+            },
+            "authentication": {
+              "type": "ManagedServiceIdentity",
+              "audience": "https://storage.azure.com/"
+            }
+          },
+          "runAfter": {
+            "Response_-_Accepted": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Compose_-_Ledger_row": {
+          "type": "Compose",
+          "description": "The incident's ledger row, or an empty object when there is none. The step that decides what the ticket needs refuses a row that names no ticket: sync never guesses what a ticket was told.",
+          "inputs": "@coalesce(first(coalesce(body('HTTP_-_Read_ledger_row')?['value'], json('[]'))), json('{}'))",
+          "runAfter": {
+            "HTTP_-_Read_ledger_row": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Compose_-_Incident_now": {
+          "type": "Compose",
+          "description": "The incident's values that a ticket shows, as Sentinel sent them, each as text so it compares cleanly with what the ledger holds.",
+          "inputs": {
+            "status": "@{triggerBody()?['incident']?['properties']?['status']}",
+            "severity": "@{triggerBody()?['incident']?['properties']?['severity']}",
+            "owner": "@{coalesce(triggerBody()?['incident']?['properties']?['owner']?['userPrincipalName'], triggerBody()?['incident']?['properties']?['owner']?['assignedTo'], '')}",
+            "alertCount": "@{coalesce(triggerBody()?['incident']?['properties']?['additionalData']?['alertsCount'], 0)}"
+          },
+          "runAfter": {
+            "Compose_-_Ledger_row": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Compose_-_Row": {
+          "type": "Compose",
+          "description": "The columns every row this run writes to the incident table has in common. Each write below copies it and sets the stage.",
+          "inputs": {
+            "TimeGenerated": "@{utcNow()}",
+            "CorrelationId": "@{triggerBody()?['correlationId']}",
+            "IncidentNumber": "@triggerBody()?['incident']?['properties']?['incidentNumber']",
+            "IncidentTitle": "@{triggerBody()?['incident']?['properties']?['title']}",
+            "Severity": "@{outputs('Compose_-_Incident_now')?['severity']}",
+            "Status": "@{outputs('Compose_-_Incident_now')?['status']}",
+            "IncidentCreatedTime": "@triggerBody()?['incident']?['properties']?['createdTimeUtc']",
+            "ProviderIncidentId": "@{triggerBody()?['incident']?['properties']?['providerIncidentId']}",
+            "Stage": "noted",
+            "Decision": "@{triggerBody()?['decision']}",
+            "Responder": "sync",
+            "TicketSystem": "@{outputs('Compose_-_Ledger_row')?['TicketSystem']}",
+            "TicketId": "@{outputs('Compose_-_Ledger_row')?['TicketId']}",
+            "TicketNumber": "@{outputs('Compose_-_Ledger_row')?['TicketNumber']}",
+            "TicketUrl": "@{outputs('Compose_-_Ledger_row')?['TicketUrl']}",
+            "Workflow": "@{workflow()?['name']}",
+            "RunId": "@{workflow()?['run']?['name']}",
+            "Detail": ""
+          },
+          "runAfter": {
+            "Compose_-_Incident_now": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Compose_-_Comparisons": {
+          "type": "Compose",
+          "description": "Each value a ticket shows, whether it differs from what the ticket was last told, and the line that says so.",
+          "inputs": [
+            {
+              "changed": "@not(equals(outputs('Compose_-_Incident_now')?['status'], coalesce(outputs('Compose_-_Ledger_row')?['SyncedStatus'], '')))",
+              "line": "Status: @{coalesce(outputs('Compose_-_Ledger_row')?['SyncedStatus'], 'not recorded')} to @{outputs('Compose_-_Incident_now')?['status']}"
+            },
+            {
+              "changed": "@not(equals(outputs('Compose_-_Incident_now')?['severity'], coalesce(outputs('Compose_-_Ledger_row')?['SyncedSeverity'], '')))",
+              "line": "Severity: @{coalesce(outputs('Compose_-_Ledger_row')?['SyncedSeverity'], 'not recorded')} to @{outputs('Compose_-_Incident_now')?['severity']}"
+            },
+            {
+              "changed": "@not(equals(outputs('Compose_-_Incident_now')?['owner'], coalesce(outputs('Compose_-_Ledger_row')?['SyncedOwner'], '')))",
+              "line": "Owner: @{if(empty(coalesce(outputs('Compose_-_Ledger_row')?['SyncedOwner'], '')), 'nobody', coalesce(outputs('Compose_-_Ledger_row')?['SyncedOwner'], ''))} to @{if(empty(outputs('Compose_-_Incident_now')?['owner']), 'nobody', outputs('Compose_-_Incident_now')?['owner'])}"
+            },
+            {
+              "changed": "@not(equals(outputs('Compose_-_Incident_now')?['alertCount'], string(coalesce(outputs('Compose_-_Ledger_row')?['SyncedAlertCount'], ''))))",
+              "line": "Alerts: @{coalesce(outputs('Compose_-_Ledger_row')?['SyncedAlertCount'], 'not recorded')} to @{outputs('Compose_-_Incident_now')?['alertCount']}"
+            }
+          ],
+          "runAfter": {
+            "Compose_-_Row": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Filter_-_Changes": {
+          "type": "Query",
+          "description": "The comparisons that found a difference.",
+          "inputs": {
+            "from": "@outputs('Compose_-_Comparisons')",
+            "where": "@equals(item()?['changed'], true)"
+          },
+          "runAfter": {
+            "Compose_-_Comparisons": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Select_-_Change_lines": {
+          "type": "Select",
+          "description": "The lines that say what changed.",
+          "inputs": {
+            "from": "@body('Filter_-_Changes')",
+            "select": "@item()?['line']"
+          },
+          "runAfter": {
+            "Filter_-_Changes": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Compose_-_Operation": {
+          "type": "Compose",
+          "description": "What the ticket needs: close when the incident is closed and the ticket is not, reopen when the incident is open again and the ticket is closed, a note when a value the ticket shows has changed, and nothing otherwise. A ledger row that names no ticket is a fault, because the dispatcher only sends incidents here that have one.",
+          "inputs": "@if(or(empty(coalesce(outputs('Compose_-_Ledger_row')?['TicketId'], '')), empty(coalesce(outputs('Compose_-_Ledger_row')?['TicketSystem'], ''))), 'fault', if(and(equals(outputs('Compose_-_Incident_now')?['status'], 'Closed'), not(equals(outputs('Compose_-_Ledger_row')?['State'], 'closed'))), 'close', if(and(not(equals(outputs('Compose_-_Incident_now')?['status'], 'Closed')), equals(outputs('Compose_-_Ledger_row')?['State'], 'closed')), 'reopen', if(greater(length(body('Filter_-_Changes')), 0), 'note', 'none'))))",
+          "runAfter": {
+            "Select_-_Change_lines": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Switch_-_Operation": {
+          "type": "Switch",
+          "description": "The ticket system is called only when there is something to tell it. Sync never writes to the incident, so its own work cannot start another sync.",
+          "expression": "@outputs('Compose_-_Operation')",
+          "cases": {
+            "Nothing": {
+              "case": "none",
+              "actions": {
+                "HTTP_-_Record_nothing_to_tell": {
+                  "type": "Http",
+                  "description": "Nothing the ticket shows has changed, which is recorded so the run has an end in the incident table.",
+                  "inputs": {
+                    "method": "POST",
+                    "uri": "@parameters('logs_ingestion_uri')",
+                    "headers": {
+                      "Content-Type": "application/json"
+                    },
+                    "body": [
+                      "@setProperty(setProperty(outputs('Compose_-_Row'), 'Stage', 'skipped'), 'Detail', 'Nothing changed that the ticket shows')"
+                    ],
+                    "authentication": {
+                      "type": "ManagedServiceIdentity",
+                      "audience": "https://monitor.azure.com"
+                    }
+                  },
+                  "runAfter": {}
+                }
+              }
+            },
+            "No_ticket": {
+              "case": "fault",
+              "actions": {
+                "Set_variable_-_Ledger_has_no_ticket": {
+                  "type": "SetVariable",
+                  "description": "The ledger has no ticket for this incident, so there is nothing to compare with and nothing to tell. It is handed to the failure exit, which fails the run, and nothing is guessed.",
+                  "inputs": {
+                    "name": "fault",
+                    "value": "The ledger holds no ticket for this incident, so there is nothing to tell"
+                  },
+                  "runAfter": {}
+                }
+              }
+            }
+          },
+          "default": {
+            "actions": {
+              "Compose_-_Request": {
+                "type": "Compose",
+                "description": "The request in the form every ticket Logic App takes: the operation, the ticket, a note listing what changed, and for a close the incident's classification as the resolution.",
+                "inputs": {
+                  "operation": "@{outputs('Compose_-_Operation')}",
+                  "correlationId": "@{triggerBody()?['correlationId']}",
+                  "ticketId": "@{outputs('Compose_-_Ledger_row')?['TicketId']}",
+                  "note": "@{concat(if(equals(outputs('Compose_-_Operation'), 'reopen'), 'The incident was reopened.', 'The incident changed.'), decodeUriComponent('%0A'), '- ', join(body('Select_-_Change_lines'), concat(decodeUriComponent('%0A'), '- ')))}",
+                  "resolution": "The incident was closed. Classification: @{coalesce(triggerBody()?['incident']?['properties']?['classification'], 'none given')}. Reason: @{coalesce(triggerBody()?['incident']?['properties']?['classificationReason'], 'none given')}. Comment: @{coalesce(triggerBody()?['incident']?['properties']?['classificationComment'], 'none given')}."
+                },
+                "runAfter": {}
+              },
+              "Switch_-_Ticket_system": {
+                "type": "Switch",
+                "description": "The ticket is told through the ticket Logic App for the system that holds it, which the ledger row names. One case per ticket system deployed.",
+                "expression": "@outputs('Compose_-_Ledger_row')?['TicketSystem']",
+                "cases": {
+  %{ for i, s in ticket_systems ~}
+                  "Ticket_system_${s.key}": {
+                    "case": "${s.key}",
+                    "actions": {
+                      "Workflow_-_Ticket_${s.key}": {
+                        "type": "Workflow",
+                        "description": "Tells the ${s.key} ticket and waits for the answer.",
+                        "inputs": {
+                          "host": {
+                            "triggerName": "When_called",
+                            "workflow": {
+                              "id": "${s.workflow_id}"
+                            }
+                          },
+                          "body": "@outputs('Compose_-_Request')"
+                        },
+                        "runAfter": {}
+                      }
+                    }
+                  }%{ if i < length(ticket_systems) - 1 },%{ endif }
+  %{ endfor ~}
+                },
+                "default": {
+                  "actions": {
+                    "HTTP_-_Record_unknown_ticket_system": {
+                      "type": "Http",
+                      "description": "The ledger names a ticket system this deployment has no ticket Logic App for, so the ticket cannot be told. That is a fault in the deployment, recorded as a failure.",
+                      "inputs": {
+                        "method": "POST",
+                        "uri": "@parameters('logs_ingestion_uri')",
+                        "headers": {
+                          "Content-Type": "application/json"
+                        },
+                        "body": [
+                          "@setProperty(setProperty(outputs('Compose_-_Row'), 'Stage', 'failed'), 'Detail', concat('The ledger names the ticket system ', coalesce(outputs('Compose_-_Ledger_row')?['TicketSystem'], ''), ', which this deployment has no ticket Logic App for'))"
+                        ],
+                        "authentication": {
+                          "type": "ManagedServiceIdentity",
+                          "audience": "https://monitor.azure.com"
+                        }
+                      },
+                      "runAfter": {}
+                    },
+                    "Terminate_-_Unknown_ticket_system": {
+                      "type": "Terminate",
+                      "description": "Ends the run as failed, so it is never read as a ticket that was told.",
+                      "inputs": {
+                        "runStatus": "Failed",
+                        "runError": {
+                          "code": "UnknownTicketSystem",
+                          "message": "The ledger names a ticket system this deployment has no ticket Logic App for."
+                        }
+                      },
+                      "runAfter": {
+                        "HTTP_-_Record_unknown_ticket_system": [
+                          "Succeeded",
+                          "Failed",
+                          "TimedOut"
+                        ]
+                      }
+                    }
+                  }
+                },
+                "runAfter": {
+                  "Compose_-_Request": [
+                    "Succeeded"
+                  ]
+                }
+              },
+              "HTTP_-_Record_sync_on_ledger": {
+                "type": "Http",
+                "description": "Writes what the ticket has now been told to the ledger row, after the ticket system has accepted it. If this write is lost the ticket is told again next time, which repeats a note but never loses a close.",
+                "inputs": {
+                  "method": "PATCH",
+                  "uri": "@{parameters('ledger_table_url')}(PartitionKey='@{triggerBody()?['workspaceId']}',RowKey='@{triggerBody()?['correlationId']}')",
+                  "headers": {
+                    "Accept": "application/json;odata=nometadata",
+                    "Content-Type": "application/json",
+                    "If-Match": "*",
+                    "x-ms-date": "@{utcNow('R')}",
+                    "x-ms-version": "@parameters('storage_api_version')"
+                  },
+                  "body": {
+                    "State": "@{if(equals(outputs('Compose_-_Operation'), 'close'), 'closed', 'open')}",
+                    "SyncedStatus": "@{outputs('Compose_-_Incident_now')?['status']}",
+                    "SyncedSeverity": "@{outputs('Compose_-_Incident_now')?['severity']}",
+                    "SyncedOwner": "@{outputs('Compose_-_Incident_now')?['owner']}",
+                    "SyncedAlertCount": "@{outputs('Compose_-_Incident_now')?['alertCount']}",
+                    "LastSyncedAt": "@{utcNow()}",
+                    "LastTouched": "@{utcNow()}"
+                  },
+                  "authentication": {
+                    "type": "ManagedServiceIdentity",
+                    "audience": "https://storage.azure.com/"
+                  }
+                },
+                "runAfter": {
+                  "Switch_-_Ticket_system": [
+                    "Succeeded"
+                  ]
+                }
+              },
+              "HTTP_-_Record_synced": {
+                "type": "Http",
+                "description": "The row that says the ticket was told: closed for a close, noted for a note or a reopen, with what changed.",
+                "inputs": {
+                  "method": "POST",
+                  "uri": "@parameters('logs_ingestion_uri')",
+                  "headers": {
+                    "Content-Type": "application/json"
+                  },
+                  "body": [
+                    "@setProperty(setProperty(setProperty(outputs('Compose_-_Row'), 'Stage', if(equals(outputs('Compose_-_Operation'), 'close'), 'closed', 'noted')), 'Detail', concat(if(equals(outputs('Compose_-_Operation'), 'reopen'), 'Reopened. ', ''), join(body('Select_-_Change_lines'), '; '))), 'TimeGenerated', utcNow())"
+                  ],
+                  "authentication": {
+                    "type": "ManagedServiceIdentity",
+                    "audience": "https://monitor.azure.com"
+                  }
+                },
+                "runAfter": {
+                  "HTTP_-_Record_sync_on_ledger": [
+                    "Succeeded"
+                  ]
+                }
+              }
+            }
+          },
+          "runAfter": {
+            "Compose_-_Operation": [
+              "Succeeded"
+            ]
+          }
+        }
+      },
+      "runAfter": {
+        "Initialize_variable_-_Fault": [
+          "Succeeded"
+        ]
+      }
+    },
+${failure_actions}
+  },
+  "outputs": {}
+}

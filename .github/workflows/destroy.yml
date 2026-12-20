@@ -1,0 +1,98 @@
+# Plans and destroys one stack, or every numbered stack in reverse order, and only when run by hand,
+# so a test estate is torn down in one run. It signs in as deploy.yml does, and runs in the same
+# GitHub environment, under the same protection rules. The environment's name has to be typed a
+# second time, so a slip in the first box cannot destroy the wrong one.
+name: Destroy
+
+on:
+  workflow_dispatch:
+    inputs:
+      stack:
+        description: The stack to destroy, or all of them in reverse order.
+        type: choice
+        options: [all, observability, soar, content, platform]
+        default: all
+      environment:
+        description: The environment, which is both the Terraform workspace and the GitHub environment.
+        type: choice
+        options: [dev, tst, uat, ppd, prd]
+        default: dev
+      confirm:
+        description: Type the environment's name again to confirm.
+        type: string
+        required: true
+
+permissions: {}
+
+concurrency:
+  # Shared with deploy.yml: one run at a time against an environment's state, never cancelled
+  # halfway through.
+  group: terraform-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  destroy:
+    name: Plan and destroy (${{ inputs.stack }}, ${{ inputs.environment }})
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      # The token azure/login exchanges for an Entra one.
+      id-token: write
+    env:
+      # What says which ticket systems stacks/03-soar deploys: a system whose address is not set is
+      # left out. They are addresses and names, not credentials, and are set as variables on the
+      # repository or the environment. A run's log shows the plan, and so these values, to whoever
+      # may read it: set as secrets of the same names instead, GitHub masks them there. Other
+      # stacks do not read them.
+      TF_VAR_servicenow_instance_url: ${{ secrets.SERVICENOW_INSTANCE_URL || vars.SERVICENOW_INSTANCE_URL }}
+      TF_VAR_servicenow_audience: ${{ secrets.SERVICENOW_AUDIENCE || vars.SERVICENOW_AUDIENCE }}
+      TF_VAR_jira_web_trigger_url: ${{ secrets.JIRA_WEB_TRIGGER_URL || vars.JIRA_WEB_TRIGGER_URL }}
+      TF_VAR_jira_audience: ${{ secrets.JIRA_AUDIENCE || vars.JIRA_AUDIENCE }}
+      TF_VAR_jira_project: ${{ vars.JIRA_PROJECT }}
+      TF_VAR_ticket_system: ${{ vars.TICKET_SYSTEM }}
+    steps:
+      - name: Check the confirmation
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          if [ "$CONFIRM" != "$ENVIRONMENT" ]; then
+            echo "::error::The confirmation does not match the environment, so nothing is destroyed."
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the Terraform version
+        id: terraform
+        run: echo "version=$(tr -d '[:space:]' < .terraform-version)" >> "$GITHUB_OUTPUT"
+
+      - name: Plan and destroy
+        uses: libre-devops/terraform-azure@3b6488e447065ba997b656b68a13b7a5264e29dc # v1.0.6
+        with:
+          terraform-code-location: stacks
+          # A numbered folder is named without its number (01-platform is platform), and all runs
+          # every numbered stack, the last first.
+          terraform-stack-to-run-json: '["${{ inputs.stack }}"]'
+          terraform-workspace: ${{ inputs.environment }}
+          terraform-version: ${{ steps.terraform.outputs.version }}
+          run-terraform-plan: false
+          run-terraform-plan-destroy: true
+          run-terraform-destroy: true
+          tflint-config-file: ${{ github.workspace }}/.tflint.hcl
+          arm-client-id: ${{ vars.AZURE_CLIENT_ID }}
+          arm-tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          arm-subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          firewall-storage-account-name: ${{ vars.TFSTATE_STORAGE_ACCOUNT }}
+          firewall-storage-resource-group: ${{ vars.TFSTATE_RESOURCE_GROUP }}
+          # The same keys deploy.yml writes.
+          terraform-init-create-backend-state-file-prefix: azure-soc-accelerator
+          terraform-init-extra-args-json: >-
+            ["-reconfigure",
+            "-backend-config=resource_group_name=${{ vars.TFSTATE_RESOURCE_GROUP }}",
+            "-backend-config=storage_account_name=${{ vars.TFSTATE_STORAGE_ACCOUNT }}",
+            "-backend-config=container_name=${{ vars.TFSTATE_BLOB_CONTAINER }}"]

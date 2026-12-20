@@ -1,0 +1,98 @@
+# Renders every Logic App definition with made-up values, with no provider and no Azure sign-in, so
+# the definitions can be checked before anything is deployed. scripts/render_definitions.py reads
+# this and writes build/definitions. Every id below is invented: the zeros stand for a real
+# subscription and tenant.
+
+locals {
+  subscription_id   = "00000000-0000-0000-0000-000000000000"
+  resource_group_id = "/subscriptions/${local.subscription_id}/resourceGroups/rg-ldo-uks-dev-002"
+  platform_rg_id    = "/subscriptions/${local.subscription_id}/resourceGroups/rg-ldo-uks-dev-001"
+
+  # Both ticket systems have settings in both renders, so both ticket Logic Apps are rendered and
+  # sync has a ticket system to tell for each. The renders differ in where new tickets are raised,
+  # and so only in the responders: which ticket Logic App they call, and whether a failed open is
+  # tried again at once. The second render's names carry the system, which keeps the two apart.
+  renders = {
+    servicenow = "logic-ldo-uks-dev"
+    jira       = "logic-ldo-uks-dev-jira"
+  }
+
+  gate = merge(
+    module.workflows["servicenow"].gate,
+    { for name, workflow in module.workflows["jira"].gate : name => workflow if strcontains(name, "-responder-") },
+  )
+}
+
+module "workflows" {
+  source   = "../"
+  for_each = local.renders
+
+  name_prefix       = each.value
+  resource_group_id = local.resource_group_id
+
+  claim_stale_minutes = 15
+  default_responder   = "default"
+  responders = {
+    default  = {}
+    cloud    = { products = ["Microsoft Defender for Cloud", "Azure Security Center"], priority = 40 }
+    email    = { products = ["Microsoft Defender for Office 365", "Office 365 Advanced Threat Protection"], priority = 30 }
+    endpoint = { products = ["Microsoft Defender for Endpoint", "Microsoft Defender Advanced Threat Protection"], priority = 20 }
+    identity = { products = ["Microsoft Entra ID Protection", "Azure Active Directory Identity Protection"], priority = 10 }
+  }
+  ticket_system = each.key
+
+  ledger_table_url     = "https://saldouksdev001.table.core.windows.net/ledger"
+  logs_ingestion_uri   = "https://dce-ldo-uks-dev-001.uksouth-1.ingest.monitor.azure.com/dataCollectionRules/dcr-00000000000000000000000000000000/streams/Custom-SocIncidents_CL?api-version=2023-01-01"
+  sentinel_api_version = "2025-09-01"
+  storage_api_version  = "2019-02-02"
+
+  sentinel_connection = {
+    connection_id   = "${local.resource_group_id}/providers/Microsoft.Web/connections/azuresentinel"
+    connection_name = "azuresentinel"
+    managed_api_id  = "/subscriptions/${local.subscription_id}/providers/Microsoft.Web/locations/uksouth/managedApis/azuresentinel"
+  }
+
+  servicenow = {
+    instance_url     = "https://example.service-now.com"
+    audience         = "api://00000000-0000-0000-0000-000000000000"
+    identity_id      = "${local.resource_group_id}/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-ldo-uks-dev-001"
+    table            = "sn_si_incident"
+    field_defaults   = { contact_type = "integration" }
+    severity_field   = "severity"
+    severity_map     = { High = "1", Medium = "2", Low = "3", Informational = "3" }
+    note_field       = "work_notes"
+    close_fields     = { state = "3" }
+    close_note_field = "close_notes"
+    reopen_fields    = { state = "16" }
+  }
+
+  jira = {
+    web_trigger_url  = "https://00000000-0000-0000-0000-000000000000.hello.atlassian-dev.net/x1/made-up"
+    audience         = "api://00000000-0000-0000-0000-000000000001"
+    identity_id      = "${local.resource_group_id}/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-ldo-uks-dev-002"
+    project          = "SOC"
+    issue_type       = "Task"
+    priority_map     = { High = "High", Medium = "Medium", Low = "Low", Informational = "Lowest" }
+    labels           = ["sentinel-incident"]
+    close_status     = ""
+    reopen_status    = ""
+    close_resolution = ""
+  }
+
+  sweep = {
+    enabled          = true
+    interval_minutes = 15
+    lookback_days    = 7
+    grace_minutes    = 20
+    batch_size       = 20
+  }
+
+  tenant_id        = "00000000-0000-0000-0000-000000000000"
+  workspace_arm_id = "${local.platform_rg_id}/providers/Microsoft.OperationalInsights/workspaces/log-ldo-uks-dev-001"
+  workspace_guid   = "00000000-0000-0000-0000-000000000000"
+}
+
+output "gate" {
+  description = "For each workflow, the rendered definition and what the deployment supplies to it."
+  value       = local.gate
+}

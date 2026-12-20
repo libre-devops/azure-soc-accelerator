@@ -1,0 +1,599 @@
+{
+  "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "$connections": {
+      "type": "Object",
+      "defaultValue": {}
+    },
+    "claim_stale_minutes": {
+      "type": "Int"
+    },
+    "default_responder": {
+      "type": "String"
+    },
+    "ledger_table_url": {
+      "type": "String"
+    },
+    "logs_ingestion_uri": {
+      "type": "String"
+    },
+    "routes": {
+      "type": "Array"
+    },
+    "sentinel_api_version": {
+      "type": "String"
+    },
+    "storage_api_version": {
+      "type": "String"
+    }
+  },
+  "triggers": {
+    "Microsoft_Sentinel_incident": {
+      "type": "ApiConnectionWebhook",
+      "description": "The one way in. Automation rules run this for a new incident and for an incident that changed, and the sweep runs it on demand for an incident whose ticket is missing or out of step, so live, changed and re-driven incidents all take the same path. The client tracking id is the incident's resource name, which is the correlation id on every row, ticket and run.",
+      "inputs": {
+        "host": {
+          "connection": {
+            "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+          }
+        },
+        "body": {
+          "callback_url": "@{listCallbackUrl()}"
+        },
+        "path": "/incident-creation"
+      },
+      "correlation": {
+        "clientTrackingId": "@{triggerBody()?['object']?['name']}"
+      }
+    }
+  },
+  "actions": {
+    "Initialize_variable_-_Fault": {
+      "type": "InitializeVariable",
+      "description": "Empty unless the work below finds something it cannot carry on from without any step failing, such as a claim the ledger does not show. The failure exit reads it, so that case fails the run like any other.",
+      "inputs": {
+        "variables": [
+          {
+            "name": "fault",
+            "type": "string",
+            "value": ""
+          }
+        ]
+      },
+      "runAfter": {}
+    },
+    "Scope_-_Dispatcher": {
+      "type": "Scope",
+      "description": "All of the dispatcher's work, so the one failure exit below sees anything that goes wrong in it.",
+      "actions": {
+        "Compose_-_Facts": {
+          "type": "Compose",
+          "description": "The incident values every later step reads, taken once from what Sentinel sent, so no step depends on which event started the run.",
+          "inputs": {
+            "correlationId": "@{triggerBody()?['object']?['name']}",
+            "incidentArmId": "@{triggerBody()?['object']?['id']}",
+            "workspaceId": "@{triggerBody()?['workspaceId']}",
+            "status": "@{triggerBody()?['object']?['properties']?['status']}"
+          },
+          "runAfter": {}
+        },
+        "HTTP_-_Read_ledger_row": {
+          "type": "Http",
+          "description": "The ledger is the only record consulted to decide what an incident needs. A query that names both keys answers 200 with an empty list when there is no row, so a missing row and a failed read cannot be confused: any failure here stops the run.",
+          "inputs": {
+            "method": "GET",
+            "uri": "@{parameters('ledger_table_url')}()",
+            "queries": {
+              "$filter": "PartitionKey eq '@{outputs('Compose_-_Facts')?['workspaceId']}' and RowKey eq '@{outputs('Compose_-_Facts')?['correlationId']}'"
+            },
+            "headers": {
+              "Accept": "application/json;odata=fullmetadata",
+              "x-ms-date": "@{utcNow('R')}",
+              "x-ms-version": "@parameters('storage_api_version')"
+            },
+            "authentication": {
+              "type": "ManagedServiceIdentity",
+              "audience": "https://storage.azure.com/"
+            }
+          },
+          "runAfter": {
+            "Compose_-_Facts": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Compose_-_Ledger_row": {
+          "type": "Compose",
+          "description": "The incident's ledger row, or an empty object when it has none, so later steps can ask whether it is empty.",
+          "inputs": "@coalesce(first(coalesce(body('HTTP_-_Read_ledger_row')?['value'], json('[]'))), json('{}'))",
+          "runAfter": {
+            "HTTP_-_Read_ledger_row": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Compose_-_Decision_code": {
+          "type": "Compose",
+          "description": "Decides from state, not from the event: the incident's status and its ledger row. No row and not closed: open. A row with no ticket yet belongs to another run (defer), unless that run has been quiet for longer than claim_stale_minutes, when this run takes it over (resume); the two times are compared as sortable text, and a row with no time on it counts as quiet. A row with a ticket: sync, unless both are already closed (skip). A reason follows the colon.",
+          "inputs": "@if(empty(outputs('Compose_-_Ledger_row')), if(equals(outputs('Compose_-_Facts')?['status'], 'Closed'), 'skip:The incident was closed before a ticket was raised', 'open'), if(or(equals(outputs('Compose_-_Ledger_row')?['State'], 'claimed'), equals(outputs('Compose_-_Ledger_row')?['State'], 'opening')), if(less(formatDateTime(coalesce(outputs('Compose_-_Ledger_row')?['LastTouched'], '2000-01-01T00:00:00Z'), 's'), formatDateTime(addMinutes(utcNow(), mul(-1, parameters('claim_stale_minutes'))), 's')), 'resume', 'defer:Another run is raising the ticket'), if(and(equals(outputs('Compose_-_Ledger_row')?['State'], 'closed'), equals(outputs('Compose_-_Facts')?['status'], 'Closed')), 'skip:The incident and its ticket are both closed', 'sync')))",
+          "runAfter": {
+            "Compose_-_Ledger_row": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Compose_-_Row": {
+          "type": "Compose",
+          "description": "The columns every row this run writes to the incident table has in common. Each write below copies it and sets the stage.",
+          "inputs": {
+            "TimeGenerated": "@{utcNow()}",
+            "CorrelationId": "@{outputs('Compose_-_Facts')?['correlationId']}",
+            "IncidentNumber": "@triggerBody()?['object']?['properties']?['incidentNumber']",
+            "IncidentTitle": "@{triggerBody()?['object']?['properties']?['title']}",
+            "Severity": "@{triggerBody()?['object']?['properties']?['severity']}",
+            "Status": "@{outputs('Compose_-_Facts')?['status']}",
+            "IncidentCreatedTime": "@triggerBody()?['object']?['properties']?['createdTimeUtc']",
+            "ProviderIncidentId": "@{triggerBody()?['object']?['properties']?['providerIncidentId']}",
+            "Stage": "received",
+            "Decision": "@{first(split(outputs('Compose_-_Decision_code'), ':'))}",
+            "Responder": "",
+            "TicketSystem": "@{outputs('Compose_-_Ledger_row')?['TicketSystem']}",
+            "TicketId": "@{outputs('Compose_-_Ledger_row')?['TicketId']}",
+            "TicketNumber": "@{outputs('Compose_-_Ledger_row')?['TicketNumber']}",
+            "TicketUrl": "@{outputs('Compose_-_Ledger_row')?['TicketUrl']}",
+            "Workflow": "@{workflow()?['name']}",
+            "RunId": "@{workflow()?['run']?['name']}",
+            "Detail": ""
+          },
+          "runAfter": {
+            "Compose_-_Decision_code": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Condition_-_Needs_a_ticket": {
+          "type": "If",
+          "description": "An incident with no ticket (open) or with a claim that went quiet (resume) is claimed and handed to a product responder. Everything else is a sync, or a row that says why nothing was done.",
+          "expression": {
+            "or": [
+              {
+                "equals": [
+                  "@outputs('Compose_-_Row')?['Decision']",
+                  "open"
+                ]
+              },
+              {
+                "equals": [
+                  "@outputs('Compose_-_Row')?['Decision']",
+                  "resume"
+                ]
+              }
+            ]
+          },
+          "actions": {
+            "Switch_-_Claim": {
+              "type": "Switch",
+              "description": "Takes the incident for this run. A new incident is claimed by inserting its row; a quiet one is taken over by updating the row it already has.",
+              "expression": "@outputs('Compose_-_Row')?['Decision']",
+              "cases": {
+                "Open": {
+                  "case": "open",
+                  "actions": {
+                    "HTTP_-_Claim_incident": {
+                      "type": "Http",
+                      "description": "Inserting the row is the claim: the table refuses a second insert for the same incident with 409, so two runs for one incident cannot both raise a ticket. A 409 shows here as a failed step and is a designed answer, which the read-back below settles.",
+                      "inputs": {
+                        "method": "POST",
+                        "uri": "@parameters('ledger_table_url')",
+                        "headers": {
+                          "Accept": "application/json;odata=nometadata",
+                          "Content-Type": "application/json",
+                          "Prefer": "return-no-content",
+                          "x-ms-date": "@{utcNow('R')}",
+                          "x-ms-version": "@parameters('storage_api_version')"
+                        },
+                        "body": {
+                          "PartitionKey": "@{outputs('Compose_-_Facts')?['workspaceId']}",
+                          "RowKey": "@{outputs('Compose_-_Facts')?['correlationId']}",
+                          "State": "claimed",
+                          "IncidentNumber": "@triggerBody()?['object']?['properties']?['incidentNumber']",
+                          "ProviderIncidentId": "@{triggerBody()?['object']?['properties']?['providerIncidentId']}",
+                          "IncidentArmId": "@{outputs('Compose_-_Facts')?['incidentArmId']}",
+                          "ClaimedBy": "@{workflow()?['run']?['name']}",
+                          "ClaimedAt": "@{utcNow()}",
+                          "LastTouched": "@{utcNow()}"
+                        },
+                        "authentication": {
+                          "type": "ManagedServiceIdentity",
+                          "audience": "https://storage.azure.com/"
+                        }
+                      },
+                      "runAfter": {}
+                    }
+                  }
+                },
+                "Resume": {
+                  "case": "resume",
+                  "actions": {
+                    "HTTP_-_Take_over_claim": {
+                      "type": "Http",
+                      "description": "Takes over a claim whose run went quiet before a ticket existed. If-Match carries the version read above, so of two runs resuming the same incident only one update is accepted and the other is refused with 412.",
+                      "inputs": {
+                        "method": "PATCH",
+                        "uri": "@{parameters('ledger_table_url')}(PartitionKey='@{outputs('Compose_-_Facts')?['workspaceId']}',RowKey='@{outputs('Compose_-_Facts')?['correlationId']}')",
+                        "headers": {
+                          "Accept": "application/json;odata=nometadata",
+                          "Content-Type": "application/json",
+                          "If-Match": "@{outputs('Compose_-_Ledger_row')?['odata.etag']}",
+                          "x-ms-date": "@{utcNow('R')}",
+                          "x-ms-version": "@parameters('storage_api_version')"
+                        },
+                        "body": {
+                          "State": "claimed",
+                          "ClaimedBy": "@{workflow()?['run']?['name']}",
+                          "ClaimedAt": "@{utcNow()}",
+                          "LastTouched": "@{utcNow()}"
+                        },
+                        "authentication": {
+                          "type": "ManagedServiceIdentity",
+                          "audience": "https://storage.azure.com/"
+                        }
+                      },
+                      "runAfter": {}
+                    }
+                  }
+                }
+              },
+              "default": {
+                "actions": {}
+              },
+              "runAfter": {}
+            },
+            "HTTP_-_Confirm_claim": {
+              "type": "Http",
+              "description": "Reads the row back to see which run owns the claim. It runs whether the claim step succeeded or was refused: a refusal is expected when another run got there first, and a retried write that had already landed is refused too, so the owner recorded on the row is what says whether this run may go on.",
+              "inputs": {
+                "method": "GET",
+                "uri": "@{parameters('ledger_table_url')}()",
+                "queries": {
+                  "$filter": "PartitionKey eq '@{outputs('Compose_-_Facts')?['workspaceId']}' and RowKey eq '@{outputs('Compose_-_Facts')?['correlationId']}'"
+                },
+                "headers": {
+                  "Accept": "application/json;odata=fullmetadata",
+                  "x-ms-date": "@{utcNow('R')}",
+                  "x-ms-version": "@parameters('storage_api_version')"
+                },
+                "authentication": {
+                  "type": "ManagedServiceIdentity",
+                  "audience": "https://storage.azure.com/"
+                }
+              },
+              "runAfter": {
+                "Switch_-_Claim": [
+                  "Succeeded",
+                  "Failed"
+                ]
+              }
+            },
+            "Compose_-_Claimed_row": {
+              "type": "Compose",
+              "description": "The row as it stands after the claim attempt, or an empty object when there is none.",
+              "inputs": "@coalesce(first(coalesce(body('HTTP_-_Confirm_claim')?['value'], json('[]'))), json('{}'))",
+              "runAfter": {
+                "HTTP_-_Confirm_claim": [
+                  "Succeeded"
+                ]
+              }
+            },
+            "Compose_-_Claim_state": {
+              "type": "Compose",
+              "description": "Who holds the claim, read from the ledger alone: this run when the row names it (ours); another run when the row names someone else and is not the row this run read before it tried (held); nobody this run can name when there is no row, or the row is unchanged, so this run's write never landed (refused). Refused is a fault, such as a missing role or a blocked network path, never a duplicate, so the failure exit after the scope fails the run and an incident is not dropped as a duplicate that is not one.",
+              "inputs": "@if(equals(outputs('Compose_-_Claimed_row')?['ClaimedBy'], workflow()?['run']?['name']), 'ours', if(and(not(empty(outputs('Compose_-_Claimed_row'))), not(equals(coalesce(outputs('Compose_-_Claimed_row')?['odata.etag'], ''), coalesce(outputs('Compose_-_Ledger_row')?['odata.etag'], '')))), 'held', 'refused'))",
+              "runAfter": {
+                "Compose_-_Claimed_row": [
+                  "Succeeded"
+                ]
+              }
+            },
+            "Switch_-_Claim_state": {
+              "type": "Switch",
+              "description": "Only the run named on the row goes on to raise the ticket. A run that finds another owner records a duplicate and stops. A refused claim does nothing here and is failed after the scope.",
+              "expression": "@outputs('Compose_-_Claim_state')",
+              "cases": {
+                "Ours": {
+                  "case": "ours",
+                  "actions": {
+                    "Select_-_Product_names": {
+                      "type": "Select",
+                      "description": "The products that raised the incident's alerts, in lower case, so the route table is matched without regard to case.",
+                      "inputs": {
+                        "from": "@coalesce(triggerBody()?['object']?['properties']?['additionalData']?['alertProductNames'], json('[]'))",
+                        "select": "@toLower(item())"
+                      },
+                      "runAfter": {}
+                    },
+                    "Filter_-_Route_label": {
+                      "type": "Query",
+                      "description": "A tag of the form route:<responder> on the incident overrides the route table. It is how an automation rule or an analyst sends an incident to a responder without changing this workflow.",
+                      "inputs": {
+                        "from": "@coalesce(triggerBody()?['object']?['properties']?['labels'], json('[]'))",
+                        "where": "@startsWith(toLower(coalesce(item()?['labelName'], '')), 'route:')"
+                      },
+                      "runAfter": {
+                        "Select_-_Product_names": [
+                          "Succeeded"
+                        ]
+                      }
+                    },
+                    "Filter_-_Matching_routes": {
+                      "type": "Query",
+                      "description": "The route table is an ordered list of responders and the products each one takes. Every route that names one of this incident's products is kept, and the first one wins.",
+                      "inputs": {
+                        "from": "@parameters('routes')",
+                        "where": "@greater(length(intersection(item()?['products'], body('Select_-_Product_names'))), 0)"
+                      },
+                      "runAfter": {
+                        "Filter_-_Route_label": [
+                          "Succeeded"
+                        ]
+                      }
+                    },
+                    "Compose_-_Responder": {
+                      "type": "Compose",
+                      "description": "The responder for this incident: the route tag if there is one, else the first matching route, else the default responder.",
+                      "inputs": "@if(greater(length(body('Filter_-_Route_label')), 0), toLower(trim(last(split(coalesce(first(body('Filter_-_Route_label'))?['labelName'], ''), ':')))), coalesce(first(body('Filter_-_Matching_routes'))?['responder'], parameters('default_responder')))",
+                      "runAfter": {
+                        "Filter_-_Matching_routes": [
+                          "Succeeded"
+                        ]
+                      }
+                    },
+                    "Compose_-_Envelope": {
+                      "type": "Compose",
+                      "description": "What a responder is given: the correlation id, where the incident lives, the version of the ledger row this run holds (the responder can only take the incident with it, so a claim that was taken over in the meantime cannot raise a second ticket), and the incident as Sentinel sent it, alerts and entities included, so the responder makes no call to read it again.",
+                      "inputs": {
+                        "correlationId": "@{outputs('Compose_-_Facts')?['correlationId']}",
+                        "incidentArmId": "@{outputs('Compose_-_Facts')?['incidentArmId']}",
+                        "workspaceId": "@{outputs('Compose_-_Facts')?['workspaceId']}",
+                        "ledgerEtag": "@{outputs('Compose_-_Claimed_row')?['odata.etag']}",
+                        "decision": "@{outputs('Compose_-_Row')?['Decision']}",
+                        "responder": "@{outputs('Compose_-_Responder')}",
+                        "incident": "@triggerBody()?['object']"
+                      },
+                      "runAfter": {
+                        "Compose_-_Responder": [
+                          "Succeeded"
+                        ]
+                      }
+                    },
+                    "Switch_-_Responder": {
+                      "type": "Switch",
+                      "description": "One Logic App per product. Each answers 202 at once and does its work in its own run, so this run does not wait for a ticket; the claim on the ledger is the record that a ticket is owed, and the sweep resumes a claim that goes quiet.",
+                      "expression": "@outputs('Compose_-_Responder')",
+                      "cases": {
+%{ for i, h in responders ~}
+                        "Responder_${h.key}": {
+                          "case": "${h.key}",
+                          "actions": {
+                            "Workflow_-_Responder_${h.key}": {
+                              "type": "Workflow",
+                              "description": "Hands the incident to the ${h.key} responder.",
+                              "inputs": {
+                                "host": {
+                                  "triggerName": "When_called",
+                                  "workflow": {
+                                    "id": "${h.workflow_id}"
+                                  }
+                                },
+                                "body": "@outputs('Compose_-_Envelope')"
+                              },
+                              "runAfter": {}
+                            }
+                          }
+                        }%{ if i < length(responders) - 1 },%{ endif }
+%{ endfor ~}
+                      },
+                      "default": {
+                        "actions": {
+                          "Workflow_-_Responder_fallback": {
+                            "type": "Workflow",
+                            "description": "A route tag that names no responder still gets a ticket: the incident goes to the default responder.",
+                            "inputs": {
+                              "host": {
+                                "triggerName": "When_called",
+                                "workflow": {
+                                  "id": "${default_responder_workflow_id}"
+                                }
+                              },
+                              "body": "@outputs('Compose_-_Envelope')"
+                            },
+                            "runAfter": {}
+                          }
+                        }
+                      },
+                      "runAfter": {
+                        "Compose_-_Envelope": [
+                          "Succeeded"
+                        ]
+                      }
+                    },
+                    "HTTP_-_Record_dispatch": {
+                      "type": "Http",
+                      "description": "Three rows for the incident table: received, claimed and dispatched. The dispatched row names the products, so routes can be tuned from the table. A dispatched row with nothing after it is a hand-off that was lost, which is what the alerts look for.",
+                      "inputs": {
+                        "method": "POST",
+                        "uri": "@parameters('logs_ingestion_uri')",
+                        "headers": {
+                          "Content-Type": "application/json"
+                        },
+                        "body": [
+                          "@outputs('Compose_-_Row')",
+                          "@setProperty(setProperty(outputs('Compose_-_Row'), 'Stage', 'claimed'), 'TimeGenerated', actions('HTTP_-_Confirm_claim')?['endTime'])",
+                          "@setProperty(setProperty(setProperty(setProperty(outputs('Compose_-_Row'), 'Stage', 'dispatched'), 'Responder', outputs('Compose_-_Responder')), 'Detail', concat('Products: ', join(body('Select_-_Product_names'), ', '))), 'TimeGenerated', utcNow())"
+                        ],
+                        "authentication": {
+                          "type": "ManagedServiceIdentity",
+                          "audience": "https://monitor.azure.com"
+                        }
+                      },
+                      "runAfter": {
+                        "Switch_-_Responder": [
+                          "Succeeded"
+                        ]
+                      }
+                    }
+                  }
+                },
+                "Held": {
+                  "case": "held",
+                  "actions": {
+                    "HTTP_-_Record_duplicate": {
+                      "type": "Http",
+                      "description": "Another run owns the claim, so this one raises nothing and says so in the incident table.",
+                      "inputs": {
+                        "method": "POST",
+                        "uri": "@parameters('logs_ingestion_uri')",
+                        "headers": {
+                          "Content-Type": "application/json"
+                        },
+                        "body": [
+                          "@outputs('Compose_-_Row')",
+                          "@setProperty(setProperty(setProperty(outputs('Compose_-_Row'), 'Stage', 'duplicate'), 'Detail', concat('The claim is held by run ', coalesce(outputs('Compose_-_Claimed_row')?['ClaimedBy'], 'unknown'))), 'TimeGenerated', utcNow())"
+                        ],
+                        "authentication": {
+                          "type": "ManagedServiceIdentity",
+                          "audience": "https://monitor.azure.com"
+                        }
+                      },
+                      "runAfter": {}
+                    }
+                  }
+                }
+              },
+              "default": {
+                "actions": {
+                  "Set_variable_-_Fault": {
+                    "type": "SetVariable",
+                    "description": "Nobody this run can name holds the incident: its own write did not land and no other run's did. That is a fault, such as a missing role or a blocked network path, and never a duplicate, so it is handed to the failure exit, which fails the run. Treating it as a duplicate would drop the incident.",
+                    "inputs": {
+                      "name": "fault",
+                      "value": "The ledger did not confirm that this run holds the incident, and no other run holds it"
+                    },
+                    "runAfter": {}
+                  }
+                }
+              },
+              "runAfter": {
+                "Compose_-_Claim_state": [
+                  "Succeeded"
+                ]
+              }
+            }
+          },
+          "else": {
+            "actions": {
+              "Condition_-_Needs_sync": {
+                "type": "If",
+                "description": "An incident that already has a ticket is passed to sync, which works out what changed. Anything else gets a row that says why nothing was done.",
+                "expression": {
+                  "and": [
+                    {
+                      "equals": [
+                        "@outputs('Compose_-_Row')?['Decision']",
+                        "sync"
+                      ]
+                    }
+                  ]
+                },
+                "actions": {
+                  "Workflow_-_Sync": {
+                    "type": "Workflow",
+                    "description": "Sync brings the ticket into step with the incident. It answers 202 at once and always ends with a row of its own.",
+                    "inputs": {
+                      "host": {
+                        "triggerName": "When_called",
+                        "workflow": {
+                          "id": "${sync_workflow_id}"
+                        }
+                      },
+                      "body": {
+                        "correlationId": "@{outputs('Compose_-_Facts')?['correlationId']}",
+                        "incidentArmId": "@{outputs('Compose_-_Facts')?['incidentArmId']}",
+                        "workspaceId": "@{outputs('Compose_-_Facts')?['workspaceId']}",
+                        "decision": "sync",
+                        "incident": "@triggerBody()?['object']"
+                      }
+                    },
+                    "runAfter": {}
+                  },
+                  "HTTP_-_Record_sync_dispatch": {
+                    "type": "Http",
+                    "description": "Two rows for the incident table: received, and dispatched to sync.",
+                    "inputs": {
+                      "method": "POST",
+                      "uri": "@parameters('logs_ingestion_uri')",
+                      "headers": {
+                        "Content-Type": "application/json"
+                      },
+                      "body": [
+                        "@outputs('Compose_-_Row')",
+                        "@setProperty(setProperty(setProperty(outputs('Compose_-_Row'), 'Stage', 'dispatched'), 'Responder', 'sync'), 'TimeGenerated', utcNow())"
+                      ],
+                      "authentication": {
+                        "type": "ManagedServiceIdentity",
+                        "audience": "https://monitor.azure.com"
+                      }
+                    },
+                    "runAfter": {
+                      "Workflow_-_Sync": [
+                        "Succeeded"
+                      ]
+                    }
+                  }
+                },
+                "else": {
+                  "actions": {
+                    "HTTP_-_Record_no_action": {
+                      "type": "Http",
+                      "description": "Doing nothing is a decision, so it is recorded with its reason and the incident table accounts for every incident Sentinel sent. A skip is final (stage skipped). A defer leaves the incident to the run that holds it (stage duplicate), which the sweep does not count as an answer: if that run never finishes, the incident is driven again.",
+                      "inputs": {
+                        "method": "POST",
+                        "uri": "@parameters('logs_ingestion_uri')",
+                        "headers": {
+                          "Content-Type": "application/json"
+                        },
+                        "body": [
+                          "@outputs('Compose_-_Row')",
+                          "@setProperty(setProperty(setProperty(outputs('Compose_-_Row'), 'Stage', if(equals(outputs('Compose_-_Row')?['Decision'], 'defer'), 'duplicate', 'skipped')), 'Detail', last(split(outputs('Compose_-_Decision_code'), ':'))), 'TimeGenerated', utcNow())"
+                        ],
+                        "authentication": {
+                          "type": "ManagedServiceIdentity",
+                          "audience": "https://monitor.azure.com"
+                        }
+                      },
+                      "runAfter": {}
+                    }
+                  }
+                },
+                "runAfter": {}
+              }
+            }
+          },
+          "runAfter": {
+            "Compose_-_Row": [
+              "Succeeded"
+            ]
+          }
+        }
+      },
+      "runAfter": {
+        "Initialize_variable_-_Fault": [
+          "Succeeded"
+        ]
+      }
+    },
+${failure_actions}
+  },
+  "outputs": {}
+}

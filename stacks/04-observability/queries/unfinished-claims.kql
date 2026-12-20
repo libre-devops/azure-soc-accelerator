@@ -1,0 +1,27 @@
+// Claims that never finished: correlation ids whose latest SocIncidents_CL row is "claimed" or
+// "dispatched" and is older than the grace period. The dispatcher claimed the incident (and perhaps handed
+// it to a responder), then nothing more was written: a run stopped without writing its "failed" row,
+// or is still running long after it should have finished.
+//
+// A "redriven" row is the sweep's note that it sent an incident through the dispatcher again. It is not a
+// step of a run, and it can land after the rows of the run it started, so it is left out when the
+// latest row is picked: a stuck claim stays listed however often the sweep drives it.
+//
+// GracePeriod is how long a step may take before the claim counts as stuck. The stack sets it from
+// its variables; the value here is its default, so the query also runs as it stands in Log
+// Analytics.
+//
+// The empty datatable gives the union a typed leg, so the query returns no rows rather than an error
+// while SocIncidents_CL has no rows yet.
+let GracePeriod = 20m;
+let SocIncidents = union isfuzzy=true
+    (datatable (TimeGenerated: datetime, CorrelationId: string, IncidentNumber: int, Stage: string, Decision: string, Responder: string, Workflow: string, RunId: string) []),
+    (SocIncidents_CL);
+SocIncidents
+| where isnotempty(CorrelationId) and Stage != "redriven"
+| summarize arg_max(TimeGenerated, IncidentNumber, Stage, Decision, Responder, Workflow, RunId) by CorrelationId
+| where Stage in ("claimed", "dispatched")
+| where TimeGenerated < ago(GracePeriod)
+| extend MinutesSince = round((now() - TimeGenerated) / 1m, 0)
+| project LastRow = TimeGenerated, CorrelationId, IncidentNumber, Stage, Decision, Responder, Workflow, RunId, MinutesSince
+| order by LastRow asc

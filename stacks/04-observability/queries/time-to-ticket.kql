@@ -1,0 +1,23 @@
+// How long an incident waits for its ticket, by product responder: from IncidentCreatedTime (when
+// Microsoft Sentinel created the incident) to the first "opened" row for its correlation id, as the
+// median and the 95th percentile in minutes.
+//
+// The median is the usual wait; the 95th percentile is the slow tail a responder or the ticket system
+// adds, and is the figure to watch.
+//
+// The empty datatable gives the union a typed leg, so the query returns no rows rather than an error
+// while SocIncidents_CL has no rows yet.
+let SocIncidents = union isfuzzy=true
+    (datatable (TimeGenerated: datetime, CorrelationId: string, IncidentCreatedTime: datetime, Stage: string, Responder: string) []),
+    (SocIncidents_CL);
+SocIncidents
+| where Stage == "opened" and isnotempty(CorrelationId) and isnotnull(IncidentCreatedTime)
+| summarize arg_min(TimeGenerated, IncidentCreatedTime, Responder) by CorrelationId
+| extend MinutesToTicket = (TimeGenerated - IncidentCreatedTime) / 1m
+| extend Responder = iff(isempty(Responder), "no responder", Responder)
+| summarize
+    Tickets = count(),
+    MedianMinutes = round(percentile(MinutesToTicket, 50), 1),
+    P95Minutes = round(percentile(MinutesToTicket, 95), 1)
+    by Responder
+| order by P95Minutes desc

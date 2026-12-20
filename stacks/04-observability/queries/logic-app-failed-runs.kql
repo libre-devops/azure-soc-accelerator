@@ -1,0 +1,26 @@
+// Logic App runs that failed, from the Logic Apps' own runtime diagnostics rather than from anything
+// a workflow writes: a run that dies before it can write a "failed" row still shows here. Each row
+// carries the run's client tracking id, which is the incident's correlation id.
+//
+// Consumption Logic Apps send the WorkflowRuntime category to AzureDiagnostics under the
+// MICROSOFT.LOGIC resource provider, with events for each run, trigger and action; the run's outcome
+// is the status_s of its workflowRunCompleted event. Failed, TimedOut and Aborted are the run statuses that
+// mean the run did not finish its work; Cancelled is left out, as it follows a deliberate request.
+//
+// The empty datatable gives the union a typed leg, so the query returns no rows rather than an error
+// while AzureDiagnostics, or its Logic Apps columns, do not exist yet.
+let LogicAppEvents = union isfuzzy=true
+    (datatable (TimeGenerated: datetime, ResourceProvider: string, Category: string, OperationName: string, status_s: string, resource_workflowName_s: string, resource_runId_s: string, error_code_s: string, correlation_clientTrackingId_s: string) []),
+    (AzureDiagnostics | where ResourceProvider == "MICROSOFT.LOGIC");
+LogicAppEvents
+| where Category == "WorkflowRuntime"
+| where OperationName has "workflowRunCompleted"
+| where status_s in ("Failed", "TimedOut", "Aborted")
+| project
+    TimeGenerated,
+    Workflow = resource_workflowName_s,
+    RunId = resource_runId_s,
+    Status = status_s,
+    ErrorCode = error_code_s,
+    CorrelationId = correlation_clientTrackingId_s
+| order by TimeGenerated desc

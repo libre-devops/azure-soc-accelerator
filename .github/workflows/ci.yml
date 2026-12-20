@@ -1,0 +1,272 @@
+# The offline gates, on every pull request and on main: formatting, each stack initialised without
+# its backend and validated, tflint, trivy, each stack's tests, the Logic App definitions rendered,
+# checked and run through their scenarios, the scripts' tests, the Jira app's tests and its
+# dependencies, and a secret scan. Nothing here signs in to Azure; deploy.yml and destroy.yml are
+# the only workflows that do, and only by hand. The same checks run on your own machine with
+# `just ci`.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# Each tool is pinned by version and by the SHA-256 of its release download, so CI runs what was
+# reviewed rather than whatever is newest that day. Renovate moves each version; move its hash with
+# it, from the release's checksums file.
+env:
+  # renovate: datasource=github-releases depName=terraform-linters/tflint
+  TFLINT_VERSION: 0.66.0
+  # tflint_linux_amd64.zip
+  TFLINT_SHA256: 22be11cadc25cd02401e94c0ccc91aa63467debb8485c2a755d98f4c0a9d1e2e
+  # renovate: datasource=github-releases depName=aquasecurity/trivy
+  TRIVY_VERSION: 0.77.0
+  # trivy_<version>_Linux-64bit.tar.gz
+  TRIVY_SHA256: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+  # renovate: datasource=github-releases depName=gitleaks/gitleaks
+  GITLEAKS_VERSION: 8.30.1
+  # gitleaks_<version>_linux_x64.tar.gz
+  GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+  # renovate: datasource=github-releases depName=libre-devops/ldo-go-cli
+  LDO_GO_VERSION: 0.14.0
+  # ldo-go-linux-amd64, from the release's SHA256SUMS. The release also carries a build provenance
+  # attestation: gh attestation verify ldo-go-linux-amd64 --repo libre-devops/ldo-go-cli
+  LDO_GO_SHA256: bdf482d11cde1a582ba084739c69a0a072860afa4aeecf5e5f2725ffa5b9a3ab
+
+jobs:
+  stacks:
+    name: Find the stacks
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    outputs:
+      stacks: ${{ steps.find.outputs.stacks }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Every folder under stacks/ that holds Terraform, so a new stack is checked with no change here.
+      - name: List the stacks
+        id: find
+        run: |
+          stacks="$(for d in stacks/*/; do
+            if compgen -G "${d}*.tf" > /dev/null; then echo "${d%/}"; fi
+          done | jq -Rnc '[inputs]')"
+          echo "stacks=${stacks}" >> "$GITHUB_OUTPUT"
+          echo "Stacks: ${stacks}"
+
+  fmt:
+    name: Terraform fmt
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the Terraform version
+        id: terraform
+        run: echo "version=$(tr -d '[:space:]' < .terraform-version)" >> "$GITHUB_OUTPUT"
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ steps.terraform.outputs.version }}
+          terraform_wrapper: false
+
+      - name: Check every stack is formatted
+        run: terraform fmt -check -recursive stacks
+
+  stack:
+    name: Validate, tflint and trivy (${{ matrix.stack }})
+    needs: stacks
+    if: needs.stacks.outputs.stacks != '[]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        stack: ${{ fromJSON(needs.stacks.outputs.stacks) }}
+    env:
+      # The folder name reaches the shell through the environment, never pasted into a script.
+      STACK: ${{ matrix.stack }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the Terraform version
+        id: terraform
+        run: echo "version=$(tr -d '[:space:]' < .terraform-version)" >> "$GITHUB_OUTPUT"
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ steps.terraform.outputs.version }}
+          terraform_wrapper: false
+
+      # Read only: a provider missing from the committed lock file fails here, rather than CI
+      # choosing one that nobody reviewed.
+      - name: Initialise without the backend
+        run: terraform -chdir="$STACK" init -backend=false -input=false -lockfile=readonly
+
+      - name: Validate
+        run: terraform -chdir="$STACK" validate
+
+      - uses: terraform-linters/setup-tflint@6ffdbaa3be476b3431f7275c26966ef32ff60337 # v6.3.2
+        with:
+          tflint_version: v${{ env.TFLINT_VERSION }}
+          checksums: ${{ env.TFLINT_SHA256 }}
+
+      - name: Install the tflint rulesets
+        env:
+          # The rulesets are GitHub release downloads; an authenticated call is not rate limited
+          # by the runner's shared address.
+          GITHUB_TOKEN: ${{ github.token }}
+        run: tflint --init --config "$GITHUB_WORKSPACE/.tflint.hcl"
+
+      - name: tflint
+        run: tflint --chdir="$STACK" --config="$GITHUB_WORKSPACE/.tflint.hcl"
+
+      - name: Install trivy
+        run: |
+          archive="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          curl -sSfL -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/$archive"
+          echo "${TRIVY_SHA256}  $RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" trivy
+
+      # The few findings this design accepts are listed, each with its reason, in .trivyignore.yaml.
+      - name: trivy (a HIGH or CRITICAL misconfiguration fails)
+        run: '"$RUNNER_TEMP/trivy" config --ignorefile .trivyignore.yaml --severity HIGH,CRITICAL --exit-code 1 "$STACK"'
+
+      # Every provider is mocked in a stack's tests, so they plan with no Azure sign-in.
+      - name: Terraform tests, where the stack has them
+        run: |
+          if compgen -G "$STACK/tests/*.tftest.hcl" > /dev/null; then
+            terraform -chdir="$STACK" test
+          else
+            echo "No tests in $STACK."
+          fi
+
+  logic-apps:
+    name: Logic App definitions (ldo-go)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the Terraform version
+        id: terraform
+        run: echo "version=$(tr -d '[:space:]' < .terraform-version)" >> "$GITHUB_OUTPUT"
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ steps.terraform.outputs.version }}
+          terraform_wrapper: false
+
+      - name: Install ldo-go
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/ldo-go" \
+            "https://github.com/libre-devops/ldo-go-cli/releases/download/v${LDO_GO_VERSION}/ldo-go-linux-amd64"
+          echo "${LDO_GO_SHA256}  $RUNNER_TEMP/ldo-go" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/ldo-go"
+
+      # The templates are rendered first, with made-up values and no provider, by the same Terraform
+      # that deploys them. Each rendered definition is then checked against what Azure rejects or
+      # what fails once it runs, with the parameter values and connections the stack supplies. A
+      # warning fails too. `just gate` runs the same two steps.
+      - name: Render and check every definition
+        run: python3 scripts/render_definitions.py --check --ldo-go "$RUNNER_TEMP/ldo-go"
+
+      # Each scenario runs a rendered definition offline against a made-up incident, with every call
+      # mocked, and asserts the path taken and what was sent.
+      - name: Run the scenario tests
+        run: python3 tests/definitions/scenarios.py --ldo-go "$RUNNER_TEMP/ldo-go"
+
+  scripts:
+    name: Script tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The scripts use the standard library only, and their tests talk to a stand-in on the runner,
+      # so nothing is installed and nothing leaves the runner.
+      - name: Run the script tests
+        run: python3 -m unittest discover -s tests/scripts
+
+  app:
+    name: Jira app (tests and dependencies)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps/jira
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The major version the app's manifest names as its runtime.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      # Exactly what package-lock.json names, each download checked against the hash recorded there,
+      # and no package's install script is run.
+      - name: Install the dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Check the dependencies against known advisories (a high or critical one fails)
+        run: npm audit --audit-level=high
+
+      # Against stand-ins for Microsoft Entra ID's signing keys and for Jira: nothing leaves the runner.
+      - name: Run the tests
+        run: npm test
+
+  secrets:
+    name: Secret scan (gitleaks)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Every commit, so a secret added and later removed is still found.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install gitleaks
+        run: |
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -sSfL -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$archive"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" gitleaks
+
+      - name: Scan every commit
+        run: '"$RUNNER_TEMP/gitleaks" git --config .gitleaks.toml --redact --verbose .'

@@ -1,0 +1,42 @@
+// Role assignments written by a caller that is not on the approved deployers watchlist.
+//
+// A role assignment grants access, so one made by anything other than the identities that deploy the
+// estate is worth a person's attention. The watchlist alias below must match the one the 02-content
+// stack creates; the stack checks that it does.
+//
+// The rule runs every hour over the last two hours and keeps only events that arrived in the last
+// hour. Reading two hours lets a late-arriving event still be seen, and filtering on arrival time
+// stops an event from alerting twice.
+let approved_deployers = _GetWatchlist('wl-approved-deployers')
+    | project Approved = tolower(tostring(SearchKey));
+AzureActivity
+| where ingestion_time() > ago(1h)
+| where OperationNameValue =~ "Microsoft.Authorization/roleAssignments/write"
+| where ActivityStatusValue in~ ("Success", "Succeeded")
+| where tolower(Caller) !in (approved_deployers)
+// The request body carries who was given which role at which scope. Its property names arrive in
+// either case, so read both.
+| extend RequestBody = parse_json(tostring(parse_json(Properties).requestbody))
+| extend
+    PrincipalId = tostring(coalesce(RequestBody.properties.principalId, RequestBody.Properties.PrincipalId)),
+    PrincipalType = tostring(coalesce(RequestBody.properties.principalType, RequestBody.Properties.PrincipalType)),
+    RoleDefinitionId = tostring(coalesce(RequestBody.properties.roleDefinitionId, RequestBody.Properties.RoleDefinitionId))
+// A person appears as a sign-in name, a service principal or managed identity as an object id.
+| extend
+    CallerName = iif(Caller has "@", tostring(split(Caller, "@")[0]), ""),
+    CallerUpnSuffix = iif(Caller has "@", tostring(split(Caller, "@")[1]), ""),
+    CallerObjectId = iif(Caller has "@", "", Caller)
+| project
+    TimeGenerated,
+    Caller,
+    CallerName,
+    CallerUpnSuffix,
+    CallerObjectId,
+    CallerIpAddress,
+    PrincipalId,
+    PrincipalType,
+    RoleDefinitionId,
+    ResourceGroup,
+    SubscriptionId,
+    _ResourceId,
+    CorrelationId

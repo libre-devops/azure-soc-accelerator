@@ -1,0 +1,30 @@
+# Terraform's working files and any state or plan on this machine. Each stack's
+# .terraform.lock.hcl is kept, so every init gets the providers that were checked.
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan*
+crash.log
+crash.*.log
+
+# A local backend for a plan on your own machine: each stack commits backend_override.tf.example.
+backend_override.tf
+override.tf
+*_override.tf
+
+# The rendered Logic App definitions: `just render` writes them from the templates each time.
+build/
+__pycache__/
+
+# What npm installs for the Jira app. Its package-lock.json is kept.
+node_modules/
+
+# Variable values can hold names and ids of a real estate.
+*.tfvars
+*.tfvars.json
+
+# Editors and systems
+.vscode/
+.idea/
+.DS_Store
