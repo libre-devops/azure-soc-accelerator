@@ -1,8 +1,9 @@
 # modules/soar
 
-The automation that turns a Microsoft Sentinel incident into a ticket and keeps the two in step.
-It is a handful of small Logic Apps, each with one job and its own managed identity, and it stores
-no secret.
+The automation that turns a Microsoft Sentinel incident into a ticket and keeps the two in step,
+and raises tickets for Azure Monitor alerts and other callers too, through [intake](#intake). It is
+a handful of small Logic Apps, each with one job and, where it needs one, its own managed identity,
+and it stores no secret.
 
 A SOAR stack calls it once: [soar-servicenow-oidc](../../stacks/soar-servicenow-oidc/README.md) and
 [soar-jira](../../stacks/soar-jira/README.md). The stack finds what `01-platform` made (the Sentinel
@@ -20,6 +21,7 @@ group of its own.
 | Logic Apps | `logic-<short>-<loc>-<env>-ticket-<system>` | One for each ticket system given settings: `ticket-servicenow`, `ticket-jira`. The only ones that know a ticket system. |
 | Logic App | `logic-<short>-<loc>-<env>-sync` | Tells the ticket what changed on the incident, and closes or reopens it. |
 | Logic App | `logic-<short>-<loc>-<env>-sweep` | A timer. Finds incidents whose ticket is missing or out of step and sends them through the dispatcher again. |
+| Logic App | `logic-<short>-<loc>-<env>-intake` | The way in for tickets that are not for an incident: Azure Monitor alerts, through an action group, and requests from any other caller. It calls the ticket Logic Apps and nothing else. |
 | Managed identities | the `identity_name` in each ticket system's settings; the stacks name it `id-<short>-<loc>-<env>-001` | One for each ticket system given settings: what its ticket Logic App signs in to the ticket system as. It holds no Azure role, and can be assigned only in its own region and only to a Logic App. |
 | API connection | `azuresentinel` | The dispatcher's trigger. It signs in with the dispatcher's own identity. |
 | Automation rules | three | Run the dispatcher when an incident is created, and when its status or its severity changes. |
@@ -103,6 +105,9 @@ history expires and cannot be queried; the table can.
 | `redriven` | sweep | The sweep sent the incident through the dispatcher again, and the row says why. |
 | `failed` | any | A run failed, and the row says which call failed and what the other side answered. |
 
+Intake writes no row: its tickets are not for an incident, so the ticket system and its own run
+logs are their record.
+
 ## When something fails
 
 - Each Logic App does its work inside one scope, and a run in which that scope fails ends as
@@ -122,6 +127,9 @@ history expires and cannot be queried; the table can.
   `sweep.batch_size` a run, oldest first. Its first run is one interval after it is first deployed:
   a timer with no start time fires the moment its Logic App is created, before the Logic App's own
   identity holds any role, and that run is refused.
+- Intake has no incident to comment on and writes no row, so a failed intake run is its own record.
+  `03-observability` raises "A ticket could not be raised" when one fails, and that alert only
+  emails, so it cannot come back through intake.
 
 ## Adding a product
 
@@ -164,6 +172,7 @@ Responders and `sync` know one contract and no ticket system. A ticket Logic App
 {
   "operation": "open | note | close | reopen",
   "correlationId": "the incident's resource name",
+  "destination": "optional: a destination's name, for a ticket that belongs somewhere else",
   "ticket": { "title": "", "severity": "", "category": "", "summary": "", "sourceUrl": "", "facts": [], "sections": [] },
   "ticketId": "for note, close and reopen",
   "note": "for note",
@@ -177,7 +186,9 @@ and answers:
 { "ticketSystem": "servicenow", "ticketId": "", "ticketNumber": "", "ticketUrl": "", "state": "open | closed", "created": true }
 ```
 
-or, when the ticket system refuses, HTTP 502 with `{ "error": { "code": "", "message": "" } }`.
+or, when the ticket system refuses, HTTP 502 with `{ "error": { "code": "", "message": "" } }`, and
+for a destination it does not know, HTTP 400 with the code `UnknownDestination`. Responders and
+`sync` name no destination; [intake](#intake) is what does.
 
 `sync` is rendered with a case for every ticket system deployed, and the ledger records which one
 holds each ticket. So a ticket goes on being told through the system it was raised in after
@@ -216,6 +227,112 @@ that does: the app in [apps/jira](../../apps/jira/README.md) checks the token Mi
 issued to the Logic App's identity, and then works in Jira as itself. The project, the issue type,
 the priorities and the statuses are Terraform values that travel with each request.
 [docs/jira.md](../../docs/jira.md) sets it up.
+
+## Intake
+
+`intake` raises tickets that are not for a Microsoft Sentinel incident: for an Azure Monitor alert,
+through an action group, or for any other caller that wants a ticket. It calls the ticket Logic Apps
+and nothing else. It has no identity, holds no role, reads no ledger and writes no row to
+`SocIncidents_CL`, so sync and the sweep, which work from Sentinel's incidents and the ledger, never
+meet its tickets.
+
+It takes two shapes of request, told apart by `schemaId`, which only an alert carries.
+
+- **A ticket request** is the ticket Logic Apps' own contract, above, with a `destination` when the
+  ticket belongs somewhere other than where new tickets go. Intake passes it on as it came, and
+  answers with the ticket Logic App's own status and body: the ticket, a 400 for a request it
+  could not take, or a 502 and what the ticket system said. Anything but the ticket or a 400 fails
+  intake's run. The caller keeps its correlation id (up to 100 characters, which is what
+  ServiceNow's field holds) and the ticket id it is given, to note, close or reopen the ticket
+  later. The trigger refuses a correlation id shaped like a Microsoft Sentinel incident's, a GUID,
+  and one starting `alert-`: those tickets are sync's and intake's own alerts', so no caller
+  holding intake's address can open, note, close or reopen them. The caller is waiting, so intake does not ask again by itself: a caller given a 502
+  decides whether to ask again, and with Jira, not straight away (see [Asking twice](#asking-twice)).
+- **An Azure Monitor alert** comes from an action group, which must send the common alert schema:
+  anything else is refused at the trigger before a run starts, and nothing reports it. Intake
+  answers 202 at once, then raises a ticket titled by the alert rule, with the alert's severity
+  (Sev0 and Sev1 are High, Sev2 Medium, Sev3 Low, Sev4 Informational), its description, a link to
+  its results or to the alert, and the resources it fired on. The correlation id is `alert-` and
+  the alert's own GUID, so the call when it resolves finds the ticket and closes it. An alert that
+  resolves before it has a ticket gets one opened and closed, so there is a record of it, and a
+  ticket someone has closed already is left as they left it. An alert names its destination in
+  the custom property `destination`, set on the alert rule.
+
+With no destination named, a ticket goes where new tickets go. A name that is not set up is
+refused before anything is called: a ticket request is answered 400, `UnknownDestination`, and an
+alert's run fails.
+
+A ticket request, with placeholders for every value:
+
+```sh
+curl -X POST '<intake trigger URL>' \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "operation": "open",
+    "correlationId": "<an id of your own for this ticket>",
+    "destination": "<a destination name, or leave this line out>",
+    "ticket": {
+      "title": "<title>",
+      "severity": "High",
+      "summary": "<what happened>",
+      "facts": [ { "name": "<name>", "value": "<value>" } ]
+    }
+  }'
+```
+
+The trigger URL is signed, and anyone who holds it can raise tickets, so keep it as a secret.
+`listCallbackUrl` on the trigger reads it, with the resource id and the trigger name from the
+module's `intake` output:
+
+```sh
+az rest --method post --url '<intake resource id>/triggers/When_called/listCallbackUrl?api-version=2019-05-01' --query value -o tsv
+```
+
+Like the dispatcher's, intake's trigger is open to any address by default, with its signed URL as
+the gate, and `intake_allowed_caller_ips` narrows it (for action groups, to the ranges of the
+`ActionGroup` service tag). An action group can also sign its calls with a managed identity, which
+would let intake take a Microsoft Entra ID token instead; that is in preview, and not used here.
+
+A failed intake run is reported by `03-observability`, as "A ticket could not be raised"
+([When something fails](#when-something-fails)).
+
+### Destinations
+
+A destination is a name for another place tickets can go: another ServiceNow table, or another Jira
+project. `ticket_destinations` sets them. Each names its ticket system and its place, and any
+setting that differs there; the rest comes from that system's own settings.
+
+```hcl
+ticket_destinations = {
+  platform-outages = {
+    system         = "servicenow"
+    table          = "incident"
+    field_defaults = { contact_type = "monitoring" }
+    severity_field = "impact"
+    close_fields   = { state = "6" }
+    reopen_fields  = { state = "2" }
+  }
+  service-desk = {
+    system  = "jira"
+    project = "OPS"
+  }
+}
+```
+
+- A name is lower-case words joined by hyphens, such as `platform-outages`. A destination's system
+  must be one given settings, a ServiceNow destination names its `table` and a Jira one its
+  `project`, and each takes only its own system's settings. The plan stops on anything else.
+- Intake knows only each name and its system. The place and its settings go to that system's
+  ticket Logic App, which takes a `destination` from any caller.
+- A ServiceNow table's states are its own. In `incident`, 3 is On Hold and not Closed, so a
+  destination there sets its own `close_fields` and `reopen_fields`, as above.
+  `just servicenow-choices <table>` lists a table's values.
+- The ServiceNow user the ticket identity signs in as needs a role that may write to the table. For
+  `incident` that is `itil`: `just servicenow-setup --role sn_si.basic --role itil` grants it beside
+  the role the security incident table needs. [docs/servicenow.md](../../docs/servicenow.md) has
+  more.
+- When the Jira app's `JIRA_ALLOWED_PROJECTS` is set, a Jira destination's project must be in it.
+  [docs/jira.md](../../docs/jira.md) has more.
 
 ## The Microsoft Defender portal and cases
 
@@ -281,6 +398,7 @@ Microsoft's pages: [cases in the Defender portal](https://learn.microsoft.com/de
 | Microsoft Sentinel's own service principal | Microsoft Sentinel Automation Contributor | this stack's resource group | Run the dispatcher when an automation rule fires. |
 | Microsoft's UnifiedActions service principal | Logic App Contributor | this stack's resource group | The Defender portal's newer permission model for playbooks. The role for Consumption Logic Apps; Logic App Standard would need Website Contributor too. `defender_unified_actions = false` leaves it out. |
 | the ticket identities | none | | Each signs in to its own ticket system and to nothing in Azure. |
+| intake | none | | It calls the ticket Logic Apps, which needs no role, so it has no identity at all. |
 
 A ticket system trusts whatever holds its ticket identity, so the identity is fenced in two ways.
 Its isolation scope is `Regional`, so it can be assigned only to resources in its own region (and
@@ -295,7 +413,8 @@ since the azurerm provider has no such property. `ticket_identity_isolation_scop
 Responders, `sync` and the ticket Logic Apps take calls from other Logic Apps only. The dispatcher's
 trigger is open to any address by default, with the signed address Sentinel holds as the gate,
 because the addresses Sentinel calls from are a long list that changes;
-`dispatcher_allowed_caller_ips` narrows it.
+`dispatcher_allowed_caller_ips` narrows it. Intake's is open in the same way, and
+`intake_allowed_caller_ips` narrows it.
 
 The ledger's storage account refuses shared keys, and its firewall turns every network away. It
 lets in each Logic App that reads or writes the ledger (the dispatcher, `sync` and every responder)
@@ -336,6 +455,8 @@ The ones most often changed:
 | `ticket_identity_isolation_scope` | `Regional` | Where a ticket identity can be assigned. |
 | `ticket_identity_assignment_restrictions` | `["Microsoft.Logic/workflows"]` | The resource types a ticket identity can be assigned to. Empty lifts the restriction. |
 | `dispatcher_allowed_caller_ips` | `[]` | Address ranges allowed to call the dispatcher. |
+| `intake_allowed_caller_ips` | `[]` | Address ranges allowed to call intake. |
+| `ticket_destinations` | `{}` | Other places a ticket can be raised, by name: see [Destinations](#destinations). |
 | `sentinel_automation_principal_object_id` | looked up | Object id of Microsoft Sentinel's service principal, for a deploying identity that may not read Microsoft Entra ID. |
 | `defender_unified_actions` | `true` | Give Microsoft's UnifiedActions service principal Logic App Contributor here, for the Defender portal. |
 | `defender_unified_actions_object_id` | looked up | Object id of the UnifiedActions service principal, for a deploying identity that may not read Microsoft Entra ID. |
@@ -364,7 +485,8 @@ just test-app    # the Jira app's own tests
   `ldo-go logicapp check`, along with the parameters and connections the stack supplies.
 - `tests/definitions/scenarios.py` runs each rendered definition against a made-up incident with
   every call mocked, and asserts the path taken and what was sent: a claim that is refused, a
-  responder that is overtaken, a ticket system that says no, a ledger that cannot be read.
+  responder that is overtaken, a ticket system that says no, a ledger that cannot be read, an alert
+  that resolves, a destination that is not set up.
 - `tests/plan.tftest.hcl` plans the module from nothing and checks what it would create, with
   ServiceNow, with Jira and with both, and that settings which could not work are refused before
   anything is created. Each SOAR stack has tests of its own, that it finds the platform by name and
@@ -392,11 +514,16 @@ one is where each will be confirmed or corrected:
 - the Jira sign-in, the Forge app checking a managed identity's token, and the issue fields,
   workflow transitions and search, against a real site;
 - the ticket identity's regional isolation and assignment restriction on a Logic App, and Azure
-  refusing it on another kind of resource.
+  refusing it on another kind of resource;
+- intake's trigger telling a ticket request from an alert (its schema's `anyOf`), and refusing a
+  request that is neither;
+- an action group's call reaching intake in the common alert schema, with the alert rule's
+  `destination` custom property in it;
+- the portal link intake builds for an alert that gives no link of its own.
 
 ## Cost
 
 Consumption Logic Apps bill for each action that runs, so the cost follows the number of incidents.
-With none, the only thing running is the sweep, a few actions every fifteen minutes. The run logs
-are billed as data in the Sentinel workspace. The identity, the connection, the role assignments
-and the automation rules cost nothing.
+With none, the only thing running is the sweep, a few actions every fifteen minutes; intake runs
+only when it is called. The run logs are billed as data in the Sentinel workspace. The identity,
+the connection, the role assignments and the automation rules cost nothing.

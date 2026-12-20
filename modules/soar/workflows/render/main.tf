@@ -10,8 +10,9 @@ locals {
 
   # Both ticket systems have settings in both renders, so both ticket Logic Apps are rendered and
   # sync has a ticket system to tell for each. The renders differ in where new tickets are raised,
-  # and so only in the responders: which ticket Logic App they call, and whether a failed open is
-  # tried again at once. The second render's names carry the system, which keeps the two apart.
+  # and so only in the responders and intake: which ticket Logic App they call by default, and
+  # whether a failed open is tried again at once. The second render's names carry the system, which
+  # keeps the two apart.
   renders = {
     servicenow = "logic-ldo-uks-dev"
     jira       = "logic-ldo-uks-dev-jira"
@@ -19,7 +20,7 @@ locals {
 
   gate = merge(
     module.workflows["servicenow"].gate,
-    { for name, workflow in module.workflows["jira"].gate : name => workflow if strcontains(name, "-responder-") },
+    { for name, workflow in module.workflows["jira"].gate : name => workflow if strcontains(name, "-responder-") || endswith(name, "-intake") },
   )
 }
 
@@ -77,6 +78,25 @@ module "workflows" {
     close_status     = ""
     reopen_status    = ""
     close_resolution = ""
+  }
+
+  # A destination in each ticket system besides the default, so intake and both ticket Logic Apps
+  # are rendered with somewhere a named ticket can go. The ServiceNow one is the incident table,
+  # with that table's own fields and states.
+  ticket_destinations = {
+    platform-outages = {
+      system         = "servicenow"
+      table          = "incident"
+      field_defaults = { contact_type = "monitoring" }
+      severity_field = "impact"
+      close_fields   = { state = "6" }
+      reopen_fields  = { state = "2" }
+    }
+    service-desk = {
+      system     = "jira"
+      project    = "OPS"
+      issue_type = "Incident"
+    }
   }
 
   sweep = {

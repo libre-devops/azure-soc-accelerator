@@ -174,6 +174,8 @@ module "definitions" {
   default_responder             = var.default_responder
   responders                    = var.responders
   dispatcher_allowed_caller_ips = var.dispatcher_allowed_caller_ips
+  intake_allowed_caller_ips     = var.intake_allowed_caller_ips
+  ticket_destinations           = var.ticket_destinations
   ticket_system                 = local.ticket_system
 
   ledger_table_url     = var.platform.ledger_table_url
@@ -246,6 +248,7 @@ locals {
   names = module.definitions.names
 
   # The workflows that read and write the ledger, write incident rows and comment on incidents.
+  # Intake is not one of them: it has no identity, so it holds no role and is let through no firewall.
   ledger_workflows = concat([local.names.dispatcher, local.names.sync], values(local.names.responders))
 
   # Every workflow that writes rows to the incident table. A ticket Logic App writes none.

@@ -3,6 +3,15 @@ output "automation_rule_ids" {
   value       = module.automation_rules.automation_rule_ids
 }
 
+output "intake" {
+  description = "Intake, for whatever calls it, such as an action group: its name, its resource id and the name of its Request trigger, whose signed URL listCallbackUrl on <id>/triggers/<trigger_name> gives."
+  value = {
+    id           = module.workflows.ids[local.names.intake]
+    name         = local.names.intake
+    trigger_name = "When_called"
+  }
+}
+
 output "resource_group_id" {
   description = "Resource id of the resource group that holds the Logic Apps."
   value       = module.rg.ids[var.resource_group_name]
@@ -54,6 +63,6 @@ output "workflow_definitions" {
 }
 
 output "workflow_names" {
-  description = "The Logic App names: the dispatcher, sync, sweep, a map of responder key to name and a map of ticket system to name."
+  description = "The Logic App names: the dispatcher, intake, sync, sweep, a map of responder key to name and a map of ticket system to name."
   value       = module.definitions.names
 }

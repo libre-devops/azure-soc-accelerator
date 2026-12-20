@@ -13,6 +13,7 @@ locals {
 
   names = {
     dispatcher = "${var.name_prefix}-dispatcher"
+    intake     = "${var.name_prefix}-intake"
     sync       = "${var.name_prefix}-sync"
     sweep      = "${var.name_prefix}-sweep"
     responders = { for k in keys(var.responders) : k => "${var.name_prefix}-responder-${k}" }
@@ -25,6 +26,7 @@ locals {
   workflow_id_prefix = "${var.resource_group_id}/providers/Microsoft.Logic/workflows"
   ids = {
     dispatcher = "${local.workflow_id_prefix}/${local.names.dispatcher}"
+    intake     = "${local.workflow_id_prefix}/${local.names.intake}"
     sync       = "${local.workflow_id_prefix}/${local.names.sync}"
     responders = { for k, n in local.names.responders : k => "${local.workflow_id_prefix}/${n}" }
     tickets    = { for k, n in local.names.tickets : k => "${local.workflow_id_prefix}/${n}" }
@@ -163,7 +165,32 @@ locals {
   # audience are written into the definition, not passed as parameters: an action's authentication
   # cannot read a workflow parameter.
   ticket_templates = { for k in keys(local.ticket_settings) : k => "${path.module}/templates/ticket-${k}.json.tftpl" }
-  ticket_tokens    = { for k, s in local.ticket_settings : k => { identity_id = s.identity_id, audience = s.audience } }
+
+  # Each named destination, resolved for the ticket Logic App of its system to everything it needs:
+  # that system's own settings, with the place the destination names and any setting it gives
+  # instead. A ticket that names no destination takes the system's own settings, as before.
+  servicenow_destinations = {
+    for name, d in var.ticket_destinations : name => {
+      table          = d.table
+      field_defaults = d.field_defaults != null ? d.field_defaults : var.servicenow.field_defaults
+      severity_field = d.severity_field != null ? d.severity_field : var.servicenow.severity_field
+      severity_map   = d.severity_map != null ? d.severity_map : var.servicenow.severity_map
+      close_fields   = d.close_fields != null ? d.close_fields : var.servicenow.close_fields
+      reopen_fields  = d.reopen_fields != null ? d.reopen_fields : var.servicenow.reopen_fields
+    } if d.system == "servicenow" && var.servicenow != null
+  }
+  jira_destinations = {
+    for name, d in var.ticket_destinations : name => {
+      project         = d.project
+      issueType       = d.issue_type != null ? d.issue_type : var.jira.issue_type
+      priorityMap     = d.priority_map != null ? d.priority_map : var.jira.priority_map
+      labels          = d.labels != null ? d.labels : var.jira.labels
+      closeStatus     = d.close_status != null ? d.close_status : var.jira.close_status
+      reopenStatus    = d.reopen_status != null ? d.reopen_status : var.jira.reopen_status
+      closeResolution = d.close_resolution != null ? d.close_resolution : var.jira.close_resolution
+    } if d.system == "jira" && var.jira != null
+  }
+  ticket_tokens = { for k, s in local.ticket_settings : k => { identity_id = s.identity_id, audience = s.audience } }
   ticket_calls = {
     for k, tokens in local.ticket_tokens : k => distinct(flatten(regexall(local.call_pattern, templatefile(local.ticket_templates[k], merge(tokens, local.no_failure)))))
   }
@@ -176,6 +203,47 @@ locals {
       })
     }))
   }
+}
+
+# Intake ------------------------------------------------------------------------------------------
+
+locals {
+  # The severity a ticket takes for each of an Azure Monitor alert's own: Sev0 is critical, Sev4
+  # verbose.
+  alert_severity_map = { Sev0 = "High", Sev1 = "High", Sev2 = "Medium", Sev3 = "Low", Sev4 = "Informational" }
+
+  # Whether intake asks a ticket Logic App again at once when an alert's open fails, for the same
+  # reason a responder does or does not, and the sentence that says so. Nothing drives an alert
+  # through again, so where it is not asked again the failed run is how people hear of it.
+  intake_open_notes = {
+    servicenow = local.ticket_open.servicenow.note
+    jira       = "A failed call is not tried again at once: Jira's search trails a new issue by a moment, so a second try could miss the first try's issue and make another. The run fails instead, and the failed run is how people hear of it."
+  }
+
+  intake_template = "${path.module}/templates/intake.json.tftpl"
+  intake_tokens = {
+    ticket_systems = [for k in sort(keys(local.ids.tickets)) : {
+      key             = k
+      workflow_id     = local.ids.tickets[k]
+      open_retried    = local.ticket_open[k].retried
+      open_retry_note = local.intake_open_notes[k]
+    }]
+  }
+  intake_calls = distinct(flatten(regexall(local.call_pattern, templatefile(local.intake_template, merge(local.intake_tokens, local.no_failure)))))
+
+  # Intake has no incident: its failure exit writes no row and comments on nothing, and a failed run
+  # is its record.
+  intake_definition = templatefile(local.intake_template, merge(local.intake_tokens, {
+    failure_actions = templatefile("${path.module}/templates/fragments/failure.json.tftpl", {
+      scope          = "Scope_-_Intake"
+      calls          = local.intake_calls
+      incident       = null
+      decision       = null
+      responder      = null
+      comment_prefix = null
+      terminate_code = "IntakeFailed"
+    })
+  }))
 }
 
 # Sweep -------------------------------------------------------------------------------------------
@@ -221,6 +289,22 @@ locals {
         access_control = length(var.dispatcher_allowed_caller_ips) > 0 ? { trigger = { allowed_ips = var.dispatcher_allowed_caller_ips } } : null
       }
 
+      (local.names.intake) = {
+        title      = "Request - intake: raises tickets for Azure Monitor alerts and for callers outside the SOAR, where a named destination says"
+        definition = local.intake_definition
+        # Intake calls the ticket Logic Apps, so it deploys after them.
+        deploy_tier = 1
+        # It calls nothing but the ticket Logic Apps, which needs no identity, so it has none: it can
+        # hold no Azure role, read no ledger and write no row.
+        identity = { type = "None" }
+        parameters = {
+          destinations  = { type = "Object", value = jsonencode({ for name, d in var.ticket_destinations : name => d.system }) }
+          severity_map  = { type = "Object", value = jsonencode(local.alert_severity_map) }
+          ticket_system = { type = "String", value = var.ticket_system }
+        }
+        access_control = length(var.intake_allowed_caller_ips) > 0 ? { trigger = { allowed_ips = var.intake_allowed_caller_ips } } : null
+      }
+
       (local.names.sync) = {
         title          = "Request - sync: tells an incident's ticket what changed, and closes or reopens it"
         definition     = local.sync_definition
@@ -254,7 +338,8 @@ locals {
         definition  = local.ticket_definitions["servicenow"]
         deploy_tier = 0
         identity    = { type = "UserAssigned", identity_ids = [s.identity_id] }
-        parameters = {
+        # Destinations are given only when there are some: the definition's own default is none.
+        parameters = merge({
           close_fields     = { type = "Object", value = jsonencode(s.close_fields) }
           close_note_field = { type = "String", value = s.close_note_field }
           field_defaults   = { type = "Object", value = jsonencode(s.field_defaults) }
@@ -264,7 +349,9 @@ locals {
           severity_field   = { type = "String", value = s.severity_field }
           severity_map     = { type = "Object", value = jsonencode(s.severity_map) }
           table            = { type = "String", value = s.table }
-        }
+          }, length(local.servicenow_destinations) > 0 ? {
+          destinations = { type = "Object", value = jsonencode(local.servicenow_destinations) }
+        } : {})
         access_control = local.called_by_logic_apps_only
       }
     },
@@ -274,7 +361,8 @@ locals {
         definition  = local.ticket_definitions["jira"]
         deploy_tier = 0
         identity    = { type = "UserAssigned", identity_ids = [s.identity_id] }
-        parameters = {
+        # Destinations are given only when there are some: the definition's own default is none.
+        parameters = merge({
           # Sent to the app with every request, under the names the app reads them by.
           settings = { type = "Object", value = jsonencode({
             project         = s.project
@@ -286,7 +374,9 @@ locals {
             closeResolution = s.close_resolution
           }) }
           web_trigger_url = { type = "String", value = s.web_trigger_url }
-        }
+          }, length(local.jira_destinations) > 0 ? {
+          destinations = { type = "Object", value = jsonencode(local.jira_destinations) }
+        } : {})
         access_control = local.called_by_logic_apps_only
       }
     },

@@ -8,6 +8,10 @@
     "close_note_field": {
       "type": "String"
     },
+    "destinations": {
+      "type": "Object",
+      "defaultValue": {}
+    },
     "field_defaults": {
       "type": "Object"
     },
@@ -34,7 +38,7 @@
     "When_called": {
       "type": "Request",
       "kind": "Http",
-      "description": "The contract every ticket Logic App answers, whatever the ticket system: open a ticket from a ticket in a form no system owns, add a note, close, or reopen, and answer with the ticket's id, number, link and state. Callers know this contract and nothing about ServiceNow. The body is checked against the schema before a run starts. The client tracking id is the correlation id.",
+      "description": "The contract every ticket Logic App answers, whatever the ticket system: open a ticket from a ticket in a form no system owns, add a note, close, or reopen, and answer with the ticket's id, number, link and state. Callers know this contract and nothing about ServiceNow. A caller may name a destination the deployment has set up, which puts the ticket in that destination's table; with none, it goes where new tickets go. The body is checked against the schema before a run starts. The client tracking id is the correlation id.",
       "inputs": {
         "schema": {
           "type": "object",
@@ -55,6 +59,9 @@
             "correlationId": {
               "type": "string",
               "minLength": 1
+            },
+            "destination": {
+              "type": "string"
             },
             "ticket": {
               "type": "object"
@@ -82,6 +89,68 @@
       "type": "Scope",
       "description": "All of the ticket work, so the one failure exit below answers the caller whatever goes wrong in it.",
       "actions": {
+        "Compose_-_Place": {
+          "type": "Compose",
+          "description": "Where the ticket is and how it is filled in: the table, the fields set on every ticket, the severity field and its values, and the fields set on close and on reopen. With no destination named they are the deployment's own settings for new tickets; with one, the settings the deployment gave that destination. A name the deployment does not have gives nothing, which the step below refuses.",
+          "inputs": "@if(empty(coalesce(triggerBody()?['destination'], '')), setProperty(setProperty(setProperty(setProperty(setProperty(setProperty(json('{}'), 'table', parameters('table')), 'field_defaults', parameters('field_defaults')), 'severity_field', parameters('severity_field')), 'severity_map', parameters('severity_map')), 'close_fields', parameters('close_fields')), 'reopen_fields', parameters('reopen_fields')), coalesce(parameters('destinations')?[triggerBody()?['destination']], json('{}')))",
+          "runAfter": {}
+        },
+        "Condition_-_Unknown_destination": {
+          "type": "If",
+          "description": "Nothing is sent to ServiceNow for a destination the deployment has not set up. Intake refuses such a name before it calls here; this is the same check where the table is chosen, so a caller can never reach a table nobody chose.",
+          "expression": {
+            "and": [
+              {
+                "equals": [
+                  "@empty(outputs('Compose_-_Place'))",
+                  true
+                ]
+              }
+            ]
+          },
+          "actions": {
+            "Response_-_Unknown_destination": {
+              "type": "Response",
+              "kind": "Http",
+              "description": "Refuses the request: the destination it names is not one the deployment has set up for ServiceNow.",
+              "inputs": {
+                "statusCode": 400,
+                "headers": {
+                  "Content-Type": "application/json"
+                },
+                "body": {
+                  "error": {
+                    "code": "UnknownDestination",
+                    "message": "No ServiceNow destination called @{triggerBody()?['destination']} is set up here."
+                  }
+                }
+              },
+              "runAfter": {}
+            },
+            "Terminate_-_Unknown_destination": {
+              "type": "Terminate",
+              "description": "Ends the run before any call to ServiceNow. It ends Succeeded: refusing a request the caller got wrong is the check working, and the caller is told why.",
+              "inputs": {
+                "runStatus": "Succeeded"
+              },
+              "runAfter": {
+                "Response_-_Unknown_destination": [
+                  "Succeeded",
+                  "Failed",
+                  "TimedOut"
+                ]
+              }
+            }
+          },
+          "else": {
+            "actions": {}
+          },
+          "runAfter": {
+            "Compose_-_Place": [
+              "Succeeded"
+            ]
+          }
+        },
         "Switch_-_Operation": {
           "type": "Switch",
           "description": "One case per operation in the contract. Each makes one change in ServiceNow through the Table API, signed in as this workflow's managed identity: ServiceNow trusts the token Microsoft Entra issues for it, so no password, key or client secret exists anywhere.",
@@ -92,10 +161,10 @@
               "actions": {
                 "HTTP_-_Find_ticket": {
                   "type": "Http",
-                  "description": "Looks for a ticket that already carries this correlation id before creating one, so asking twice for the same incident gives the same ticket. It takes the oldest. A failure here stops the run: an outage is never read as no ticket found.",
+                  "description": "Looks for a ticket that already carries this correlation id before creating one, so asking twice for the same incident gives the same ticket. It looks in the place's table only, and takes the oldest. A failure here stops the run: an outage is never read as no ticket found.",
                   "inputs": {
                     "method": "GET",
-                    "uri": "@{parameters('instance_url')}/api/now/table/@{parameters('table')}",
+                    "uri": "@{parameters('instance_url')}/api/now/table/@{outputs('Compose_-_Place')?['table']}",
                     "queries": {
                       "sysparm_query": "correlation_id=@{triggerBody()?['correlationId']}^ORDERBYsys_created_on",
                       "sysparm_fields": "sys_id,number,active",
@@ -183,8 +252,8 @@
                     },
                     "Compose_-_Fields": {
                       "type": "Compose",
-                      "description": "The record to create. It starts from the fields the deployment sets on every ticket, then adds the title, the description, the correlation id and the severity, mapped to this table's own field and values. Which table, which fields and which values are all parameters, so a different table needs no change here.",
-                      "inputs": "@setProperty(setProperty(setProperty(setProperty(setProperty(parameters('field_defaults'), 'short_description', take(coalesce(triggerBody()?['ticket']?['title'], 'Microsoft Sentinel incident'), 160)), 'description', outputs('Compose_-_Description')), 'correlation_id', triggerBody()?['correlationId']), 'correlation_display', 'Microsoft Sentinel'), parameters('severity_field'), coalesce(parameters('severity_map')?[coalesce(triggerBody()?['ticket']?['severity'], 'Informational')], ''))",
+                      "description": "The record to create. It starts from the fields the deployment sets on every ticket, then adds the title, the description, the correlation id and the severity, mapped to this table's own field and values. Which table, which fields and which values all come from the place above, so a different table needs no change here.",
+                      "inputs": "@setProperty(setProperty(setProperty(setProperty(setProperty(outputs('Compose_-_Place')?['field_defaults'], 'short_description', take(coalesce(triggerBody()?['ticket']?['title'], 'Microsoft Sentinel incident'), 160)), 'description', outputs('Compose_-_Description')), 'correlation_id', triggerBody()?['correlationId']), 'correlation_display', 'Microsoft Sentinel'), outputs('Compose_-_Place')?['severity_field'], coalesce(outputs('Compose_-_Place')?['severity_map']?[coalesce(triggerBody()?['ticket']?['severity'], 'Informational')], ''))",
                       "runAfter": {
                         "Compose_-_Description": [
                           "Succeeded"
@@ -196,7 +265,7 @@
                       "description": "Creates the ticket. The correlation id goes on the record, which is what the lookup above searches for. It is not retried: if ServiceNow made the record and its answer was lost, sending the same create again would make a second ticket. A failure goes to the caller, and asking again starts with the lookup.",
                       "inputs": {
                         "method": "POST",
-                        "uri": "@{parameters('instance_url')}/api/now/table/@{parameters('table')}",
+                        "uri": "@{parameters('instance_url')}/api/now/table/@{outputs('Compose_-_Place')?['table']}",
                         "queries": {
                           "sysparm_fields": "sys_id,number,active"
                         },
@@ -233,7 +302,7 @@
                           "ticketSystem": "servicenow",
                           "ticketId": "@{body('HTTP_-_Create_ticket')?['result']?['sys_id']}",
                           "ticketNumber": "@{body('HTTP_-_Create_ticket')?['result']?['number']}",
-                          "ticketUrl": "@{parameters('instance_url')}/nav_to.do?uri=%2F@{parameters('table')}.do%3Fsys_id%3D@{body('HTTP_-_Create_ticket')?['result']?['sys_id']}",
+                          "ticketUrl": "@{parameters('instance_url')}/nav_to.do?uri=%2F@{outputs('Compose_-_Place')?['table']}.do%3Fsys_id%3D@{body('HTTP_-_Create_ticket')?['result']?['sys_id']}",
                           "state": "@{if(equals(toLower(string(coalesce(body('HTTP_-_Create_ticket')?['result']?['active'], 'true'))), 'false'), 'closed', 'open')}",
                           "created": true
                         }
@@ -260,7 +329,7 @@
                             "ticketSystem": "servicenow",
                             "ticketId": "@{outputs('Compose_-_Found')?['sys_id']}",
                             "ticketNumber": "@{outputs('Compose_-_Found')?['number']}",
-                            "ticketUrl": "@{parameters('instance_url')}/nav_to.do?uri=%2F@{parameters('table')}.do%3Fsys_id%3D@{outputs('Compose_-_Found')?['sys_id']}",
+                            "ticketUrl": "@{parameters('instance_url')}/nav_to.do?uri=%2F@{outputs('Compose_-_Place')?['table']}.do%3Fsys_id%3D@{outputs('Compose_-_Found')?['sys_id']}",
                             "state": "@{if(equals(toLower(string(coalesce(outputs('Compose_-_Found')?['active'], 'true'))), 'false'), 'closed', 'open')}",
                             "created": false
                           }
@@ -285,7 +354,7 @@
                   "description": "Adds the note to the ticket, in the field the deployment names for notes.",
                   "inputs": {
                     "method": "PATCH",
-                    "uri": "@{parameters('instance_url')}/api/now/table/@{parameters('table')}/@{triggerBody()?['ticketId']}",
+                    "uri": "@{parameters('instance_url')}/api/now/table/@{outputs('Compose_-_Place')?['table']}/@{triggerBody()?['ticketId']}",
                     "queries": {
                       "sysparm_fields": "sys_id,number,active"
                     },
@@ -315,7 +384,7 @@
                       "ticketSystem": "servicenow",
                       "ticketId": "@{body('HTTP_-_Add_note')?['result']?['sys_id']}",
                       "ticketNumber": "@{body('HTTP_-_Add_note')?['result']?['number']}",
-                      "ticketUrl": "@{parameters('instance_url')}/nav_to.do?uri=%2F@{parameters('table')}.do%3Fsys_id%3D@{body('HTTP_-_Add_note')?['result']?['sys_id']}",
+                      "ticketUrl": "@{parameters('instance_url')}/nav_to.do?uri=%2F@{outputs('Compose_-_Place')?['table']}.do%3Fsys_id%3D@{body('HTTP_-_Add_note')?['result']?['sys_id']}",
                       "state": "@{if(equals(toLower(string(coalesce(body('HTTP_-_Add_note')?['result']?['active'], 'true'))), 'false'), 'closed', 'open')}",
                       "created": false
                     }
@@ -336,7 +405,7 @@
                   "description": "Closes the ticket: the fields the deployment sets on close, and the resolution in the field it names for it.",
                   "inputs": {
                     "method": "PATCH",
-                    "uri": "@{parameters('instance_url')}/api/now/table/@{parameters('table')}/@{triggerBody()?['ticketId']}",
+                    "uri": "@{parameters('instance_url')}/api/now/table/@{outputs('Compose_-_Place')?['table']}/@{triggerBody()?['ticketId']}",
                     "queries": {
                       "sysparm_fields": "sys_id,number,active"
                     },
@@ -344,7 +413,7 @@
                       "Accept": "application/json",
                       "Content-Type": "application/json"
                     },
-                    "body": "@setProperty(parameters('close_fields'), parameters('close_note_field'), coalesce(triggerBody()?['resolution'], 'The incident was closed.'))",
+                    "body": "@setProperty(outputs('Compose_-_Place')?['close_fields'], parameters('close_note_field'), coalesce(triggerBody()?['resolution'], 'The incident was closed.'))",
                     "authentication": {
                       "type": "ManagedServiceIdentity",
                       "identity": "${identity_id}",
@@ -366,7 +435,7 @@
                       "ticketSystem": "servicenow",
                       "ticketId": "@{body('HTTP_-_Close_ticket')?['result']?['sys_id']}",
                       "ticketNumber": "@{body('HTTP_-_Close_ticket')?['result']?['number']}",
-                      "ticketUrl": "@{parameters('instance_url')}/nav_to.do?uri=%2F@{parameters('table')}.do%3Fsys_id%3D@{body('HTTP_-_Close_ticket')?['result']?['sys_id']}",
+                      "ticketUrl": "@{parameters('instance_url')}/nav_to.do?uri=%2F@{outputs('Compose_-_Place')?['table']}.do%3Fsys_id%3D@{body('HTTP_-_Close_ticket')?['result']?['sys_id']}",
                       "state": "@{if(equals(toLower(string(coalesce(body('HTTP_-_Close_ticket')?['result']?['active'], 'true'))), 'false'), 'closed', 'open')}",
                       "created": false
                     }
@@ -387,7 +456,7 @@
                   "description": "Reopens the ticket: the fields the deployment sets on reopen, and a note saying why.",
                   "inputs": {
                     "method": "PATCH",
-                    "uri": "@{parameters('instance_url')}/api/now/table/@{parameters('table')}/@{triggerBody()?['ticketId']}",
+                    "uri": "@{parameters('instance_url')}/api/now/table/@{outputs('Compose_-_Place')?['table']}/@{triggerBody()?['ticketId']}",
                     "queries": {
                       "sysparm_fields": "sys_id,number,active"
                     },
@@ -395,7 +464,7 @@
                       "Accept": "application/json",
                       "Content-Type": "application/json"
                     },
-                    "body": "@setProperty(parameters('reopen_fields'), parameters('note_field'), coalesce(triggerBody()?['note'], 'Reopened in Microsoft Sentinel.'))",
+                    "body": "@setProperty(outputs('Compose_-_Place')?['reopen_fields'], parameters('note_field'), coalesce(triggerBody()?['note'], 'Reopened in Microsoft Sentinel.'))",
                     "authentication": {
                       "type": "ManagedServiceIdentity",
                       "identity": "${identity_id}",
@@ -417,7 +486,7 @@
                       "ticketSystem": "servicenow",
                       "ticketId": "@{body('HTTP_-_Reopen_ticket')?['result']?['sys_id']}",
                       "ticketNumber": "@{body('HTTP_-_Reopen_ticket')?['result']?['number']}",
-                      "ticketUrl": "@{parameters('instance_url')}/nav_to.do?uri=%2F@{parameters('table')}.do%3Fsys_id%3D@{body('HTTP_-_Reopen_ticket')?['result']?['sys_id']}",
+                      "ticketUrl": "@{parameters('instance_url')}/nav_to.do?uri=%2F@{outputs('Compose_-_Place')?['table']}.do%3Fsys_id%3D@{body('HTTP_-_Reopen_ticket')?['result']?['sys_id']}",
                       "state": "@{if(equals(toLower(string(coalesce(body('HTTP_-_Reopen_ticket')?['result']?['active'], 'true'))), 'false'), 'closed', 'open')}",
                       "created": false
                     }
@@ -434,7 +503,11 @@
           "default": {
             "actions": {}
           },
-          "runAfter": {}
+          "runAfter": {
+            "Condition_-_Unknown_destination": [
+              "Succeeded"
+            ]
+          }
         }
       },
       "runAfter": {}

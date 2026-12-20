@@ -19,6 +19,12 @@ variable "dispatcher_allowed_caller_ips" {
   default     = []
 }
 
+variable "intake_allowed_caller_ips" {
+  description = "Address ranges allowed to call intake's trigger. Empty leaves the trigger open to any address, with the signed callback URL as the gate. It is never passed as an empty list, which the platform reads as other Logic Apps only and would shut out every action group and caller."
+  type        = list(string)
+  default     = []
+}
+
 variable "jira" {
   description = <<-EOT
     Settings for the Jira ticket Logic App. Left unset, the deployment has none.
@@ -66,7 +72,7 @@ variable "logs_ingestion_uri" {
 }
 
 variable "name_prefix" {
-  description = "What every Logic App name starts with, for example logic-ldo-uks-dev. The role is appended: -dispatcher, -responder-<key>, -ticket-<system>, -sync, -sweep."
+  description = "What every Logic App name starts with, for example logic-ldo-uks-dev. The role is appended: -dispatcher, -intake, -responder-<key>, -ticket-<system>, -sync, -sweep."
   type        = string
 }
 
@@ -192,6 +198,42 @@ variable "sweep" {
 variable "tenant_id" {
   description = "The tenant the Logic Apps are in, which the sweep names when it asks Microsoft Sentinel to run the dispatcher."
   type        = string
+}
+
+variable "ticket_destinations" {
+  description = <<-EOT
+    The places intake may raise a ticket other than where new tickets go, keyed by the name a caller
+    gives. Each names its ticket system and its place there: a table for servicenow, a project for
+    jira. Any other setting a destination gives is used instead of its system's own; one it leaves
+    unset is its system's. The servicenow settings a destination may give are table,
+    field_defaults, severity_field, severity_map, close_fields and reopen_fields; the jira ones are
+    project, issue_type, priority_map, labels, close_status, reopen_status and close_resolution.
+  EOT
+  type = map(object({
+    system = string
+
+    table          = optional(string)
+    field_defaults = optional(map(string))
+    severity_field = optional(string)
+    severity_map   = optional(map(string))
+    close_fields   = optional(map(string))
+    reopen_fields  = optional(map(string))
+
+    project          = optional(string)
+    issue_type       = optional(string)
+    priority_map     = optional(map(string))
+    labels           = optional(list(string))
+    close_status     = optional(string)
+    reopen_status    = optional(string)
+    close_resolution = optional(string)
+  }))
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = alltrue([for d in values(var.ticket_destinations) : (d.system == "servicenow" && var.servicenow != null && d.table != null) || (d.system == "jira" && var.jira != null && d.project != null)])
+    error_message = "Each destination names a ticket system this deployment has settings for, servicenow with a table or jira with a project."
+  }
 }
 
 variable "ticket_system" {

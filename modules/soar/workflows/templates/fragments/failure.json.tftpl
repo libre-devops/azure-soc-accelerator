@@ -12,7 +12,7 @@
     },
     "Condition_-_Run_failed": {
       "type": "If",
-      "description": "The one way a failed run ends: a row in the incident table, a comment on the incident and a failed run status.",
+      "description": "%{ if incident != null }The one way a failed run ends: a row in the incident table, a comment on the incident and a failed run status.%{ else }The one way a failed run ends: the failure in words and a failed run status. This workflow has no incident to comment on and writes no rows, so the failed run is the record, and it is what Azure Monitor alerts on.%{ endif }",
       "expression": {
         "and": [
           {
@@ -81,6 +81,7 @@
             ]
           }
         },
+%{ if incident != null ~}
         "HTTP_-_Record_failure": {
           "type": "Http",
           "description": "Run history expires and cannot be queried, so the failure goes to the incident table. The row is built from the trigger alone, so it does not depend on any step that may not have run.",
@@ -154,6 +155,7 @@
             ]
           }
         },
+%{ endif ~}
         "Terminate_-_Run_failed": {
           "type": "Terminate",
           "description": "A caught failure is still a failure: without this the run would report Succeeded and every alert built on run status would stay quiet.",
@@ -165,7 +167,7 @@
             }
           },
           "runAfter": {
-            "HTTP_-_Comment_failure_on_incident": [
+            "%{ if incident != null }HTTP_-_Comment_failure_on_incident%{ else }Compose_-_Failure_detail%{ endif }": [
               "Succeeded",
               "Failed",
               "Skipped",

@@ -2,6 +2,10 @@
   "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
   "contentVersion": "1.0.0.0",
   "parameters": {
+    "destinations": {
+      "type": "Object",
+      "defaultValue": {}
+    },
     "settings": {
       "type": "Object"
     },
@@ -13,7 +17,7 @@
     "When_called": {
       "type": "Request",
       "kind": "Http",
-      "description": "The contract every ticket Logic App answers, whatever the ticket system: open a ticket from a ticket in a form no system owns, add a note, close, or reopen, and answer with the ticket's id, number, link and state. Callers know this contract and nothing about Jira. The body is checked against the schema before a run starts. The client tracking id is the correlation id.",
+      "description": "The contract every ticket Logic App answers, whatever the ticket system: open a ticket from a ticket in a form no system owns, add a note, close, or reopen, and answer with the ticket's id, number, link and state. Callers know this contract and nothing about Jira. A caller may name a destination the deployment has set up, which puts the issue in that destination's project; with none, it goes where new tickets go. The body is checked against the schema before a run starts. The client tracking id is the correlation id.",
       "inputs": {
         "schema": {
           "type": "object",
@@ -34,6 +38,9 @@
             "correlationId": {
               "type": "string",
               "minLength": 1
+            },
+            "destination": {
+              "type": "string"
             },
             "ticket": {
               "type": "object"
@@ -61,11 +68,77 @@
       "type": "Scope",
       "description": "All of the ticket work, so the one failure exit below answers the caller whatever goes wrong in it.",
       "actions": {
+        "Compose_-_Settings": {
+          "type": "Compose",
+          "description": "The Jira settings this request is sent with: the project, the issue type, the priority each severity takes, the labels, and the statuses to close and reopen into. With no destination named they are the deployment's own settings for new tickets; with one, the settings the deployment gave that destination. A name the deployment does not have gives nothing, which the step below refuses.",
+          "inputs": "@if(empty(coalesce(triggerBody()?['destination'], '')), parameters('settings'), coalesce(parameters('destinations')?[triggerBody()?['destination']], json('{}')))",
+          "runAfter": {}
+        },
+        "Condition_-_Unknown_destination": {
+          "type": "If",
+          "description": "Nothing is sent to the app for a destination the deployment has not set up. Intake refuses such a name before it calls here; this is the same check where the project is chosen, so a caller can never reach a project nobody chose.",
+          "expression": {
+            "and": [
+              {
+                "equals": [
+                  "@empty(outputs('Compose_-_Settings'))",
+                  true
+                ]
+              }
+            ]
+          },
+          "actions": {
+            "Response_-_Unknown_destination": {
+              "type": "Response",
+              "kind": "Http",
+              "description": "Refuses the request: the destination it names is not one the deployment has set up for Jira.",
+              "inputs": {
+                "statusCode": 400,
+                "headers": {
+                  "Content-Type": "application/json"
+                },
+                "body": {
+                  "error": {
+                    "code": "UnknownDestination",
+                    "message": "No Jira destination called @{triggerBody()?['destination']} is set up here."
+                  }
+                }
+              },
+              "runAfter": {}
+            },
+            "Terminate_-_Unknown_destination": {
+              "type": "Terminate",
+              "description": "Ends the run before any call to the app. It ends Succeeded: refusing a request the caller got wrong is the check working, and the caller is told why.",
+              "inputs": {
+                "runStatus": "Succeeded"
+              },
+              "runAfter": {
+                "Response_-_Unknown_destination": [
+                  "Succeeded",
+                  "Failed",
+                  "TimedOut"
+                ]
+              }
+            }
+          },
+          "else": {
+            "actions": {}
+          },
+          "runAfter": {
+            "Compose_-_Settings": [
+              "Succeeded"
+            ]
+          }
+        },
         "Compose_-_Request": {
           "type": "Compose",
-          "description": "The request as it arrived, with this deployment's Jira settings added: the project, the issue type, the priority each severity takes, the labels, and the statuses to close and reopen into when the workflow's own are not wanted. The settings live here, not in the app, so changing them is a Terraform change and never a new version of the app.",
-          "inputs": "@setProperty(triggerBody(), 'jira', parameters('settings'))",
-          "runAfter": {}
+          "description": "The request as it arrived, without the destination's name, with the settings above added. The settings live here, not in the app, so changing them is a Terraform change and never a new version of the app.",
+          "inputs": "@setProperty(removeProperty(triggerBody(), 'destination'), 'jira', outputs('Compose_-_Settings'))",
+          "runAfter": {
+            "Condition_-_Unknown_destination": [
+              "Succeeded"
+            ]
+          }
         },
         "Condition_-_Open": {
           "type": "If",

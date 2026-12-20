@@ -59,6 +59,13 @@ variable "dispatcher_allowed_caller_ips" {
   nullable    = false
 }
 
+variable "intake_allowed_caller_ips" {
+  description = "Address ranges allowed to call intake's trigger. Empty (the default) leaves it open to any address, with the signed callback URL as the gate: Azure Monitor's action groups call from the ActionGroup service tag, which is global and long."
+  type        = list(string)
+  default     = []
+  nullable    = false
+}
+
 variable "jira" {
   description = <<-EOT
     Settings for Jira as a ticket system. Left unset, the SOAR has no Jira ticket Logic App.
@@ -126,7 +133,7 @@ variable "location" {
 }
 
 variable "name_prefix" {
-  description = "What every Logic App name starts with, such as logic-ldo-uks-dev. The role is appended: -dispatcher, -responder-<key>, -ticket-<system>, -sync, -sweep. The automation rules take it too."
+  description = "What every Logic App name starts with, such as logic-ldo-uks-dev. The role is appended: -dispatcher, -intake, -responder-<key>, -ticket-<system>, -sync, -sweep. The automation rules take it too."
   type        = string
 }
 
@@ -352,6 +359,82 @@ variable "tags" {
   description = "Tags for everything this module creates."
   type        = map(string)
   default     = {}
+}
+
+variable "ticket_destinations" {
+  description = <<-EOT
+    The places intake may raise a ticket other than where new tickets go, keyed by the name a caller
+    gives, such as platform-outages. A caller names a destination, never a table or a project, so
+    callers stay the same when the ticket system changes and nothing is raised anywhere the
+    deployment did not choose. Empty (the default) leaves the one place new tickets go.
+      system            servicenow or jira: a ticket system this module has settings for.
+    For servicenow:
+      table             The table, such as incident. The ServiceNow user the ticket identity signs
+                        in as needs that table's role (the incident table needs itil).
+      field_defaults, severity_field, severity_map, close_fields, reopen_fields
+                        As in servicenow, for this table. One left unset is servicenow's own. Set
+                        close_fields and reopen_fields for a table whose states are not those of
+                        Security Incident Response: its closed state, 3, is On Hold in incident.
+    For jira:
+      project           The key of the project, such as OPS. With JIRA_ALLOWED_PROJECTS set in the
+                        Forge app, the project must be among them.
+      issue_type, priority_map, labels, close_status, reopen_status, close_resolution
+                        As in jira, for this project. One left unset is jira's own.
+  EOT
+  type = map(object({
+    system = string
+
+    table          = optional(string)
+    field_defaults = optional(map(string))
+    severity_field = optional(string)
+    severity_map   = optional(map(string))
+    close_fields   = optional(map(string))
+    reopen_fields  = optional(map(string))
+
+    project          = optional(string)
+    issue_type       = optional(string)
+    priority_map     = optional(map(string))
+    labels           = optional(list(string))
+    close_status     = optional(string)
+    reopen_status    = optional(string)
+    close_resolution = optional(string)
+  }))
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = alltrue([for name in keys(var.ticket_destinations) : can(regex("^[a-z][a-z0-9]*(-[a-z0-9]+)*$", name)) && length(name) <= 64])
+    error_message = "A destination's name is lower case words joined by hyphens, such as platform-outages: letters and digits, starting with a letter, at most 64 characters. Callers send it as it is."
+  }
+
+  validation {
+    condition     = alltrue([for d in values(var.ticket_destinations) : (d.system == "servicenow" && var.servicenow != null) || (d.system == "jira" && var.jira != null)])
+    error_message = "A destination's system must be servicenow or jira, and one this module has settings for."
+  }
+
+  validation {
+    condition     = alltrue([for d in values(var.ticket_destinations) : d.system != "servicenow" || can(regex("^[a-z][a-z0-9_]{0,79}$", d.table))])
+    error_message = "A ServiceNow destination names its table, such as incident: lower case letters, digits and underscores, starting with a letter."
+  }
+
+  validation {
+    condition     = alltrue([for d in values(var.ticket_destinations) : d.system != "jira" || can(regex("^[A-Z][A-Z0-9_]{1,19}$", d.project))])
+    error_message = "A Jira destination names its project by key, such as OPS: 2 to 20 capital letters, digits and underscores, starting with a letter."
+  }
+
+  validation {
+    condition = alltrue([
+      for d in values(var.ticket_destinations) : d.system == "servicenow"
+      ? alltrue([for v in [d.project, d.issue_type, d.priority_map, d.labels, d.close_status, d.reopen_status, d.close_resolution] : v == null])
+      : alltrue([for v in [d.table, d.field_defaults, d.severity_field, d.severity_map, d.close_fields, d.reopen_fields] : v == null])
+    ])
+    error_message = "A destination gives only its own system's settings: table, field_defaults, severity_field, severity_map, close_fields and reopen_fields for servicenow; project, issue_type, priority_map, labels, close_status, reopen_status and close_resolution for jira."
+  }
+
+  validation {
+    condition     = alltrue([for d in values(var.ticket_destinations) : alltrue([for label in(d.labels == null ? [] : d.labels) : can(regex("^\\S{1,255}$", label))])])
+    error_message = "A Jira label is 1 to 255 characters with no spaces."
+  }
 }
 
 variable "ticket_identity_api_version" {

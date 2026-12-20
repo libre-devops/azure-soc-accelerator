@@ -124,6 +124,9 @@ instead, follow [docs/jira.md](docs/jira.md), and name it before each recipe, as
    through every run, every row and the ticket.
 5. A timer, the sweep, reads Sentinel's own record of its incidents and sends any whose ticket is
    missing or out of step through `dispatcher` again, so an incident a run failed on is not lost.
+6. Tickets that are not for an incident come in through `intake`: an Azure Monitor alert, from an
+   action group, or a request from any other caller, raised where a named destination says (another
+   ServiceNow table or Jira project), or where new tickets go.
 
 [modules/soar](modules/soar/README.md) has the design in full.
 [docs/servicenow.md](docs/servicenow.md) connects a ServiceNow instance, and
@@ -144,8 +147,9 @@ An environment has the three numbered stacks and one SOAR stack.
 | `stacks/soar-servicenow-oidc` | The whole SOAR, raising its tickets in ServiceNow and signing in to it with a managed identity |
 | `stacks/soar-jira` | The whole SOAR, raising its tickets in Jira Cloud through the Forge app in `apps/jira` |
 
-A SOAR stack is the Logic Apps (the dispatcher, the product responders, the ticket Logic App, sync
-and the sweep), the ticket identity, the roles, the Sentinel connection and the automation rules.
+A SOAR stack is the Logic Apps (the dispatcher, the product responders, the ticket Logic App, sync,
+the sweep and intake), the ticket identity, the roles, the Sentinel connection and the automation
+rules.
 Each one is a short call to [modules/soar](modules/soar/README.md) with the settings of its ticket
 system, so the SOAR is the same whichever system holds the tickets. The SOAR stacks give their
 resources the same names, so an environment has one at a time.
@@ -171,7 +175,7 @@ The same SOAR is meant to run on either of two kinds of Logic App. Only the firs
 | --- | --- | --- |
 | Logic Apps | Consumption, on Microsoft's shared service | Logic App Standard, on an App Service Environment in your virtual network |
 | Cost | Each action that runs: next to nothing while no incident arrives | At least one Isolated v2 instance, around the clock |
-| Inbound | Public endpoints that take only Microsoft Entra ID sign-ins; the ledger behind a firewall that lets in only the SOAR's Logic Apps; the dispatcher open to any address, with its signed address as the gate | The dispatcher open only to Microsoft Sentinel's addresses; the ledger and the Logic Apps' own storage on private endpoints, with public access off |
+| Inbound | Public endpoints that take only Microsoft Entra ID sign-ins; the ledger behind a firewall that lets in only the SOAR's Logic Apps; the dispatcher and intake open to any address, with their signed addresses as the gate | The dispatcher open only to Microsoft Sentinel's addresses; the ledger and the Logic Apps' own storage on private endpoints, with public access off |
 | Outbound | Microsoft's shared addresses for the region, which cannot be narrowed | Through your network: a network security group, and your own firewall |
 | Use it for | Learning, trials and small estates | An estate that needs its traffic on its own network |
 
@@ -183,7 +187,7 @@ shrink what can be attacked without costing a working estate anything:
 - no storage account keys and no workspace keys, so the data is reached only by signing in with
   Microsoft Entra ID;
 - every Logic App has its own managed identity, holding only the roles it needs, at the narrowest
-  scope that holds them, and no secret is stored;
+  scope that holds them, or none where it needs none, and no secret is stored;
 - each ticket identity can be assigned only in its own region, and only to the kind of resource its
   Logic App runs on;
 - every log and metric goes to the one Sentinel workspace.

@@ -62,11 +62,12 @@ run "plans_from_nothing" {
       "logic-ldo-uks-default-responder-endpoint",
       "logic-ldo-uks-default-responder-identity",
       "logic-ldo-uks-default-dispatcher",
+      "logic-ldo-uks-default-intake",
       "logic-ldo-uks-default-sweep",
       "logic-ldo-uks-default-sync",
       "logic-ldo-uks-default-ticket-servicenow",
     ])
-    error_message = "The module should plan one dispatcher, one sync, one sweep, one ticket Logic App and one responder per product."
+    error_message = "The module should plan one dispatcher, one intake, one sync, one sweep, one ticket Logic App and one responder per product."
   }
 
   assert {
@@ -231,6 +232,7 @@ run "jira_alone" {
       "logic-ldo-uks-default-responder-endpoint",
       "logic-ldo-uks-default-responder-identity",
       "logic-ldo-uks-default-dispatcher",
+      "logic-ldo-uks-default-intake",
       "logic-ldo-uks-default-sweep",
       "logic-ldo-uks-default-sync",
       "logic-ldo-uks-default-ticket-jira",
@@ -280,6 +282,16 @@ run "jira_alone" {
     condition     = jsondecode(module.definitions.workflows["logic-ldo-uks-default-ticket-jira"].definition).actions["Scope_-_Ticket"].actions["Condition_-_Open"].actions["HTTP_-_Open_ticket"].inputs.retryPolicy.type == "none"
     error_message = "An open is never sent to the Jira app twice in a row."
   }
+
+  assert {
+    condition     = strcontains(module.definitions.workflows["logic-ldo-uks-default-intake"].definition, "/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-ticket-jira\"") && !strcontains(module.definitions.workflows["logic-ldo-uks-default-intake"].definition, "-ticket-servicenow")
+    error_message = "With Jira alone, intake raises tickets through the Jira ticket Logic App and no other."
+  }
+
+  assert {
+    condition     = jsondecode(module.definitions.workflows["logic-ldo-uks-default-intake"].definition).actions["Scope_-_Intake"].actions["Condition_-_Destination_known"].actions["Switch_-_Kind"].cases.Alert.actions["Switch_-_Ticket_system_for_alert"].cases.Alert_in_jira.actions["Workflow_-_Open_alert_ticket_jira"].inputs.retryPolicy.type == "none"
+    error_message = "With Jira, intake does not ask again at once when an alert's open fails: Jira's search trails a new issue, and a second try could make a second."
+  }
 }
 
 run "both_ticket_systems" {
@@ -296,7 +308,7 @@ run "both_ticket_systems" {
   }
 
   assert {
-    condition     = length(keys(module.definitions.workflows)) == 10 && alltrue([for system in ["servicenow", "jira"] : contains(keys(module.definitions.workflows), "logic-ldo-uks-default-ticket-${system}")])
+    condition     = length(keys(module.definitions.workflows)) == 11 && alltrue([for system in ["servicenow", "jira"] : contains(keys(module.definitions.workflows), "logic-ldo-uks-default-ticket-${system}")])
     error_message = "With both given settings, each ticket system has its ticket Logic App."
   }
 
@@ -319,6 +331,201 @@ run "both_ticket_systems" {
     condition     = endswith(jsondecode(module.definitions.workflows["logic-ldo-uks-default-responder-identity"].definition).actions["Scope_-_Responder"].actions["Switch_-_Take_state"].cases.Ours.actions["Workflow_-_Open_ticket"].inputs.host.workflow.id, "/logic-ldo-uks-default-ticket-jira")
     error_message = "New tickets go to the ticket system that is named."
   }
+}
+
+# Intake takes Azure Monitor alerts and ticket requests from outside the SOAR. It has no identity, so
+# it holds no role, reads no ledger and writes no row.
+run "intake_is_a_door_to_the_ticket_logic_apps_and_nothing_else" {
+  command = plan
+
+  assert {
+    condition     = module.definitions.workflows["logic-ldo-uks-default-intake"].identity.type == "None"
+    error_message = "Intake has no identity: it calls nothing but the ticket Logic Apps, which needs none."
+  }
+
+  assert {
+    condition     = !contains(local.ledger_workflows, "logic-ldo-uks-default-intake") && !contains(local.row_writers, "logic-ldo-uks-default-intake") && !contains(keys(local.principal_ids), "logic-ldo-uks-default-intake")
+    error_message = "Intake reads no ledger and writes no row, so it is given no role and is no Logic App the ledger's firewall must let in."
+  }
+
+  assert {
+    condition     = strcontains(module.definitions.workflows["logic-ldo-uks-default-intake"].definition, "/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-ticket-servicenow\"") && !strcontains(module.definitions.workflows["logic-ldo-uks-default-intake"].definition, "-ticket-jira")
+    error_message = "With ServiceNow alone, intake raises tickets through the ServiceNow ticket Logic App and no other."
+  }
+
+  assert {
+    condition     = module.definitions.workflows["logic-ldo-uks-default-intake"].deploy_tier == 1
+    error_message = "Intake calls the ticket Logic Apps, which Azure checks exist when intake is deployed, so it deploys after them."
+  }
+
+  assert {
+    condition     = module.definitions.workflows["logic-ldo-uks-default-intake"].access_control == null
+    error_message = "Intake's trigger is open unless caller addresses are given: an empty list would shut out every action group."
+  }
+
+  assert {
+    condition = { for name, parameter in module.definitions.workflows["logic-ldo-uks-default-intake"].parameters : name => parameter.value } == {
+      destinations  = jsonencode({})
+      severity_map  = jsonencode({ Sev0 = "High", Sev1 = "High", Sev2 = "Medium", Sev3 = "Low", Sev4 = "Informational" })
+      ticket_system = "servicenow"
+    }
+    error_message = "With no destinations, intake raises every ticket where new tickets go, with each alert severity mapped to a ticket's."
+  }
+
+  assert {
+    condition = alltrue([
+      for shape in jsondecode(module.definitions.workflows["logic-ldo-uks-default-intake"].definition).triggers.When_called.inputs.schema.anyOf :
+      shape.properties.correlationId.maxLength == 100 if can(shape.properties.correlationId)
+    ])
+    error_message = "A ticket request's correlation id is refused at the trigger when it is longer than ServiceNow's correlation id field."
+  }
+
+  assert {
+    condition     = jsondecode(module.definitions.workflows["logic-ldo-uks-default-intake"].definition).triggers.When_called.inputs.schema.anyOf[2].properties.data.properties.essentials.properties.monitorCondition.enum == ["Fired", "Resolved"]
+    error_message = "Intake takes an alert only when it fires or resolves."
+  }
+
+  assert {
+    condition     = output.intake.name == "logic-ldo-uks-default-intake" && output.intake.trigger_name == "When_called" && contains(keys(jsondecode(module.definitions.workflows["logic-ldo-uks-default-intake"].definition).triggers), output.intake.trigger_name)
+    error_message = "The intake output names intake and the trigger its signed URL is read from."
+  }
+}
+
+run "intake_callers_can_be_limited_to_given_addresses" {
+  command = plan
+
+  variables {
+    intake_allowed_caller_ips = ["203.0.113.0/24"]
+  }
+
+  assert {
+    condition     = module.definitions.workflows["logic-ldo-uks-default-intake"].access_control.trigger.allowed_ips == tolist(["203.0.113.0/24"])
+    error_message = "Given caller addresses, intake's trigger takes calls from those and no others."
+  }
+}
+
+run "a_destination_reaches_the_ticket_logic_app_of_its_system" {
+  command = plan
+
+  variables {
+    jira = {
+      web_trigger_url = "https://example.invalid/x1/made-up"
+      audience        = "api://55555555-5555-5555-5555-555555555555"
+      identity_name   = "id-ldo-uks-default-002"
+      project         = "SOC"
+    }
+    ticket_system = "servicenow"
+    ticket_destinations = {
+      platform-outages = { system = "servicenow", table = "incident", close_fields = { state = "6" } }
+      service-desk     = { system = "jira", project = "OPS" }
+    }
+  }
+
+  assert {
+    condition     = jsondecode(module.definitions.workflows["logic-ldo-uks-default-intake"].parameters.destinations.value) == { platform-outages = "servicenow", service-desk = "jira" }
+    error_message = "Intake knows each destination by name and the system it is in, and nothing more."
+  }
+
+  assert {
+    condition     = alltrue([for system in ["servicenow", "jira"] : strcontains(module.definitions.workflows["logic-ldo-uks-default-intake"].definition, "/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-ticket-${system}\"")])
+    error_message = "With both ticket systems, intake can raise a ticket through either."
+  }
+
+  assert {
+    condition = jsondecode(module.definitions.workflows["logic-ldo-uks-default-ticket-servicenow"].parameters.destinations.value) == {
+      platform-outages = {
+        table          = "incident"
+        field_defaults = {}
+        severity_field = "severity"
+        severity_map   = { High = "1", Medium = "2", Low = "3", Informational = "3" }
+        close_fields   = { state = "6" }
+        reopen_fields  = { state = "16" }
+      }
+    }
+    error_message = "A ServiceNow destination takes its own table and close fields, and ServiceNow's settings for everything it leaves unset."
+  }
+
+  assert {
+    condition = jsondecode(module.definitions.workflows["logic-ldo-uks-default-ticket-jira"].parameters.destinations.value) == {
+      service-desk = {
+        project         = "OPS"
+        issueType       = "Task"
+        priorityMap     = { High = "High", Medium = "Medium", Low = "Low", Informational = "Lowest" }
+        labels          = ["sentinel-incident"]
+        closeStatus     = ""
+        reopenStatus    = ""
+        closeResolution = ""
+      }
+    }
+    error_message = "A Jira destination takes its own project, and Jira's settings for everything it leaves unset, under the names the app reads them by."
+  }
+}
+
+run "a_destination_name_is_lower_case_words_joined_by_hyphens" {
+  command = plan
+
+  variables {
+    ticket_destinations = {
+      Platform_Outages = { system = "servicenow", table = "incident" }
+    }
+  }
+
+  expect_failures = [var.ticket_destinations]
+}
+
+run "a_destination_must_be_in_a_ticket_system_that_has_settings" {
+  command = plan
+
+  variables {
+    ticket_destinations = {
+      service-desk = { system = "jira", project = "OPS" }
+    }
+  }
+
+  expect_failures = [var.ticket_destinations]
+}
+
+run "a_servicenow_destination_names_its_table" {
+  command = plan
+
+  variables {
+    ticket_destinations = {
+      platform-outages = { system = "servicenow" }
+    }
+  }
+
+  expect_failures = [var.ticket_destinations]
+}
+
+run "a_jira_destination_names_its_project_by_key" {
+  command = plan
+
+  variables {
+    jira = {
+      web_trigger_url = "https://example.invalid/x1/made-up"
+      audience        = "api://55555555-5555-5555-5555-555555555555"
+      identity_name   = "id-ldo-uks-default-002"
+      project         = "SOC"
+    }
+    ticket_system = "servicenow"
+    ticket_destinations = {
+      service-desk = { system = "jira", project = "ops" }
+    }
+  }
+
+  expect_failures = [var.ticket_destinations]
+}
+
+run "a_destination_gives_only_its_own_systems_settings" {
+  command = plan
+
+  variables {
+    ticket_destinations = {
+      platform-outages = { system = "servicenow", table = "incident", project = "OPS" }
+    }
+  }
+
+  expect_failures = [var.ticket_destinations]
 }
 
 run "an_identity_with_no_restriction" {

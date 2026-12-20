@@ -11,12 +11,12 @@ output "gate" {
 }
 
 output "ids" {
-  description = "The resource id each workflow will have: the dispatcher, sync, a map of responder key to id and a map of ticket system to id."
+  description = "The resource id each workflow will have: the dispatcher, intake, sync, a map of responder key to id and a map of ticket system to id."
   value       = local.ids
 }
 
 output "names" {
-  description = "The workflow names: the dispatcher, sync, sweep, a map of responder key to name and a map of ticket system to name."
+  description = "The workflow names: the dispatcher, intake, sync, sweep, a map of responder key to name and a map of ticket system to name."
   value       = local.names
 }
 

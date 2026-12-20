@@ -1,0 +1,735 @@
+{
+  "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "destinations": {
+      "type": "Object"
+    },
+    "severity_map": {
+      "type": "Object"
+    },
+    "ticket_system": {
+      "type": "String"
+    }
+  },
+  "triggers": {
+    "When_called": {
+      "type": "Request",
+      "kind": "Http",
+      "description": "The way in for tickets that do not come from a Microsoft Sentinel incident. It takes two kinds of request, told apart by schemaId: an Azure Monitor alert in the common alert schema, as an action group sends it, and a ticket request in the contract every ticket Logic App answers, with the name of a destination when the ticket belongs somewhere other than the default. The body is checked against the schema before a run starts, so anything else is refused with a 400 and no run. An alert is taken only when it fires or resolves, a correlation id fits ServiceNow's 100 characters and Jira's characters, an open has a title, and a note, close or reopen names its ticket. A ticket request may not use a correlation id shaped like a Microsoft Sentinel incident's, a GUID, or one starting alert-: those tickets belong to sync and to intake's own alerts, so no caller can open, note, close or reopen them. The client tracking id is the correlation id: alert- and the alert's own id for an alert, the caller's for a ticket request.",
+      "inputs": {
+        "schema": {
+          "type": "object",
+          "anyOf": [
+            {
+              "description": "A ticket request that opens a ticket.",
+              "required": [
+                "operation",
+                "correlationId",
+                "ticket"
+              ],
+              "not": {
+                "required": [
+                  "schemaId"
+                ]
+              },
+              "properties": {
+                "operation": {
+                  "type": "string",
+                  "enum": [
+                    "open"
+                  ]
+                },
+                "correlationId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+                  "not": {
+                    "pattern": "^([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}|[Aa][Ll][Ee][Rr][Tt]-.*)$"
+                  }
+                },
+                "destination": {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                "ticket": {
+                  "type": "object",
+                  "required": [
+                    "title"
+                  ],
+                  "properties": {
+                    "title": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "description": "A ticket request that notes, closes or reopens a ticket it names.",
+              "required": [
+                "operation",
+                "correlationId",
+                "ticketId"
+              ],
+              "not": {
+                "required": [
+                  "schemaId"
+                ]
+              },
+              "properties": {
+                "operation": {
+                  "type": "string",
+                  "enum": [
+                    "note",
+                    "close",
+                    "reopen"
+                  ]
+                },
+                "correlationId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+                  "not": {
+                    "pattern": "^([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}|[Aa][Ll][Ee][Rr][Tt]-.*)$"
+                  }
+                },
+                "destination": {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                "ticketId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "note": {
+                  "type": "string"
+                },
+                "resolution": {
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "description": "An Azure Monitor alert in the common alert schema. Only what every such alert carries is required, so no alert is turned away for a field it has no reason to send.",
+              "required": [
+                "schemaId",
+                "data"
+              ],
+              "properties": {
+                "schemaId": {
+                  "type": "string",
+                  "enum": [
+                    "azureMonitorCommonAlertSchema"
+                  ]
+                },
+                "data": {
+                  "type": "object",
+                  "required": [
+                    "essentials"
+                  ],
+                  "properties": {
+                    "essentials": {
+                      "type": "object",
+                      "required": [
+                        "alertId",
+                        "monitorCondition"
+                      ],
+                      "properties": {
+                        "alertId": {
+                          "type": "string",
+                          "pattern": "/[^/]+$"
+                        },
+                        "monitorCondition": {
+                          "type": "string",
+                          "enum": [
+                            "Fired",
+                            "Resolved"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "operationOptions": "EnableSchemaValidation",
+      "correlation": {
+        "clientTrackingId": "@{if(equals(triggerBody()?['schemaId'], 'azureMonitorCommonAlertSchema'), concat('alert-', last(split(coalesce(triggerBody()?['data']?['essentials']?['alertId'], ''), '/'))), coalesce(triggerBody()?['correlationId'], ''))}"
+      }
+    }
+  },
+  "actions": {
+    "Initialize_variable_-_Fault": {
+      "type": "InitializeVariable",
+      "description": "Empty unless the work below finds something it cannot carry on from without any step failing, such as a destination this deployment does not have. The failure exit reads it, so that case fails the run like any other.",
+      "inputs": {
+        "variables": [
+          {
+            "name": "fault",
+            "type": "string",
+            "value": ""
+          }
+        ]
+      },
+      "runAfter": {}
+    },
+    "Initialize_variable_-_Answer": {
+      "type": "InitializeVariable",
+      "description": "What the ticket Logic App answered: how its run ended, its status code and its body. Each ticket system has a step of its own that calls it, so the steps after those read the answer here, whichever system it came from.",
+      "inputs": {
+        "variables": [
+          {
+            "name": "answer",
+            "type": "object",
+            "value": {}
+          }
+        ]
+      },
+      "runAfter": {
+        "Initialize_variable_-_Fault": [
+          "Succeeded"
+        ]
+      }
+    },
+    "Scope_-_Intake": {
+      "type": "Scope",
+      "description": "All of intake's work, so the one failure exit below sees anything that goes wrong in it.",
+      "actions": {
+        "Compose_-_Kind": {
+          "type": "Compose",
+          "description": "Which kind of request this is. Only an Azure Monitor alert in the common alert schema carries this schemaId, and the trigger has already refused anything that is neither kind.",
+          "inputs": "@{if(equals(triggerBody()?['schemaId'], 'azureMonitorCommonAlertSchema'), 'alert', 'ticket')}",
+          "runAfter": {}
+        },
+        "Compose_-_Correlation_id": {
+          "type": "Compose",
+          "description": "The one id the ticket is found by. For an alert it is alert- and the alert's own id, the last part of its resource id: the whole resource id holds the subscription id and is longer than ServiceNow's correlation id field, and the prefix tells an alert's runs and tickets apart from an incident's. For a ticket request it is the caller's own. It is the run's client tracking id too.",
+          "inputs": "@{if(equals(outputs('Compose_-_Kind'), 'alert'), concat('alert-', last(split(coalesce(triggerBody()?['data']?['essentials']?['alertId'], ''), '/'))), triggerBody()?['correlationId'])}",
+          "runAfter": {
+            "Compose_-_Kind": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Condition_-_Answer_an_alert_at_once": {
+          "type": "If",
+          "description": "An action group gives up on a webhook that keeps it waiting and calls it again, so an alert is answered before any ticket Logic App is called. From here a failure reaches people through the failed run, never through this answer. A ticket request is answered later, with the ticket Logic App's own answer.",
+          "expression": {
+            "and": [
+              {
+                "equals": [
+                  "@outputs('Compose_-_Kind')",
+                  "alert"
+                ]
+              }
+            ]
+          },
+          "actions": {
+            "Response_-_Accepted": {
+              "type": "Response",
+              "kind": "Http",
+              "description": "Tells the action group the alert was taken, with the correlation id its ticket will carry and this run's id.",
+              "inputs": {
+                "statusCode": 202,
+                "headers": {
+                  "Content-Type": "application/json"
+                },
+                "body": {
+                  "correlationId": "@{outputs('Compose_-_Correlation_id')}",
+                  "runId": "@{workflow()?['run']?['name']}"
+                }
+              },
+              "runAfter": {}
+            }
+          },
+          "else": {
+            "actions": {}
+          },
+          "runAfter": {
+            "Compose_-_Correlation_id": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Compose_-_Destination": {
+          "type": "Compose",
+          "description": "The destination the request names, or nothing for the default: an alert names it in a custom property its alert rule sets, and a ticket request in the request itself. A caller names a destination and never a table or a project, so no caller can raise a ticket anywhere the deployment did not choose.",
+          "inputs": "@{if(equals(outputs('Compose_-_Kind'), 'alert'), coalesce(triggerBody()?['data']?['customProperties']?['destination'], ''), coalesce(triggerBody()?['destination'], ''))}",
+          "runAfter": {
+            "Condition_-_Answer_an_alert_at_once": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Compose_-_Ticket_system": {
+          "type": "Compose",
+          "description": "The ticket system the ticket goes to: the one new tickets are raised in when no destination is named, else the system of the destination named. Empty for a destination this deployment does not have.",
+          "inputs": "@{if(empty(outputs('Compose_-_Destination')), parameters('ticket_system'), coalesce(parameters('destinations')?[outputs('Compose_-_Destination')], ''))}",
+          "runAfter": {
+            "Compose_-_Destination": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Condition_-_Destination_known": {
+          "type": "If",
+          "description": "Nothing is called for a destination this deployment does not have: the name is refused before any ticket Logic App is asked.",
+          "expression": {
+            "and": [
+              {
+                "not": {
+                  "equals": [
+                    "@outputs('Compose_-_Ticket_system')",
+                    ""
+                  ]
+                }
+              }
+            ]
+          },
+          "actions": {
+            "Switch_-_Kind": {
+              "type": "Switch",
+              "description": "A ticket request is passed on as it came and answered with what the ticket Logic App said. An alert is turned into a ticket first, then opened, and closed when it has resolved.",
+              "expression": "@outputs('Compose_-_Kind')",
+              "cases": {
+                "Ticket_request": {
+                  "case": "ticket",
+                  "actions": {
+                    "Switch_-_Ticket_system_for_request": {
+                      "type": "Switch",
+                      "description": "The request goes to the ticket Logic App of the destination's system. One case per ticket system deployed.",
+                      "expression": "@outputs('Compose_-_Ticket_system')",
+                      "cases": {
+%{ for i, s in ticket_systems ~}
+                        "Request_in_${s.key}": {
+                          "case": "${s.key}",
+                          "actions": {
+                            "Workflow_-_Ticket_${s.key}": {
+                              "type": "Workflow",
+                              "description": "Passes the request to the ${s.key} ticket Logic App as it came, destination and all, and waits for the answer: that Logic App looks the destination up again for itself. It is not tried again here: the caller is waiting, so it is told at once and decides whether to ask again.",
+                              "inputs": {
+                                "host": {
+                                  "triggerName": "When_called",
+                                  "workflow": {
+                                    "id": "${s.workflow_id}"
+                                  }
+                                },
+                                "body": "@triggerBody()",
+                                "retryPolicy": {
+                                  "type": "none"
+                                }
+                              },
+                              "runAfter": {}
+                            },
+                            "Set_variable_-_Answer_from_${s.key}": {
+                              "type": "SetVariable",
+                              "description": "Keeps what the ticket Logic App answered, a refusal included, so the caller is given that answer. When it could not answer at all, a 502 stands in for it.",
+                              "inputs": {
+                                "name": "answer",
+                                "value": {
+                                  "status": "@{actions('Workflow_-_Ticket_${s.key}')?['status']}",
+                                  "statusCode": "@coalesce(actions('Workflow_-_Ticket_${s.key}')?['outputs']?['statusCode'], 502)",
+                                  "body": "@coalesce(actions('Workflow_-_Ticket_${s.key}')?['outputs']?['body'], json('{\"error\":{\"code\":\"TicketFailed\",\"message\":\"The ticket Logic App did not answer.\"}}'))"
+                                }
+                              },
+                              "runAfter": {
+                                "Workflow_-_Ticket_${s.key}": [
+                                  "Succeeded",
+                                  "Failed",
+                                  "TimedOut"
+                                ]
+                              }
+                            }
+                          }
+                        }%{ if i < length(ticket_systems) - 1 },%{ endif }
+%{ endfor ~}
+                      },
+                      "default": {
+                        "actions": {}
+                      },
+                      "runAfter": {}
+                    },
+                    "Response_-_Answer": {
+                      "type": "Response",
+                      "kind": "Http",
+                      "description": "Gives the caller the ticket Logic App's own answer: its status code, and its body with the ticket's id, number, link and state, which a later note or close names the ticket by. A refusal is passed on the same way.",
+                      "inputs": {
+                        "statusCode": "@coalesce(variables('answer')?['statusCode'], 502)",
+                        "headers": {
+                          "Content-Type": "application/json"
+                        },
+                        "body": "@coalesce(variables('answer')?['body'], json('{\"error\":{\"code\":\"TicketFailed\",\"message\":\"The ticket Logic App did not answer.\"}}'))"
+                      },
+                      "runAfter": {
+                        "Switch_-_Ticket_system_for_request": [
+                          "Succeeded"
+                        ]
+                      }
+                    },
+                    "Condition_-_Request_failed": {
+                      "type": "If",
+                      "description": "A request the ticket Logic App could not carry out fails this run too, once the caller has its answer, so the failure is counted like any other. A 4xx is not such a failure: the ticket Logic App refused a request the caller got wrong, the caller has been told, and a failed run would let anyone holding the address raise the failure alerts at will. It runs however the answer went: a caller that stopped waiting does not hide a failure.",
+                      "expression": {
+                        "and": [
+                          {
+                            "not": {
+                              "equals": [
+                                "@variables('answer')?['status']",
+                                "Succeeded"
+                              ]
+                            }
+                          },
+                          {
+                            "or": [
+                              {
+                                "less": [
+                                  "@coalesce(variables('answer')?['statusCode'], 502)",
+                                  400
+                                ]
+                              },
+                              {
+                                "greaterOrEquals": [
+                                  "@coalesce(variables('answer')?['statusCode'], 502)",
+                                  500
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      },
+                      "actions": {
+                        "Set_variable_-_Request_failed": {
+                          "type": "SetVariable",
+                          "description": "Hands the failure to the failure exit, which fails the run with what the ticket Logic App said.",
+                          "inputs": {
+                            "name": "fault",
+                            "value": "@{concat('The ticket Logic App did not carry out the request (', string(coalesce(variables('answer')?['statusCode'], 502)), '): ', take(string(coalesce(variables('answer')?['body'], '')), 300))}"
+                          },
+                          "runAfter": {}
+                        }
+                      },
+                      "else": {
+                        "actions": {}
+                      },
+                      "runAfter": {
+                        "Response_-_Answer": [
+                          "Succeeded",
+                          "Failed",
+                          "TimedOut"
+                        ]
+                      }
+                    }
+                  }
+                },
+                "Alert": {
+                  "case": "alert",
+                  "actions": {
+                    "Compose_-_Alert_ticket": {
+                      "type": "Compose",
+                      "description": "The alert as a ticket in the form no ticket system owns, the form the responders use: a title from the alert rule, a severity from the alert's, a summary, a link, facts and the affected resources. The link is the first Azure Monitor sent: the rows a log search alert found, the alert's investigation page, and failing those the alert in the Azure portal.",
+                      "inputs": {
+                        "title": "@{concat('Azure Monitor alert: ', if(empty(coalesce(triggerBody()?['data']?['essentials']?['alertRule'], '')), 'an unnamed alert rule', triggerBody()?['data']?['essentials']?['alertRule']))}",
+                        "severity": "@{coalesce(parameters('severity_map')?[coalesce(triggerBody()?['data']?['essentials']?['severity'], '')], '')}",
+                        "category": "alert",
+                        "summary": "@{if(empty(coalesce(triggerBody()?['data']?['essentials']?['description'], '')), 'The alert rule gives no description.', triggerBody()?['data']?['essentials']?['description'])}",
+                        "sourceUrl": "@{coalesce(first(coalesce(triggerBody()?['data']?['alertContext']?['condition']?['allOf'], json('[]')))?['linkToFilteredSearchResultsUI'], first(coalesce(triggerBody()?['data']?['alertContext']?['condition']?['allOf'], json('[]')))?['linkToSearchResultsUI'], triggerBody()?['data']?['alertContext']?['LinkToFilteredSearchResultsUI'], triggerBody()?['data']?['alertContext']?['LinkToSearchResults'], triggerBody()?['data']?['essentials']?['investigationLink'], concat('https://portal.azure.com/#blade/Microsoft_Azure_Monitoring/AlertDetailsTemplateBlade/alertId/', encodeUriComponent(coalesce(triggerBody()?['data']?['essentials']?['alertId'], ''))))}",
+                        "facts": [
+                          {
+                            "name": "Alert rule",
+                            "value": "@{triggerBody()?['data']?['essentials']?['alertRule']}"
+                          },
+                          {
+                            "name": "Severity",
+                            "value": "@{triggerBody()?['data']?['essentials']?['severity']}"
+                          },
+                          {
+                            "name": "Monitoring service",
+                            "value": "@{triggerBody()?['data']?['essentials']?['monitoringService']}"
+                          },
+                          {
+                            "name": "Signal type",
+                            "value": "@{triggerBody()?['data']?['essentials']?['signalType']}"
+                          },
+                          {
+                            "name": "Fired (UTC)",
+                            "value": "@{triggerBody()?['data']?['essentials']?['firedDateTime']}"
+                          },
+                          {
+                            "name": "Affected resources",
+                            "value": "@{join(coalesce(triggerBody()?['data']?['essentials']?['configurationItems'], json('[]')), ', ')}"
+                          },
+                          {
+                            "name": "Alert id",
+                            "value": "@{triggerBody()?['data']?['essentials']?['alertId']}"
+                          },
+                          {
+                            "name": "Correlation id",
+                            "value": "@{outputs('Compose_-_Correlation_id')}"
+                          }
+                        ],
+                        "sections": "@if(empty(coalesce(triggerBody()?['data']?['essentials']?['alertTargetIDs'], json('[]'))), json('[]'), createArray(setProperty(setProperty(json('{}'), 'heading', 'Affected resource ids'), 'lines', triggerBody()?['data']?['essentials']?['alertTargetIDs'])))"
+                      },
+                      "runAfter": {}
+                    },
+                    "Switch_-_Ticket_system_for_alert": {
+                      "type": "Switch",
+                      "description": "The ticket is opened by the ticket Logic App of the destination's system, for a resolved alert as well as a fired one: an alert that resolved before its ticket was raised still gets one, so there is a record, and the open finds the ticket a fired alert already has. One case per ticket system deployed.",
+                      "expression": "@outputs('Compose_-_Ticket_system')",
+                      "cases": {
+%{ for i, s in ticket_systems ~}
+                        "Alert_in_${s.key}": {
+                          "case": "${s.key}",
+                          "actions": {
+                            "Workflow_-_Open_alert_ticket_${s.key}": {
+                              "type": "Workflow",
+                              "description": "Asks the ${s.key} ticket Logic App to open the ticket and waits for its answer. It looks for a ticket with this correlation id before it creates one, so an alert sent twice gets one ticket. ${s.open_retry_note}",
+                              "inputs": {
+                                "host": {
+                                  "triggerName": "When_called",
+                                  "workflow": {
+                                    "id": "${s.workflow_id}"
+                                  }
+                                },
+                                "body": {
+                                  "operation": "open",
+                                  "correlationId": "@{outputs('Compose_-_Correlation_id')}",
+                                  "destination": "@{outputs('Compose_-_Destination')}",
+                                  "ticket": "@outputs('Compose_-_Alert_ticket')"
+                                }%{ if !s.open_retried },
+                                "retryPolicy": {
+                                  "type": "none"
+                                }%{ endif }
+                              },
+                              "runAfter": {}
+                            },
+                            "Set_variable_-_Opened_in_${s.key}": {
+                              "type": "SetVariable",
+                              "description": "Keeps the answer, which names the ticket the close below goes to.",
+                              "inputs": {
+                                "name": "answer",
+                                "value": {
+                                  "status": "@{actions('Workflow_-_Open_alert_ticket_${s.key}')?['status']}",
+                                  "statusCode": "@actions('Workflow_-_Open_alert_ticket_${s.key}')?['outputs']?['statusCode']",
+                                  "body": "@body('Workflow_-_Open_alert_ticket_${s.key}')"
+                                }
+                              },
+                              "runAfter": {
+                                "Workflow_-_Open_alert_ticket_${s.key}": [
+                                  "Succeeded"
+                                ]
+                              }
+                            }
+                          }
+                        }%{ if i < length(ticket_systems) - 1 },%{ endif }
+%{ endfor ~}
+                      },
+                      "default": {
+                        "actions": {}
+                      },
+                      "runAfter": {
+                        "Compose_-_Alert_ticket": [
+                          "Succeeded"
+                        ]
+                      }
+                    },
+                    "Condition_-_Alert_ticket_has_an_id": {
+                      "type": "If",
+                      "description": "An answer without a ticket id breaks what every ticket Logic App promises, and leaves nothing to close, so it is handed to the failure exit.",
+                      "expression": {
+                        "and": [
+                          {
+                            "not": {
+                              "equals": [
+                                "@coalesce(variables('answer')?['body']?['ticketId'], '')",
+                                ""
+                              ]
+                            }
+                          }
+                        ]
+                      },
+                      "actions": {
+                        "Condition_-_Alert_resolved": {
+                          "type": "If",
+                          "description": "A resolved alert closes its ticket, unless the ticket is closed already: closing it again would write over the notes of whoever closed it.",
+                          "expression": {
+                            "and": [
+                              {
+                                "equals": [
+                                  "@triggerBody()?['data']?['essentials']?['monitorCondition']",
+                                  "Resolved"
+                                ]
+                              },
+                              {
+                                "not": {
+                                  "equals": [
+                                    "@variables('answer')?['body']?['state']",
+                                    "closed"
+                                  ]
+                                }
+                              }
+                            ]
+                          },
+                          "actions": {
+                            "Switch_-_Ticket_system_for_close": {
+                              "type": "Switch",
+                              "description": "The close goes to the ticket Logic App that opened the ticket. One case per ticket system deployed.",
+                              "expression": "@outputs('Compose_-_Ticket_system')",
+                              "cases": {
+%{ for i, s in ticket_systems ~}
+                                "Close_in_${s.key}": {
+                                  "case": "${s.key}",
+                                  "actions": {
+                                    "Workflow_-_Close_alert_ticket_${s.key}": {
+                                      "type": "Workflow",
+                                      "description": "Asks the ${s.key} ticket Logic App to close the ticket, saying Azure Monitor resolved the alert, and when it did if the alert says. Closing a closed ticket changes nothing, so this keeps the platform's usual retries.",
+                                      "inputs": {
+                                        "host": {
+                                          "triggerName": "When_called",
+                                          "workflow": {
+                                            "id": "${s.workflow_id}"
+                                          }
+                                        },
+                                        "body": {
+                                          "operation": "close",
+                                          "correlationId": "@{outputs('Compose_-_Correlation_id')}",
+                                          "destination": "@{outputs('Compose_-_Destination')}",
+                                          "ticketId": "@{variables('answer')?['body']?['ticketId']}",
+                                          "resolution": "@{concat('Azure Monitor resolved the alert', if(empty(coalesce(triggerBody()?['data']?['essentials']?['resolvedDateTime'], '')), '', concat(' at ', triggerBody()?['data']?['essentials']?['resolvedDateTime'], ' (UTC)')), '.')}"
+                                        }
+                                      },
+                                      "runAfter": {}
+                                    }
+                                  }
+                                }%{ if i < length(ticket_systems) - 1 },%{ endif }
+%{ endfor ~}
+                              },
+                              "default": {
+                                "actions": {}
+                              },
+                              "runAfter": {}
+                            }
+                          },
+                          "else": {
+                            "actions": {}
+                          },
+                          "runAfter": {}
+                        }
+                      },
+                      "else": {
+                        "actions": {
+                          "Set_variable_-_Alert_ticket_has_no_id": {
+                            "type": "SetVariable",
+                            "description": "The ticket Logic App answered without a ticket id, so the run fails here and the alert's failed run is what people hear about.",
+                            "inputs": {
+                              "name": "fault",
+                              "value": "The ticket Logic App answered without a ticket id, so the alert's ticket cannot be found again"
+                            },
+                            "runAfter": {}
+                          }
+                        }
+                      },
+                      "runAfter": {
+                        "Switch_-_Ticket_system_for_alert": [
+                          "Succeeded"
+                        ]
+                      }
+                    }
+                  }
+                }
+              },
+              "default": {
+                "actions": {}
+              },
+              "runAfter": {}
+            }
+          },
+          "else": {
+            "actions": {
+              "Condition_-_Refuse_a_ticket_request": {
+                "type": "If",
+                "description": "A caller that is waiting is told no at once. An alert has been answered already, so its run fails instead, and the failed run is what people hear about.",
+                "expression": {
+                  "and": [
+                    {
+                      "equals": [
+                        "@outputs('Compose_-_Kind')",
+                        "ticket"
+                      ]
+                    }
+                  ]
+                },
+                "actions": {
+                  "Response_-_Unknown_destination": {
+                    "type": "Response",
+                    "kind": "Http",
+                    "description": "Refuses the request: the destination it names is not one this deployment has.",
+                    "inputs": {
+                      "statusCode": 400,
+                      "headers": {
+                        "Content-Type": "application/json"
+                      },
+                      "body": {
+                        "error": {
+                          "code": "UnknownDestination",
+                          "message": "No destination called @{outputs('Compose_-_Destination')} is set up here. Name one this deployment has, or leave destination out for the default."
+                        }
+                      }
+                    },
+                    "runAfter": {}
+                  },
+                  "Terminate_-_Unknown_destination": {
+                    "type": "Terminate",
+                    "description": "Ends the run, which would otherwise go on to the work. It ends Succeeded: refusing a request the caller got wrong is the check working, and a failed run here would let anyone holding the address raise the failure alerts at will.",
+                    "inputs": {
+                      "runStatus": "Succeeded"
+                    },
+                    "runAfter": {
+                      "Response_-_Unknown_destination": [
+                        "Succeeded",
+                        "Failed",
+                        "TimedOut"
+                      ]
+                    }
+                  }
+                },
+                "else": {
+                  "actions": {
+                    "Set_variable_-_Unknown_destination": {
+                      "type": "SetVariable",
+                      "description": "Hands the alert to the failure exit, which fails the run: an alert that cannot be ticketed is never dropped without a trace.",
+                      "inputs": {
+                        "name": "fault",
+                        "value": "@{concat('The alert names the destination ', outputs('Compose_-_Destination'), ', which this deployment does not have, so no ticket was raised')}"
+                      },
+                      "runAfter": {}
+                    }
+                  }
+                },
+                "runAfter": {}
+              }
+            }
+          },
+          "runAfter": {
+            "Compose_-_Ticket_system": [
+              "Succeeded"
+            ]
+          }
+        }
+      },
+      "runAfter": {
+        "Initialize_variable_-_Answer": [
+          "Succeeded"
+        ]
+      }
+    },
+${failure_actions}
+  },
+  "outputs": {}
+}

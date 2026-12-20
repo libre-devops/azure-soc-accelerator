@@ -176,6 +176,11 @@ def starts(got, wanted):
     return True if str(got).startswith(wanted) else f"got {got!r}, wanted it to start {wanted!r}"
 
 
+def called(run):
+    """The calls to another service a run made, by step name."""
+    return sorted(name for name, step in run.steps.items() if name.startswith(("HTTP_-_", "Workflow_-_")) and step["status"] != "Skipped")
+
+
 # Dispatcher --------------------------------------------------------------------------------------
 
 OURS = rows(row(State="claimed", ClaimedBy="offline"))
@@ -494,6 +499,31 @@ scenario("the lookup fails (401): nothing is created", "ticket-servicenow", ask(
     ("what failed", lambda run: starts(run.body("Response_-_Failed")["error"]["message"], "HTTP_-_Find_ticket failed (401): ")),
 ], exit=True)
 
+# A named destination: the render sets up platform-outages, the incident table with its own fields
+# and states.
+scenario("open with a destination: the ticket is looked for and made in that destination's table, with its fields", "ticket-servicenow",
+    ask(operation="open", ticket=ASKED, destination="platform-outages"),
+    {"HTTP_-_Find_ticket": ok(200, {"result": []}), "HTTP_-_Create_ticket": ok(201, {"result": RECORD})}, "Succeeded", [
+    ("looked for in that table only", lambda run: same(run.sent("HTTP_-_Find_ticket")["uri"], "https://example.service-now.com/api/now/table/incident")),
+    ("made in that table", lambda run: same(run.sent("HTTP_-_Create_ticket")["uri"], "https://example.service-now.com/api/now/table/incident")),
+    ("its fields, and its severity field", lambda run: same({key: value for key, value in run.body("HTTP_-_Create_ticket").items() if key != "description"},
+        {"contact_type": "monitoring", "short_description": ASKED["title"], "correlation_id": CID, "correlation_display": "Microsoft Sentinel", "impact": "1"})),
+    ("link", lambda run: same(run.body("Response_-_Created")["ticketUrl"], "https://example.service-now.com/nav_to.do?uri=%2Fincident.do%3Fsys_id%3D9f3c")),
+])
+
+scenario("close with a destination: the destination's own closed state", "ticket-servicenow",
+    ask(operation="close", ticketId="9f3c", destination="platform-outages", resolution="Azure Monitor resolved the alert."),
+    {"HTTP_-_Close_ticket": ok(200, {"result": {**RECORD, "active": "false"}})}, "Succeeded", [
+    ("record", lambda run: same(run.sent("HTTP_-_Close_ticket")["uri"], "https://example.service-now.com/api/now/table/incident/9f3c")),
+    ("fields", lambda run: same(run.body("HTTP_-_Close_ticket"), {"state": "6", "close_notes": "Azure Monitor resolved the alert."})),
+])
+
+scenario("a destination the deployment has not set up: refused with a 400, and nothing is sent to ServiceNow", "ticket-servicenow",
+    ask(operation="open", ticket=ASKED, destination="nowhere"), {}, "Succeeded", [
+    ("refused", lambda run: same((run.sent("Response_-_Unknown_destination")["statusCode"], run.body("Response_-_Unknown_destination")["error"]["code"]), (400, "UnknownDestination"))),
+    ("nothing sent", lambda run: same(called(run), [])),
+])
+
 # The Jira ticket Logic App -------------------------------------------------------------------------
 
 ISSUE = {"ticketSystem": "jira", "ticketId": "10042", "ticketNumber": "SOC-7", "ticketUrl": "https://example.atlassian.net/browse/SOC-7", "state": "open", "created": True}
@@ -557,6 +587,18 @@ scenario("the app cannot check a token for an open (503): the run fails, and the
     ("what failed", lambda run: starts(run.body("Response_-_Failed")["error"]["message"], "HTTP_-_Open_ticket failed (503): ")),
     ("no answer of success", lambda run: idle(run, "Response_-_Opened")),
 ], exit=True)
+
+# A named destination: the render sets up service-desk, the OPS project with its own issue type.
+scenario("open with a destination: the issue goes in that destination's project, and the app is not sent the destination's name", "ticket-jira",
+    ask(operation="open", ticket=ASKED, destination="service-desk"), {"HTTP_-_Open_ticket": ok(200, ISSUE)}, "Succeeded", [
+    ("request", lambda run: same(run.body("HTTP_-_Open_ticket"), {"correlationId": CID, "operation": "open", "ticket": ASKED, "jira": {**JIRA, "project": "OPS", "issueType": "Incident"}})),
+])
+
+scenario("a destination the deployment has not set up: refused with a 400, and nothing is sent to the app", "ticket-jira",
+    ask(operation="close", ticketId="10042", destination="nowhere"), {}, "Succeeded", [
+    ("refused", lambda run: same((run.sent("Response_-_Unknown_destination")["statusCode"], run.body("Response_-_Unknown_destination")["error"]["code"]), (400, "UnknownDestination"))),
+    ("nothing sent", lambda run: same(called(run), [])),
+])
 
 # A responder where Jira is the system new tickets are raised in. It differs from the responders
 # above in one step: which ticket Logic App it calls, and that a failed call is not tried again.
@@ -713,6 +755,211 @@ scenario("one incident cannot be driven: the others still are, and the run fails
     {"HTTP_-_Find_incidents": ok(200, {"tables": [{"rows": [[found(7, "x")], [found(8, "y")]]}]}), "HTTP_-_Run_dispatcher": [refused(404), ok(204)], "HTTP_-_Record_failure": ok(204)}, "Failed", [
     ("what failed", lambda run: starts(run.body("HTTP_-_Record_failure")[0]["Detail"], "For_each_-_Incident failed")),
 ])
+
+# Intake ------------------------------------------------------------------------------------------
+
+ALERT_GUID = "b9569717-bc32-442f-add5-83a997729330"
+ALERT_ID = f"/subscriptions/00000000-0000-0000-0000-000000000000/providers/Microsoft.AlertsManagement/alerts/{ALERT_GUID}"
+ALERT_CID = f"alert-{ALERT_GUID}"
+WORKSPACE_ARM = "/subscriptions/00000000-0000-0000-0000-000000000000/resourcegroups/rg-ldo-uks-dev-001/providers/microsoft.operationalinsights/workspaces/log-ldo-uks-dev-001"
+FILTERED = "https://portal.azure.com#@example.com/blade/Microsoft_Azure_Monitoring_Logs/LogsBlade/source/Alerts.EmailLinks/q/filtered"
+ALERT = {
+    "schemaId": "azureMonitorCommonAlertSchema",
+    "data": {
+        "essentials": {
+            "alertId": ALERT_ID,
+            "alertRule": "A Logic App run failed",
+            "severity": "Sev1",
+            "signalType": "Log",
+            "monitorCondition": "Fired",
+            "monitoringService": "Log Alerts V2",
+            "alertTargetIDs": [WORKSPACE_ARM],
+            "configurationItems": ["log-ldo-uks-dev-001"],
+            "originAlertId": "made-up",
+            "firedDateTime": "2026-01-09T23:50:00.0000000Z",
+            "description": "A run of a SOAR Logic App failed.",
+            "essentialsVersion": "1.0",
+            "alertContextVersion": "1.0",
+        },
+        "alertContext": {
+            "conditionType": "LogQueryCriteria",
+            "condition": {
+                "windowSize": "PT15M",
+                "allOf": [{
+                    "searchQuery": "AzureDiagnostics | where status_s == 'Failed'",
+                    "linkToSearchResultsUI": "https://portal.azure.com#@example.com/blade/Microsoft_Azure_Monitoring_Logs/LogsBlade/source/Alerts.EmailLinks/q/all",
+                    "linkToFilteredSearchResultsUI": FILTERED,
+                }],
+            },
+        },
+        "customProperties": None,
+    },
+}
+REQUEST = {
+    "operation": "open",
+    "correlationId": "change-4471",
+    "ticket": {"title": "Disk full on db01", "severity": "Medium", "summary": "The data disk is 98% full.", "facts": [{"name": "Host", "value": "db01"}]},
+}
+FOUND = {**TICKET, "created": False}
+CLOSED = {**TICKET, "state": "closed", "created": False}
+OPENED = {"Workflow_-_Open_alert_ticket_servicenow": ok(200, TICKET)}
+
+
+def alert(condition="Fired", destination=None, context=None, **essentials):
+    """An Azure Monitor alert as an action group sends it, in the common alert schema."""
+    changed = copy.deepcopy(ALERT)
+    changed["data"]["essentials"].update(monitorCondition=condition, **essentials)
+    if destination is not None:
+        changed["data"]["customProperties"] = {"destination": destination}
+    if context is not None:
+        changed["data"]["alertContext"] = context
+    return changed
+
+
+def kinds(workflow):
+    """Every type of action in a rendered definition."""
+    found = set()
+
+    def walk(actions):
+        for action in actions.values():
+            found.add(action["type"])
+            walk(action.get("actions", {}))
+            walk(action.get("else", {}).get("actions", {}))
+            walk(action.get("default", {}).get("actions", {}))
+            for case in action.get("cases", {}).values():
+                walk(case.get("actions", {}))
+
+    walk(json.loads((DEFINITIONS / f"{PREFIX}{workflow}.json").read_text(encoding="utf-8"))["actions"])
+    return found
+
+
+scenario("a fired alert: answered at once, then a ticket is opened for it, with alert- and the alert's own id as its correlation id", "intake", alert(), OPENED, "Succeeded", [
+    ("answered at once", lambda run: same((run.sent("Response_-_Accepted")["statusCode"], run.body("Response_-_Accepted")["correlationId"]), (202, ALERT_CID))),
+    ("the correlation id fits ServiceNow's field", lambda run: True if len(run.gave("Compose_-_Correlation_id")) <= 100 else "it is longer than 100 characters"),
+    ("the ticket Logic App new tickets go to", lambda run: same(run.sent("Workflow_-_Open_alert_ticket_servicenow")["host"]["workflow"]["id"].rsplit("/", 1)[1], "logic-ldo-uks-dev-ticket-servicenow")),
+    ("request", lambda run: same({key: run.body("Workflow_-_Open_alert_ticket_servicenow")[key] for key in ("operation", "correlationId", "destination")},
+        {"operation": "open", "correlationId": ALERT_CID, "destination": ""})),
+    ("ticket", lambda run: same({key: run.body("Workflow_-_Open_alert_ticket_servicenow")["ticket"][key] for key in ("title", "severity", "summary", "sourceUrl")},
+        {"title": "Azure Monitor alert: A Logic App run failed", "severity": "High", "summary": "A run of a SOAR Logic App failed.", "sourceUrl": FILTERED})),
+    ("facts", lambda run: same({fact["name"]: fact["value"] for fact in run.body("Workflow_-_Open_alert_ticket_servicenow")["ticket"]["facts"]},
+        {"Alert rule": "A Logic App run failed", "Severity": "Sev1", "Monitoring service": "Log Alerts V2", "Signal type": "Log", "Fired (UTC)": "2026-01-09T23:50:00.0000000Z",
+         "Affected resources": "log-ldo-uks-dev-001", "Alert id": ALERT_ID, "Correlation id": ALERT_CID})),
+    ("sections", lambda run: same(run.body("Workflow_-_Open_alert_ticket_servicenow")["ticket"]["sections"], [{"heading": "Affected resource ids", "lines": [WORKSPACE_ARM]}])),
+    ("with ServiceNow a failed open keeps the platform's retries", lambda run: same(run.sent("Workflow_-_Open_alert_ticket_servicenow").get("retryPolicy"), None)),
+    ("nothing is closed", lambda run: idle(run, "Workflow_-_Close_alert_ticket_servicenow")),
+    ("no fault", lambda run: same(run.gave("Compose_-_Run_result"), "ok")),
+])
+
+# Sync and the sweep work from Microsoft Sentinel's incidents and the ledger, and never search a
+# ticket table. A ticket intake raises has no incident, no ledger row and no incident table row, so
+# however many share a table with incident tickets, neither ever meets one.
+scenario("a ticket intake raises is the ticket system's alone: no ledger row, no incident row and no call to Sentinel, so sync and the sweep never meet it", "intake", alert(), OPENED, "Succeeded", [
+    ("its one call is to the ticket Logic App", lambda run: same(called(run), ["Workflow_-_Open_alert_ticket_servicenow"])),
+    ("nothing in it can reach the ledger, the incident table or Sentinel", lambda run: True if not kinds("intake") & {"Http", "ApiConnection", "ApiConnectionWebhook"} else f"it has {kinds('intake')}"),
+])
+
+scenario("a resolved alert: its ticket is found and closed, saying when Azure Monitor resolved it", "intake", alert("Resolved", resolvedDateTime="2026-01-10T00:00:00.0000000Z"),
+    {"Workflow_-_Open_alert_ticket_servicenow": ok(200, FOUND), "Workflow_-_Close_alert_ticket_servicenow": ok(200, CLOSED)}, "Succeeded", [
+    ("the ticket is found first", lambda run: same(run.body("Workflow_-_Open_alert_ticket_servicenow")["operation"], "open")),
+    ("close", lambda run: same(run.body("Workflow_-_Close_alert_ticket_servicenow"),
+        {"operation": "close", "correlationId": ALERT_CID, "destination": "", "ticketId": "9f3c", "resolution": "Azure Monitor resolved the alert at 2026-01-10T00:00:00.0000000Z (UTC)."})),
+    ("a close is safe to try again", lambda run: same(run.sent("Workflow_-_Close_alert_ticket_servicenow").get("retryPolicy"), None)),
+])
+
+scenario("an alert that resolved before it had a ticket: one is opened and closed, so there is a record", "intake", alert("Resolved"),
+    {"Workflow_-_Open_alert_ticket_servicenow": ok(200, TICKET), "Workflow_-_Close_alert_ticket_servicenow": ok(200, CLOSED)}, "Succeeded", [
+    ("closed", lambda run: same(run.body("Workflow_-_Close_alert_ticket_servicenow")["ticketId"], "9f3c")),
+    ("a log search alert gives no time it resolved", lambda run: same(run.body("Workflow_-_Close_alert_ticket_servicenow")["resolution"], "Azure Monitor resolved the alert.")),
+])
+
+scenario("a resolved alert whose ticket is closed already: it is left as whoever closed it left it", "intake", alert("Resolved"),
+    {"Workflow_-_Open_alert_ticket_servicenow": ok(200, CLOSED)}, "Succeeded", [
+    ("no close", lambda run: idle(run, "Workflow_-_Close_alert_ticket_servicenow")),
+])
+
+scenario("an alert naming a destination: raised by the ticket Logic App of that destination's system, which is given the name", "intake", alert(destination="service-desk"),
+    {"Workflow_-_Open_alert_ticket_jira": ok(200, ISSUE)}, "Succeeded", [
+    ("Jira's ticket Logic App", lambda run: same(run.sent("Workflow_-_Open_alert_ticket_jira")["host"]["workflow"]["id"].rsplit("/", 1)[1], "logic-ldo-uks-dev-ticket-jira")),
+    ("the name goes with it", lambda run: same(run.body("Workflow_-_Open_alert_ticket_jira")["destination"], "service-desk")),
+    ("with Jira a failed open is not tried again at once", lambda run: same(run.sent("Workflow_-_Open_alert_ticket_jira").get("retryPolicy"), {"type": "none"})),
+    ("ServiceNow is not called", lambda run: idle(run, "Workflow_-_Open_alert_ticket_servicenow")),
+])
+
+scenario("an alert with no rule name, description, link or resource ids: the ticket still says what it is and where to find it", "intake",
+    alert(alertRule="", description="", severity="Sev9", alertTargetIDs=[], context={}), OPENED, "Succeeded", [
+    ("ticket", lambda run: same({key: run.body("Workflow_-_Open_alert_ticket_servicenow")["ticket"][key] for key in ("title", "severity", "summary", "sourceUrl", "sections")},
+        {"title": "Azure Monitor alert: an unnamed alert rule", "severity": "", "summary": "The alert rule gives no description.",
+         "sourceUrl": "https://portal.azure.com/#blade/Microsoft_Azure_Monitoring/AlertDetailsTemplateBlade/alertId/" + ALERT_ID.replace("/", "%2F"), "sections": []})),
+])
+
+scenario("a log search alert of the earlier kind: its own link is used", "intake",
+    alert(monitoringService="Log Analytics", context={"LinkToSearchResults": "https://portal.azure.com/#v1/all", "LinkToFilteredSearchResultsUI": "https://portal.azure.com/#v1/filtered"}), OPENED, "Succeeded", [
+    ("link", lambda run: same(run.body("Workflow_-_Open_alert_ticket_servicenow")["ticket"]["sourceUrl"], "https://portal.azure.com/#v1/filtered")),
+])
+
+scenario("with Jira for new tickets: an alert naming no destination is raised through Jira's ticket Logic App, and a failed open is not tried again at once", "jira-intake", alert(),
+    {"Workflow_-_Open_alert_ticket_jira": ok(200, ISSUE)}, "Succeeded", [
+    ("Jira's ticket Logic App", lambda run: same(run.sent("Workflow_-_Open_alert_ticket_jira")["host"]["workflow"]["id"].rsplit("/", 1)[1], "logic-ldo-uks-dev-jira-ticket-jira")),
+    ("not tried again", lambda run: same(run.sent("Workflow_-_Open_alert_ticket_jira").get("retryPolicy"), {"type": "none"})),
+])
+
+scenario("an alert naming a destination this deployment does not have: answered, nothing is called, and the run fails, so the failure is heard of", "intake", alert(destination="nowhere"), {}, "Failed", [
+    ("answered", lambda run: same(run.sent("Response_-_Accepted")["statusCode"], 202)),
+    ("nothing called", lambda run: same(called(run), [])),
+    ("what failed", lambda run: same(run.gave("Compose_-_Failure_detail"), "The alert names the destination nowhere, which this deployment does not have, so no ticket was raised")),
+    ("no row and no comment", lambda run: idle(run, "HTTP_-_Record_failure")),
+    ("the run's error", lambda run: same(run.sent("Terminate_-_Run_failed")["runError"]["code"], "IntakeFailed")),
+], exit=True)
+
+scenario("the ticket Logic App cannot open an alert's ticket: the run fails, and nothing is closed", "intake", alert("Resolved"),
+    {"Workflow_-_Open_alert_ticket_servicenow": refused(502, {"error": {"code": "TicketFailed", "message": "HTTP_-_Create_ticket failed (403)"}})}, "Failed", [
+    ("no close", lambda run: idle(run, "Workflow_-_Close_alert_ticket_servicenow")),
+    ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "Workflow_-_Open_alert_ticket_servicenow failed (502): ")),
+], exit=True)
+
+scenario("the ticket Logic App answers without a ticket id: the run fails, with nothing to close", "intake", alert("Resolved"),
+    {"Workflow_-_Open_alert_ticket_servicenow": ok(200, {**TICKET, "ticketId": ""})}, "Failed", [
+    ("no close", lambda run: idle(run, "Workflow_-_Close_alert_ticket_servicenow")),
+    ("what failed", lambda run: same(run.gave("Compose_-_Failure_detail"), "The ticket Logic App answered without a ticket id, so the alert's ticket cannot be found again")),
+], exit=True)
+
+scenario("a ticket request naming no destination: passed as it came to the ticket Logic App new tickets go to, and answered with what that said", "intake", REQUEST,
+    {"Workflow_-_Ticket_servicenow": ok(200, TICKET)}, "Succeeded", [
+    ("passed as it came", lambda run: same(run.body("Workflow_-_Ticket_servicenow"), REQUEST)),
+    ("the ticket Logic App new tickets go to", lambda run: same(run.sent("Workflow_-_Ticket_servicenow")["host"]["workflow"]["id"].rsplit("/", 1)[1], "logic-ldo-uks-dev-ticket-servicenow")),
+    ("not tried again: the caller is waiting", lambda run: same(run.sent("Workflow_-_Ticket_servicenow").get("retryPolicy"), {"type": "none"})),
+    ("the answer, with the ticket id", lambda run: same((run.sent("Response_-_Answer")["statusCode"], run.body("Response_-_Answer")), (200, TICKET))),
+    ("not answered early", lambda run: idle(run, "Response_-_Accepted")),
+    ("its one call", lambda run: same(called(run), ["Workflow_-_Ticket_servicenow"])),
+    ("no fault", lambda run: same(run.gave("Compose_-_Run_result"), "ok")),
+])
+
+scenario("a ticket request naming a destination: a note sent to the ticket Logic App of that destination's system, naming its ticket", "intake",
+    {"operation": "note", "correlationId": "change-4471", "destination": "service-desk", "ticketId": "10042", "note": "The disk was cleared."},
+    {"Workflow_-_Ticket_jira": ok(200, {**ISSUE, "created": False})}, "Succeeded", [
+    ("passed as it came", lambda run: same(run.body("Workflow_-_Ticket_jira"), {"operation": "note", "correlationId": "change-4471", "destination": "service-desk", "ticketId": "10042", "note": "The disk was cleared."})),
+    ("ServiceNow is not called", lambda run: idle(run, "Workflow_-_Ticket_servicenow")),
+    ("answer", lambda run: same((run.sent("Response_-_Answer")["statusCode"], run.body("Response_-_Answer")["ticketNumber"]), (200, "SOC-7"))),
+])
+
+scenario("a ticket request naming a destination this deployment does not have: refused with a 400 before anything is called, and the run ends as a check that worked", "intake",
+    {**REQUEST, "destination": "nowhere"}, {}, "Succeeded", [
+    ("refused", lambda run: same((run.sent("Response_-_Unknown_destination")["statusCode"], run.body("Response_-_Unknown_destination")["error"]["code"]), (400, "UnknownDestination"))),
+    ("nothing called", lambda run: same(called(run), [])),
+])
+
+scenario("the ticket Logic App turns a ticket request away as one it cannot take (400): the caller is told, and the run ends as a check that worked", "intake",
+    {"operation": "close", "correlationId": "change-4471", "ticketId": "9f3c", "resolution": 42},
+    {"Workflow_-_Ticket_servicenow": refused(400, {"error": {"code": "TriggerInputSchemaMismatch", "message": "The input body for trigger 'When_called' of type 'Request' did not match its schema definition."}})}, "Succeeded", [
+    ("passed on", lambda run: same((run.sent("Response_-_Answer")["statusCode"], run.body("Response_-_Answer")["error"]["code"]), (400, "TriggerInputSchemaMismatch"))),
+    ("no fault", lambda run: same(run.gave("Compose_-_Run_result"), "ok")),
+])
+
+scenario("the ticket Logic App refuses a ticket request: the caller is given the refusal as it was, and the run fails", "intake", REQUEST,
+    {"Workflow_-_Ticket_servicenow": refused(502, {"error": {"code": "TicketFailed", "message": "HTTP_-_Create_ticket failed (403): User Not Authorized"}})}, "Failed", [
+    ("the refusal is passed on", lambda run: same((run.sent("Response_-_Answer")["statusCode"], run.body("Response_-_Answer")["error"]["code"]), (502, "TicketFailed"))),
+    ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "Workflow_-_Ticket_servicenow failed (502): ")),
+], exit=True)
 
 # Running -----------------------------------------------------------------------------------------
 
