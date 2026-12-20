@@ -7,6 +7,10 @@ playbooks, which works through a second Microsoft service principal, UnifiedActi
 stacks give both their roles. The one thing they cannot do is put UnifiedActions in a tenant that
 lacks it. That takes an admin, once per tenant, and this page says how.
 
+How incidents behave once a workspace is in the Defender portal (late updates, missing
+descriptions, merged incidents, new ids at onboarding, and what never becomes a ticket) is in the
+[SOAR module's README](../modules/soar/README.md#the-microsoft-defender-portal-and-cases).
+
 ## What the SOAR stacks grant
 
 | Service principal | Application id | Role | Scope | Why |

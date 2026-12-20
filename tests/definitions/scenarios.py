@@ -351,9 +351,24 @@ scenario("a sparse incident still gets a ticket, with Sentinel's own number and 
     without(ENVELOPE, "labels", "alerts", "relatedEntities", "owner", "description", "providerIncidentId", "providerIncidentUrl"), RAISED, "Succeeded", [
     ("title", lambda run: same(run.gave("Compose_-_Ticket")["title"], 'Incident 42: Unfamiliar sign-in properties for "alex"')),
     ("link", lambda run: starts(run.gave("Compose_-_Ticket")["sourceUrl"], "https://portal.azure.com/")),
-    ("summary", lambda run: same(run.gave("Compose_-_Ticket")["summary"], "The incident has no description.")),
+    ("summary", lambda run: same(run.gave("Compose_-_Ticket")["summary"], "No description came with the incident, and no alerts.")),
     ("sections", lambda run: same(run.gave("Compose_-_Ticket")["sections"], [])),
     ("alert count", lambda run: same(run.body("HTTP_-_Record_ticket_on_ledger")["SyncedAlertCount"], "0")),
+])
+
+# Once a workspace is in the Defender portal, Microsoft says incidents reach ticketing integrations
+# without their description, so the summary falls back to the alerts rather than to nothing.
+MANY_ALERTS = [{"properties": {"alertDisplayName": f"Alert {i}", "severity": "Low", "productName": PRODUCT}} for i in range(1, 8)]
+
+scenario("no description: the summary lists the alerts instead", "responder-identity", envelope(description=""), RAISED, "Succeeded", [
+    ("summary", lambda run: same(run.gave("Compose_-_Ticket")["summary"],
+        f"No description came with the incident. Its alerts: Unfamiliar sign-in properties ({PRODUCT}, High); Atypical travel ({PRODUCT}, Medium).")),
+])
+
+scenario("no description and many alerts: the summary lists five and counts the rest", "responder-identity",
+    envelope(description="", alerts=MANY_ALERTS), RAISED, "Succeeded", [
+    ("summary", lambda run: same(run.gave("Compose_-_Ticket")["summary"],
+        "No description came with the incident. Its alerts: " + "; ".join(f"Alert {i} ({PRODUCT}, Low)" for i in range(1, 6)) + "; and 2 more.")),
 ])
 
 scenario("the incident was taken over before this run (412): a duplicate, no ticket", "responder-identity", ENVELOPE,
@@ -588,6 +603,17 @@ scenario("the incident was closed: the ticket is closed with the classification"
         ("close", "The incident was closed. Classification: TruePositive. Reason: SuspiciousActivity. Comment: Confirmed with the user."))),
     ("ledger", lambda run: same(run.body("HTTP_-_Record_sync_on_ledger")["State"], "closed")),
     ("row", lambda run: same(run.body("HTTP_-_Record_synced")[0]["Stage"], "closed")),
+])
+
+scenario("the incident was merged into another: the ticket is closed as merged, not as resolved", "sync",
+    changed(status="Closed", classification="Undetermined", labels=[{"labelName": "Redirected", "labelType": "AutoAssigned"}]),
+    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), **TOLD}, "Succeeded", [
+    ("request", lambda run: same((run.gave("Compose_-_Request")["operation"], run.gave("Compose_-_Request")["resolution"]),
+        ("close", "The incident was merged into another incident in the Microsoft Defender portal, which closed it. "
+                  "Its alerts are worked under that incident now, so this ticket is closed as merged, not as resolved."))),
+    ("ledger", lambda run: same(run.body("HTTP_-_Record_sync_on_ledger")["State"], "closed")),
+    ("row", lambda run: same((run.body("HTTP_-_Record_synced")[0]["Stage"], run.body("HTTP_-_Record_synced")[0]["Detail"]),
+        ("closed", "Merged into another incident. Status: New to Closed"))),
 ])
 
 scenario("the incident was reopened: the ticket is reopened", "sync", changed(status="Active"),

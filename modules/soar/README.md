@@ -240,9 +240,22 @@ What to expect once a workspace is onboarded to the Defender portal:
   one incident rewrites its one failure comment, so the Defender portal may show the first.
 - An incident created by hand or through the API in the Azure portal does not appear in the
   Defender portal.
-- The case features that are new in the Defender portal (custom fields, tasks, cases opened by hand)
-  are reached through a Microsoft Graph API that is still in beta, or a connector that is in
-  preview. They are not used here.
+- Incidents reach ticketing integrations without their description. When one has none, the ticket's
+  summary lists the incident's first five alerts instead.
+- When Defender merges an incident into another, it closes the merged one and tags it Redirected.
+  `sync` closes that incident's ticket as merged, not as resolved: the work goes on under the other
+  incident and its ticket.
+- Onboarding changes incident ids, alert ids and links. An incident from before onboarding no longer
+  matches its ledger row, so its next change can raise a second ticket. Onboard the workspace before
+  the SOAR goes live, or close the earlier tickets by hand.
+- The case features that are new in the Defender portal (custom fields, case tasks, cases opened by
+  hand) are reached through a Microsoft Graph API that is still in beta, or a connector that is in
+  preview. They are not used here. Incident tasks are not among them: automation rules can add
+  them, and `SecurityIncident` holds them.
+
+What never becomes a ticket: a case opened by hand in the Defender portal, and any case in a tenant
+that uses the Defender portal with no Microsoft Sentinel workspace. Neither has a Microsoft
+Sentinel incident, so no automation rule runs the dispatcher for it.
 
 The Defender portal has a newer permission model for playbooks, which works through a Microsoft
 service principal called UnifiedActions. The module gives it Logic App Contributor on this stack's
@@ -250,7 +263,7 @@ resource group. It has to be in the tenant first: some tenants have it already, 
 missing the plan stops and says so. [docs/defender.md](../../docs/defender.md) has the one step an
 admin runs, once per tenant.
 
-Microsoft's pages: [cases in the Defender portal](https://learn.microsoft.com/defender-xdr/cases-overview),
+Microsoft's pages: [cases in the Defender portal](https://learn.microsoft.com/defender-xdr/siem-defender-case-management),
 [moving Microsoft Sentinel to the Defender portal](https://learn.microsoft.com/en-us/azure/sentinel/move-to-defender),
 [playbooks](https://learn.microsoft.com/en-us/azure/sentinel/automation/create-playbooks) and
 [automation rules](https://learn.microsoft.com/en-us/azure/sentinel/create-manage-use-automation-rules).
@@ -367,6 +380,9 @@ one is where each will be confirmed or corrected:
 - the sweep asking Sentinel to run the dispatcher as a managed identity;
 - the failure comment being replaced, not repeated, when a run fails twice;
 - the Defender incident number and link arriving in the trigger's payload;
+- the trigger's payload, and not only the `SecurityIncident` table, coming without the description
+  once the workspace is in the Defender portal;
+- a merged incident's close reaching `sync` with the Redirected tag on it;
 - the ServiceNow sign-in and field values, against a real instance;
 - the Jira sign-in, the Forge app checking a managed identity's token, and the issue fields,
   workflow transitions and search, against a real site;

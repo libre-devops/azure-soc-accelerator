@@ -267,12 +267,12 @@
                 },
                 "Compose_-_Ticket": {
                   "type": "Compose",
-                  "description": "The ticket in a form no ticket system owns: a title, a severity, a category, a summary, facts and sections. The ticket Logic App turns it into its own system's fields, so nothing here changes when the ticket system does. The number and the link are the ones the Microsoft Defender portal shows for the incident (its case) when Sentinel supplies them, and Sentinel's own otherwise.",
+                  "description": "The ticket in a form no ticket system owns: a title, a severity, a category, a summary, facts and sections. The ticket Logic App turns it into its own system's fields, so nothing here changes when the ticket system does. The number and the link are the ones the Microsoft Defender portal shows for the incident (its case) when Sentinel supplies them, and Sentinel's own otherwise. When no description comes with the incident, as Microsoft says happens once its workspace is in the Defender portal, the summary lists its first five alerts instead.",
                   "inputs": {
                     "title": "Incident @{if(empty(triggerBody()?['incident']?['properties']?['providerIncidentId']), triggerBody()?['incident']?['properties']?['incidentNumber'], triggerBody()?['incident']?['properties']?['providerIncidentId'])}: @{triggerBody()?['incident']?['properties']?['title']}",
                     "severity": "@{coalesce(triggerBody()?['incident']?['properties']?['severity'], 'Informational')}",
                     "category": "@{parameters('responder')}",
-                    "summary": "@{if(empty(coalesce(triggerBody()?['incident']?['properties']?['description'], '')), 'The incident has no description.', triggerBody()?['incident']?['properties']?['description'])}",
+                    "summary": "@{if(empty(coalesce(triggerBody()?['incident']?['properties']?['description'], '')), if(empty(body('Select_-_Alert_lines')), 'No description came with the incident, and no alerts.', concat('No description came with the incident. Its alerts: ', join(take(body('Select_-_Alert_lines'), 5), '; '), if(greater(length(body('Select_-_Alert_lines')), 5), concat('; and ', string(sub(length(body('Select_-_Alert_lines')), 5)), ' more'), ''), '.')), triggerBody()?['incident']?['properties']?['description'])}",
                     "sourceUrl": "@{if(empty(triggerBody()?['incident']?['properties']?['providerIncidentUrl']), triggerBody()?['incident']?['properties']?['incidentUrl'], triggerBody()?['incident']?['properties']?['providerIncidentUrl'])}",
                     "facts": [
                       {
