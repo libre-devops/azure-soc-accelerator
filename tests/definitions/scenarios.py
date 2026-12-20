@@ -605,6 +605,20 @@ scenario("the incident was closed: the ticket is closed with the classification"
     ("row", lambda run: same(run.body("HTTP_-_Record_synced")[0]["Stage"], "closed")),
 ])
 
+scenario("a closing comment that already ends a sentence keeps its own full stop", "sync",
+    changed(status="Closed", classification="BenignPositive", classificationReason="SuspiciousButExpected", classificationComment="Closed by hand, a test. "),
+    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), **TOLD}, "Succeeded", [
+    ("resolution", lambda run: same(run.gave("Compose_-_Request")["resolution"],
+        "The incident was closed. Classification: BenignPositive. Reason: SuspiciousButExpected. Comment: Closed by hand, a test.")),
+])
+
+scenario("a closing comment of only spaces reads as none given", "sync",
+    changed(status="Closed", classification="FalsePositive", classificationReason="IncorrectAlertLogic", classificationComment="   "),
+    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), **TOLD}, "Succeeded", [
+    ("resolution", lambda run: same(run.gave("Compose_-_Request")["resolution"],
+        "The incident was closed. Classification: FalsePositive. Reason: IncorrectAlertLogic. Comment: none given.")),
+])
+
 scenario("the incident was merged into another: the ticket is closed as merged, not as resolved", "sync",
     changed(status="Closed", classification="Undetermined", labels=[{"labelName": "Redirected", "labelType": "AutoAssigned"}]),
     {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), **TOLD}, "Succeeded", [
