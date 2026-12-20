@@ -51,6 +51,8 @@ Later changes take the same way in. A status or severity change runs `dispatcher
 ticket in the ledger and calls `sync`; `sync` compares the incident with what the ticket was last
 told and sends a note, a close or a reopen. Nothing to tell is a result too, and is recorded.
 
+![Libre DevOps - Incident to Ticket Diagram](../../docs/diagrams/export/soc-accelerator-Incident-to-ticket.svg)
+
 ### The claim
 
 Sentinel can run a playbook twice for one incident, and two runs must never raise two tickets. The
@@ -196,6 +198,8 @@ lookup sees a new ticket:
   and raise a second issue. With Jira, a responder's failed open is not tried again at once. The
   run fails, and the incident is taken up again once its claim has gone quiet, by the dispatcher or
   the sweep, by which time the search has caught up.
+
+![Libre DevOps - Ticket Sign-in Diagram](../../docs/diagrams/export/soc-accelerator-Ticket-sign-in.svg)
 
 ### ServiceNow
 

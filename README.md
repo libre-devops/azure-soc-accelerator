@@ -63,9 +63,7 @@ Built and checked offline; not yet applied to Azure.
 [docs/servicenow.md](docs/servicenow.md) connects a ServiceNow instance, and
 [docs/jira.md](docs/jira.md) a Jira Cloud site.
 
-<!-- BEGIN_ARCHITECTURE_DIAGRAM: the architecture diagram goes here, in place of the line below. -->
-*The architecture diagram goes here.*
-<!-- END_ARCHITECTURE_DIAGRAM -->
+![Libre DevOps - SOC Accelerator Diagram](docs/diagrams/export/soc-accelerator-SOC-Accelerator.svg)
 
 ## The stacks
 
@@ -89,12 +87,26 @@ Beside the stacks, `apps/jira` holds the one piece that is not Terraform: a smal
 runs on a Jira Cloud site and lets the Jira ticket Logic App sign in with its managed identity.
 
 Each stack is a Terraform root configuration with its own state. The numbered stacks are applied
-in number order and the SOAR stack after them. A stack finds what another made by its name, in
-its `upstream.tf` and nowhere else. The
-environment is the Terraform workspace (`dev`, `tst`, `uat`, `ppd`, `prd`), and every name follows
-the [Libre DevOps naming convention](https://libredevops.org/docs/documents/azure-naming-convention/):
+in number order and the SOAR stack after them. A stack finds what another made by its name, in its
+`upstream.tf` and nowhere else. The environment is the Terraform workspace (`dev`, `tst`, `uat`,
+`ppd`, `prd`), and every name follows the
+[Libre DevOps naming convention](https://libredevops.org/docs/documents/azure-naming-convention/):
 in `dev`, the platform's resource group is `rg-ldo-uks-dev-001` and the Sentinel workspace
 `log-ldo-uks-dev-001`.
+
+![Libre DevOps - SOC Stacks Diagram](docs/diagrams/export/soc-accelerator-Stacks.svg)
+
+## The network boundary
+
+No resource in the platform takes a key: every caller signs in with Microsoft Entra ID. The ledger
+is in a network security perimeter, in Enforced mode, which admits only managed identities from this
+subscription, and a caller still needs a data role on the table. A workspace onboarded to Microsoft
+Sentinel cannot join a perimeter, so it and the data collection endpoint stay on public endpoints.
+A second workspace, inside the perimeter, takes the perimeter's access logs and the ledger's own
+logs, since a member's logs reach only a destination in the same perimeter. An analytics rule cannot
+query that workspace: Sentinel refuses the rule when it is saved.
+
+![Libre DevOps - SOC Network Boundary Diagram](docs/diagrams/export/soc-accelerator-Network-boundary.svg)
 
 ## Quick start
 
@@ -134,6 +146,7 @@ just check     # every stack and module formatted, initialised without its backe
 | `just secrets` | Scans the working tree for secrets with gitleaks |
 | `just ci` | All of the checks: everything CI runs, and the tests |
 | `just rebrand` (or `just brand`) | Renames the estate for your organisation: see [Making it yours](#making-it-yours) |
+| `just diagrams` | Exports each page of the draw.io diagrams as an SVG, with podman (or `just container=docker diagrams`) |
 | `just clean` | Removes what Terraform and the recipes leave behind: `.terraform` folders, plan files, rendered definitions |
 | `just update-ldo-pwsh` | Installs LibreDevOpsHelpers, or updates it to the newest |
 | `just plan`, `just apply`, `just destroy` | Plans, applies or destroys a stack, or all of them in order: see below |
@@ -266,6 +279,20 @@ Every action is pinned by commit SHA, every tool CI downloads by version and SHA
 package by the hash in the app's lock file. Renovate opens a pull request for each new version of a
 module, provider, action, tool or package, on Saturday mornings, three days after its release.
 
+## Diagrams
+
+The pages are draw.io's, in [docs/diagrams/soc-accelerator.drawio](docs/diagrams/soc-accelerator.drawio).
+Edit the file in draw.io, then `just diagrams` exports each page to `docs/diagrams/export` as an SVG
+with the diagram embedded, which GitHub shows and draw.io still opens.
+
+| Page | What it shows |
+| --- | --- |
+| [SOC Accelerator](docs/diagrams/export/soc-accelerator-SOC-Accelerator.svg) | What each stack builds, where it sits, and the paths between them. |
+| [Incident to ticket](docs/diagrams/export/soc-accelerator-Incident-to-ticket.svg) | What happens to one incident, in order, and what the dispatcher decides. |
+| [Network boundary](docs/diagrams/export/soc-accelerator-Network-boundary.svg) | What reaches the platform, and what is refused. |
+| [Ticket sign-in](docs/diagrams/export/soc-accelerator-Ticket-sign-in.svg) | How a ticket Logic App signs in with no secret, and what keeps its identity in place. |
+| [Stacks](docs/diagrams/export/soc-accelerator-Stacks.svg) | The stacks of one environment, the order they run in, and the SOAR stacks to choose from. |
+
 ## Layout
 
 ```text
@@ -278,6 +305,7 @@ modules/soar/                 the SOAR itself: the Logic Apps, the identities an
 modules/soar/workflows/       the Logic App definitions, as a module that creates nothing
 apps/jira/                    the Forge app that lets the Jira ticket Logic App sign in with its identity
 docs/                         connecting a ticket system
+docs/diagrams/                the draw.io diagrams, and each page exported as an SVG
 scripts/                      rendering the definitions, deploying, renaming, and setting ServiceNow up
 tests/                        the scenario tests for the definitions, and the scripts' tests
 .github/workflows/            CI, CodeQL, dependency review, Scorecard, and the manual deploy and destroy

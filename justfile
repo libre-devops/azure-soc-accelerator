@@ -31,6 +31,13 @@ soar := env_var_or_default("SOC_SOAR", "servicenow-oidc")
 # What every state key starts with, the same as deploy.yml and destroy.yml give the action.
 state_key_prefix := "azure-soc-accelerator"
 
+# draw.io's own exporter, packaged to run with no screen, pinned by digest. Renovate moves it.
+# renovate: datasource=docker depName=docker.io/rlespinasse/drawio-export
+drawio_export := "docker.io/rlespinasse/drawio-export:v4.60.0@sha256:2c133c2bbb42ba97fb3c8aca83fd62be3927fef8c7caeba2673d4092b7f6c578"
+
+# What runs the exporter: podman, or docker with CONTAINER_ENGINE=docker or `just container=docker diagrams`.
+container := env_var_or_default("CONTAINER_ENGINE", "podman")
+
 alias validate := check
 alias brand := rebrand
 
@@ -41,7 +48,7 @@ default:
 # Which of the tools the recipes need are on this machine, and at what version.
 [group('start here')]
 tools:
-    @for tool in bash python3 node terraform tflint trivy gitleaks "{{ ldo_go }}" pwsh az jq; do \
+    @for tool in bash python3 node terraform tflint trivy gitleaks "{{ ldo_go }}" pwsh az jq "{{ container }}"; do \
       if command -v "$tool" > /dev/null 2>&1; then \
         case "$tool" in \
           terraform) version="$(terraform version 2>&1 || true)" ;; \
@@ -166,6 +173,11 @@ ci: check lint scan gate test test-scripts test-app pwsh-analyze secrets
 [positional-arguments]
 rebrand *args:
     python3 scripts/rebrand.py "$@"
+
+# Export every page of docs/diagrams/*.drawio as an SVG GitHub shows, into docs/diagrams/export, with the diagram embedded so draw.io still opens it. Edit a .drawio in draw.io, then run this.
+[group('make it yours')]
+diagrams:
+    {{ container }} run --rm -v "{{ justfile_directory() }}/docs/diagrams:/data:Z" -w /data {{ drawio_export }} --format svg --output export --embed-diagram --embed-svg-images --embed-svg-fonts false --border 10 .
 
 # Remove what the recipes and Terraform leave behind: .terraform folders, plan files, rendered definitions and Python caches. State and lock files are kept.
 [group('make it yours')]
