@@ -105,7 +105,10 @@ just destroy prerequisites
 ```
 
 Everything runs in the `dev` workspace unless one is named before the recipe, as in
-`just workspace=tst apply all`. [docs/servicenow.md](docs/servicenow.md) explains each ServiceNow
+`just workspace=tst apply all`. To build again soon after a destroy, use another workspace or a new
+name (`just rebrand --short <code>`): for well over an hour after a workspace is deleted, Sentinel
+can go on resolving its name to the deleted one, and a rebuild under the same name then fails at the
+watchlist or the analytics rule. [docs/servicenow.md](docs/servicenow.md) explains each ServiceNow
 step, what to do when one fails, and how to remove what `just servicenow-setup` wrote. For Jira
 instead, follow [docs/jira.md](docs/jira.md), and name it before each recipe, as in
 `just soar=jira apply all`.
