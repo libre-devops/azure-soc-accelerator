@@ -413,6 +413,7 @@ locals {
     { key = "responder", title = "Responders", subtitle = "One for each product: builds an incident's ticket" },
     { key = "ticket", title = "Ticket systems", subtitle = "One for each system: opens, notes and closes tickets" },
     { key = "sync", title = "Sync", subtitle = "Carries an incident's changes to its ticket" },
+    { key = "watch", title = "Watch", subtitle = "Sends a new ticket's incident through again as its alerts and entities arrive" },
     { key = "sweep", title = "Sweep", subtitle = "Sends incidents left behind through again" },
     { key = "intake", title = "Intake", subtitle = "Raises a ticket for whatever posts to it: alerts, or any caller" },
     { key = "workflow", title = "Other Logic Apps", subtitle = "In the SOAR resource group, in no role above" },
@@ -424,7 +425,7 @@ locals {
   soar_role_of = {
     for r in local.soar_pinned : lower(r.id) => (
       r.type != "microsoft.logic/workflows" ? "supporting" :
-      try(regex("^(dispatcher|responder|ticket|sync|sweep|intake)(?:-|$)", trimprefix(lower(r.name), local.workflow_name_prefix))[0], "workflow")
+      try(regex("^(dispatcher|responder|ticket|sync|watch|sweep|intake)(?:-|$)", trimprefix(lower(r.name), local.workflow_name_prefix))[0], "workflow")
     )
   }
 

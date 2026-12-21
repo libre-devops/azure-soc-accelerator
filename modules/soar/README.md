@@ -21,13 +21,15 @@ group of its own.
 | Logic Apps | `logic-<short>-<loc>-<env>-ticket-<system>` | One for each ticket system given settings: `ticket-servicenow`, `ticket-jira`. The only ones that know a ticket system. |
 | Logic App | `logic-<short>-<loc>-<env>-sync` | Tells the ticket what changed on the incident, and closes or reopens it. |
 | Logic App | `logic-<short>-<loc>-<env>-sweep` | A timer. Finds incidents whose ticket is missing or out of step and sends them through the dispatcher again. |
+| Logic App | `logic-<short>-<loc>-<env>-watch` | A timer. Sends a new ticket's incident through the dispatcher again a few times in its first hour or so, so the ticket is told of the alerts and entities Microsoft Sentinel adds after it opens. See [Alerts and entities that arrive later](#alerts-and-entities-that-arrive-later). |
 | Logic App | `logic-<short>-<loc>-<env>-intake` | The way in for tickets that are not for an incident: Azure Monitor alerts, through an action group, and requests from any other caller. It calls the ticket Logic Apps and nothing else. |
 | Managed identities | the `identity_name` in each ticket system's settings; the stacks name it `id-<short>-<loc>-<env>-001` | One for each ticket system given settings: what its ticket Logic App signs in to the ticket system as. It holds no Azure role, and can be assigned only in its own region and only to a Logic App. |
 | API connection | `azuresentinel` | The dispatcher's trigger. It signs in with the dispatcher's own identity. |
-| Automation rules | three | Run the dispatcher when an incident is created, and when its status or its severity changes. |
+| Automation rules | four | Run the dispatcher when an incident is created, when its status or its severity changes, and when an alert is added to it. |
 | Role assignments | | Each Logic App's own identity is given what that Logic App does, at the narrowest scope that holds it. |
 
-All are Consumption Logic Apps: they cost nothing while no incident arrives.
+All are Consumption Logic Apps, billed for each action that runs. While no incident arrives only
+the sweep's and watch's timers run: see [Cost](#cost).
 
 ## How an incident becomes a ticket
 
@@ -49,9 +51,11 @@ All are Consumption Logic Apps: they cost nothing while no incident arrives.
 4. The ticket Logic App looks for a ticket that already carries the incident's correlation id, and
    creates one only when there is none.
 
-Later changes take the same way in. A status or severity change runs `dispatcher` again, which finds the
-ticket in the ledger and calls `sync`; `sync` compares the incident with what the ticket was last
-told and sends a note, a close or a reopen. Nothing to tell is a result too, and is recorded.
+Later changes take the same way in. A status or severity change, or an alert added to the incident,
+runs `dispatcher` again, which finds the ticket in the ledger and calls `sync`; `sync` compares the
+incident with what the ticket was last told and sends a note, a close or a reopen. A note says what
+changed and names each alert and entity the ticket has not been told of. Nothing to tell is a
+result too, and is recorded.
 
 ![Libre DevOps - Incident to Ticket Diagram](../../docs/diagrams/export/soc-accelerator-Incident-to-ticket.svg)
 
@@ -73,7 +77,8 @@ has changed since.
 The row's partition key is the workspace's id and its row key is the correlation id. It moves
 through `claimed`, `opening`, `open` and `closed`, and holds the ticket's system, id, number and
 address, the destination it was raised in (`TicketDestination`, empty for where new tickets go),
-and what the ticket was last told (status, severity, owner, number of alerts).
+and what the ticket was last told (status, severity, owner, number of alerts, and the alerts and
+entities it has been told of).
 
 ### One correlation id
 
@@ -87,6 +92,47 @@ It is:
 - the client tracking id of every Logic App run, so the run logs can be searched by it.
 
 Given one id, `03-observability` shows everything that happened to an incident, in order.
+
+### Alerts and entities that arrive later
+
+Microsoft Sentinel goes on adding alerts and entities to an incident after it raises it, often
+after the ticket is open; entities in particular arrive late. Two things carry them to the ticket:
+
+- The fourth automation rule runs the dispatcher when an alert is added to an incident.
+- `watch`, a timer, runs the incident of each new ticket through the dispatcher again 5, 15, 35 and
+  75 minutes after the ticket opened (`watch.offsets_minutes`), because an entity that arrives on
+  its own starts no automation rule. It asks Sentinel to run the dispatcher on the incident, as the
+  sweep does, and the run carries the incident as it stands then. It finds the tickets from their
+  `opened` rows in `SocIncidents_CL`, timed by when each row reached the workspace rather than when
+  it was written, so a row that is slow to arrive moves the runs later and is not missed. It leaves
+  out an incident whose latest row says it is closed. Each run reads one window of time for each
+  offset, as long as the timer's interval; the windows of one run follow on from the last run's, so
+  a ticket is sent through once for each offset (two offsets closer together than the interval can
+  fall in one run, which sends it through once for both). Watch writes no row, never touches the
+  ledger and decides nothing: the dispatcher and `sync` runs it starts record what they did.
+
+The ledger row keeps a key for each alert and each entity the ticket has been told of
+(`SyncedAlertIds` and `SyncedEntityKeys`, each a JSON list of at most 200 keys). The responder
+records the ones in the payload it raised the ticket from, in the same write that records the
+ticket. When `sync` tells the ticket anything, it names each alert (its name, product and severity)
+and each entity (one line, made safe to read as the ticket's sections are) that is not among them,
+at most 30 lines and then how many more, and adds their keys once the ticket system has accepted
+the note. An alert's key is its own id. An entity's is its kind and what identifies it (an
+account's sign-in name, a device's full name, an address, a URL, a file's folder and name, a hash),
+lower-cased, so an entity sent again in another order or other capitals is not named twice. A note
+that would say nothing is not sent.
+
+- A ledger row written before the ledger kept these lists has neither. `sync` records what the
+  incident holds then and names none of it, so an older ticket is not filled with what it already
+  shows; the next alert or entity to arrive is the first one named.
+- A close names nothing new, since a ticket is closed with its resolution alone. The lists stay as
+  they were, and what arrived is named the next time the ticket is told anything, a reopen
+  included.
+- While an incident holds more alerts, or more entities, than the ledger keeps (200), none of that
+  kind is named: one left off a full list could not be told from a new one, and would be named at
+  every sync. The note's Alerts line still counts the alerts.
+- If the ledger write after a note is lost, the next note names the same alerts and entities again.
+  A note told twice is better than one never told.
 
 ## What is recorded
 
@@ -107,7 +153,8 @@ history expires and cannot be queried; the table can.
 | `failed` | any | A run failed, and the row says which call failed and what the other side answered. |
 
 Intake writes no row: its tickets are not for an incident, so the ticket system and its own run
-logs are their record.
+logs are their record. Watch writes none either: the dispatcher and `sync` runs it starts write
+their own.
 
 ## When something fails
 
@@ -128,6 +175,12 @@ logs are their record.
   `sweep.batch_size` a run, oldest first. Its first run is one interval after it is first deployed:
   a timer with no start time fires the moment its Logic App is created, before the Logic App's own
   identity holds any role, and that run is refused.
+- Watch runs every `watch.interval_minutes`. A query it could not run, or an answer that is not
+  whole (an error beside the table, or no table at all), fails the run rather than being read as
+  nothing to do. One incident it cannot send through does not stop the others, and fails the run
+  once all have been tried. It writes no row, so a failed watch run is its own record, and
+  `03-observability` reports it under "A Logic App run failed". A ticket a failed run missed is sent
+  through again at its next offset.
 - Intake has no incident to comment on and writes no row, so a failed intake run is its own record.
   `03-observability` raises "A ticket could not be raised" when one fails, and that alert only
   emails, so it cannot come back through intake.
@@ -182,8 +235,9 @@ product, severity and time, up to 30 alerts, then how many more the incident hol
 incident's link in the Microsoft Defender portal when it has one. The ticket's own link opens the
 Defender portal too when there is that link, and the Azure portal otherwise.
 
-Values a person could click or paste by mistake are made safe in the sections `purview` and `xdr`
-build, as the URLs already are in the default and email responders': `hxxp` for `http` and `[.]`
+Values a person could click or paste by mistake are made safe in the sections `purview`, `xdr`,
+`identity` and `cloud` build, and in the lines `sync` adds for alerts and entities that arrive
+later, as the URLs already are in the default and email responders': `hxxp` for `http` and `[.]`
 for each dot in URLs, domains and host names; `[.]` and `[:]` in IP addresses; `[@]` and `[.]` in
 email addresses and user principal names. Free text, such as an
 alert's description, keeps its dots and loses only what makes it a link (`http` and `@`). Links into
@@ -543,6 +597,8 @@ Microsoft's pages: [cases in the Defender portal](https://learn.microsoft.com/de
 | dispatcher, responders, sync, sweep | Monitoring Metrics Publisher | the data collection rule | Write rows to `SocIncidents_CL`. |
 | dispatcher, responders, sync, sweep | Microsoft Sentinel Responder | the Sentinel workspace | Read incidents and comment on them; for the sweep, query the workspace and ask Sentinel to run the dispatcher. |
 | sweep | Microsoft Sentinel Playbook Operator | dispatcher | Name the dispatcher as the playbook to run. |
+| watch | Microsoft Sentinel Responder | the Sentinel workspace | Query the workspace and ask Sentinel to run the dispatcher on an incident. It writes no row and never touches the ledger, so it holds nothing else. |
+| watch | Microsoft Sentinel Playbook Operator | dispatcher | Name the dispatcher as the playbook to run. |
 | Microsoft Sentinel's own service principal | Microsoft Sentinel Automation Contributor | this stack's resource group | Run the dispatcher when an automation rule fires. |
 | Microsoft's UnifiedActions service principal | Logic App Contributor | this stack's resource group | The Defender portal's newer permission model for playbooks. The role for Consumption Logic Apps; Logic App Standard would need Website Contributor too. `defender_unified_actions = false` leaves it out. |
 | the ticket identities | none | | Each signs in to its own ticket system and to nothing in Azure. |
@@ -592,6 +648,7 @@ The ones most often changed:
 | `default_responder` | `default` | Where an incident goes when no route names one of its products. |
 | `claim_stale_minutes` | `15` | How long a claim may sit with no ticket before another run takes it over. |
 | `sweep` | every 15 minutes, 7 days back, 20 minutes' grace, 20 a run | The sweep's timer and limits. `grace_minutes` must be longer than `claim_stale_minutes`. |
+| `watch` | every 5 minutes; 5, 15, 35 and 75 minutes after a ticket opens | Watch's timer, and when it sends a new ticket's incident through again. A shorter interval follows the offsets more closely and costs more runs. |
 | `servicenow.table` | `sn_si_incident` | The table tickets are raised in. |
 | `servicenow.field_defaults` | `{}` | Fields set on every new ticket, such as the assignment group. |
 | `servicenow.severity_map`, `.close_fields`, `.reopen_fields` | stock values | The instance's own values for severity and state. |
@@ -608,7 +665,7 @@ The ones most often changed:
 | `sentinel_automation_principal_object_id` | looked up | Object id of Microsoft Sentinel's service principal, for a deploying identity that may not read Microsoft Entra ID. |
 | `defender_unified_actions` | `true` | Give Microsoft's UnifiedActions service principal Logic App Contributor here, for the Defender portal. |
 | `defender_unified_actions_object_id` | looked up | Object id of the UnifiedActions service principal, for a deploying identity that may not read Microsoft Entra ID. |
-| `automation_rule_order` | `100` | Where the three rules run among the workspace's automation rules. |
+| `automation_rule_order` | `100` | Where the four rules run among the workspace's automation rules: this number and the three after it. |
 
 `variables.tf` describes every one. The SOAR stacks take the same settings as flat variables
 (`servicenow_table`, `jira_labels`, and so on), and pass on only what is set, so a default lives in
@@ -653,6 +710,14 @@ one is where each will be confirmed or corrected:
   Apps, and where its calls to a playbook come from;
 - the correlation id as the client tracking id of a run started by the Sentinel trigger;
 - the sweep asking Sentinel to run the dispatcher as a managed identity;
+- watch doing the same, and the run it starts carrying the incident with the alerts and entities
+  that have arrived since the ticket opened;
+- the automation rule for an alert added to an incident (`PropertyArrayChanged` on `Alerts`)
+  firing when Microsoft Defender correlates a new alert into an incident;
+- `ingestion_time()` on `SocIncidents_CL` rows, which watch's windows are timed by, and how long
+  those rows take to arrive;
+- the keys `sync` and the responders give alerts and entities staying the same from one payload to
+  the next: each alert's `systemAlertId`, and the properties that identify each kind of entity;
 - the failure comment being replaced, not repeated, when a run fails twice;
 - the Defender incident number and link arriving in the trigger's payload;
 - the trigger's payload, and not only the `SecurityIncident` table, coming without the description
@@ -684,6 +749,25 @@ one is where each will be confirmed or corrected:
 ## Cost
 
 Consumption Logic Apps bill for each action that runs, so the cost follows the number of incidents.
-With none, the only thing running is the sweep, a few actions every fifteen minutes; intake runs
+With none, what runs is the sweep, a few actions every fifteen minutes, and watch; intake runs
 only when it is called. The run logs are billed as data in the Sentinel workspace. The identity,
 the connection, the role assignments and the automation rules cost nothing.
+
+Watch is the one that runs whether or not anything happens. Its cost at list prices, in US dollars
+as Microsoft publishes them and before any free allowance: US$0.000025 for each built-in action or
+trigger that runs, and US$0.000125 for a standard connector's, such as the dispatcher's Microsoft
+Sentinel trigger. Check the price for your region and currency.
+
+| What runs | Billed executions | US$ |
+| --- | --- | --- |
+| One watch run that finds nothing | 9: its timer's trigger and 8 actions | 0.000225 |
+| A month of those, every 5 minutes (the default) | 8,760 runs (12 an hour for 730 hours), 78,840 executions | about 1.97 |
+| A month of those, every 15 minutes | 2,920 runs, 26,280 executions | about 0.66 |
+| One incident sent through once | 42 built-in (1 in watch, 13 in the dispatcher, 28 in `sync` with its trigger) and 1 standard connector | about 0.0012 |
+| One incident at the four default offsets | 168 built-in and 4 standard connector | about 0.005, a little more when a note is sent |
+
+Every run's log is billed too, as `AzureDiagnostics` data in the workspace: about 20 events for a
+watch run that finds nothing, some 175,000 a month at the default interval. At a kilobyte or two
+each that is a few hundred megabytes, which can cost about as much again as the runs, depending on
+the workspace's pricing. `ingestion-by-table.kql` in `03-observability` shows the real figure. A
+longer `watch.interval_minutes` cuts both.

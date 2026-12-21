@@ -164,6 +164,22 @@ resource "time_static" "sweep_start" {
   }
 }
 
+# When watch's timer first fires, for the same reason and in the same way as the sweep's. Watch's
+# query keeps time with it: each run reads the window of time that ends half an interval before it.
+resource "time_static" "watch_start" {
+  rfc3339 = timeadd(plantimestamp(), "${var.watch.interval_minutes}m")
+
+  triggers = {
+    location       = var.location
+    resource_group = var.resource_group_name
+    workflow       = "${var.name_prefix}-watch"
+  }
+
+  lifecycle {
+    ignore_changes = [rfc3339]
+  }
+}
+
 module "definitions" {
   source = "./workflows"
 
@@ -219,6 +235,7 @@ module "definitions" {
   }
 
   sweep = merge(var.sweep, { start_time = time_static.sweep_start.rfc3339 })
+  watch = merge(var.watch, { start_time = time_static.watch_start.rfc3339 })
 
   tenant_id        = data.azurerm_client_config.current.tenant_id
   workspace_arm_id = var.platform.workspace_id
@@ -266,6 +283,27 @@ locals {
   ledger_workflows_refused = sort([
     for name, id in local.ledger_workflow_ids : name if !contains(local.ledger_firewall_ids, lower(id))
   ])
+
+  # Watch queries the workspace and asks Sentinel to run the dispatcher on an incident, as the sweep
+  # does. It writes no row, comments on nothing and never touches the ledger, so it holds these two
+  # roles and no other, and is in none of the lists above. Its roles are entries of their own: an
+  # assignment is keyed by its principal's place in its entry's list, so adding watch to a list other
+  # workflows are in would move their assignments.
+  watch_role_assignments = {
+    watch_sentinel = {
+      scope          = var.platform.workspace_id
+      principal_ids  = [module.workflows.identities[local.names.watch].principal_id]
+      role_names     = ["Microsoft Sentinel Responder"]
+      principal_type = "ServicePrincipal"
+    }
+
+    watch_runs_dispatcher = {
+      scope          = module.workflows.ids[local.names.dispatcher]
+      principal_ids  = [module.workflows.identities[local.names.watch].principal_id]
+      role_names     = ["Microsoft Sentinel Playbook Operator"]
+      principal_type = "ServicePrincipal"
+    }
+  }
 }
 
 # The ledger's firewall lets in only the Logic Apps it names, one resource instance rule each
@@ -333,7 +371,7 @@ module "role_assignments" {
       role_names     = ["Microsoft Sentinel Automation Contributor"]
       principal_type = "ServicePrincipal"
     }
-  }, local.defender_role_assignments)
+  }, local.watch_role_assignments, local.defender_role_assignments)
 }
 
 # A new role assignment takes a little while to be honoured everywhere, and Sentinel checks that it
@@ -404,6 +442,31 @@ module "automation_rules" {
           changeType     = "ChangedTo"
           operator       = "Equals"
           propertyValues = ["High", "Medium", "Low", "Informational"]
+        }
+      }])
+
+      action_playbook = [{
+        order        = 1
+        logic_app_id = module.workflows.ids[local.names.dispatcher]
+        tenant_id    = data.azurerm_client_config.current.tenant_id
+      }]
+    }
+
+    # An alert added to an incident changes nothing the other rules watch, so without this rule the
+    # ticket hears of it only when something else changes. Sync names the new alert on the ticket,
+    # and any entities that came with it. Entities that arrive on their own start no rule at all,
+    # which is what watch is for.
+    "${var.name_prefix}-alerts-added" = {
+      display_name  = "Ticket automation: alerts added to an incident"
+      order         = var.automation_rule_order + 3
+      triggers_on   = "Incidents"
+      triggers_when = "Updated"
+
+      condition_json = jsonencode([{
+        conditionType = "PropertyArrayChanged"
+        conditionProperties = {
+          arrayType  = "Alerts"
+          changeType = "Added"
         }
       }])
 

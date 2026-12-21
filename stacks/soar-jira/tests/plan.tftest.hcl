@@ -104,6 +104,16 @@ run "plans_from_nothing" {
   }
 
   assert {
+    condition     = output.workflow_names.watch == "logic-ldo-uks-default-watch" && module.soar.workflow_definitions["logic-ldo-uks-default-watch"].enabled
+    error_message = "The stack has watch, running, to follow each new ticket for its first hour or so."
+  }
+
+  assert {
+    condition     = module.soar.workflow_definitions["logic-ldo-uks-default-intake"].access_control == null
+    error_message = "Intake's trigger is open to any address, with its signed URL as the gate, unless the stack is given caller addresses."
+  }
+
+  assert {
     condition     = toset(keys(output.workflow_names.responders)) == toset(["default", "identity", "endpoint", "email", "cloud", "purview", "xdr"]) && output.workflow_names.dispatcher == "logic-ldo-uks-default-dispatcher"
     error_message = "With no responders named, the stack has the seven the module comes with."
   }
@@ -161,12 +171,14 @@ run "settings_reach_the_ticket_logic_app" {
   command = plan
 
   variables {
-    jira_issue_type       = "Incident"
-    jira_labels           = []
-    jira_close_status     = "Resolved"
-    jira_close_resolution = "Done"
-    claim_stale_minutes   = 10
-    sweep                 = { batch_size = 5 }
+    jira_issue_type           = "Incident"
+    jira_labels               = []
+    jira_close_status         = "Resolved"
+    jira_close_resolution     = "Done"
+    claim_stale_minutes       = 10
+    sweep                     = { batch_size = 5 }
+    watch                     = { offsets_minutes = [10, 40] }
+    intake_allowed_caller_ips = ["203.0.113.0/24"]
   }
 
   assert {
@@ -190,6 +202,16 @@ run "settings_reach_the_ticket_logic_app" {
   assert {
     condition     = strcontains(module.soar.workflow_definitions["logic-ldo-uks-default-sweep"].parameters.query.value, "let Batch = 5;") && strcontains(module.soar.workflow_definitions["logic-ldo-uks-default-sweep"].parameters.query.value, "let Grace = 20m;")
     error_message = "One sweep setting given leaves the others at their defaults."
+  }
+
+  assert {
+    condition     = strcontains(module.soar.workflow_definitions["logic-ldo-uks-default-watch"].parameters.query.value, "let Offsets = dynamic([10, 40]);") && strcontains(module.soar.workflow_definitions["logic-ldo-uks-default-watch"].parameters.query.value, "let Interval = 5m;")
+    error_message = "One watch setting given leaves the others at their defaults."
+  }
+
+  assert {
+    condition     = module.soar.workflow_definitions["logic-ldo-uks-default-intake"].access_control.trigger.allowed_ips == tolist(["203.0.113.0/24"])
+    error_message = "The caller addresses the stack is given reach intake's trigger."
   }
 }
 

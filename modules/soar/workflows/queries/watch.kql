@@ -1,0 +1,44 @@
+// Incidents whose ticket opened a set number of minutes ago, for watch to run through the
+// dispatcher again. Microsoft Sentinel goes on adding alerts and entities to an incident after it
+// raises it, often after the ticket is open, and nothing else runs the dispatcher when only an
+// entity arrives. Each run of watch looks for tickets that opened about each of the Offsets ago, so a
+// new ticket's incident is looked at again that many times, and sync names on the ticket whatever
+// has arrived since it was last told.
+//
+// The time a ticket opened is taken as the time its opened row reached the workspace
+// (ingestion_time()), not the row's own TimeGenerated: rows take minutes to arrive, and a window over
+// TimeGenerated would miss a row that arrived after its window had gone by. Each run reads one window for each offset,
+// as long as the timer's interval and ending that offset before Now. Now is the run's time put back
+// to the beat the timer keeps, half an interval before each run is due, which Anchor marks: a run
+// that starts a little early or late reads the same windows, and each run's windows follow on from
+// the last run's with no gap and no overlap.
+//
+// An incident whose latest row says it is closed is left out: its ticket has nothing more to be told
+// here. An incident in more than one window is listed once.
+//
+// The stack sets the four let lines from its variables; the values here are its defaults, so the
+// query also runs as it stands in Log Analytics. Lookback bounds the rows read: the longest offset
+// and one interval, and an hour more for a row that is slow to arrive.
+//
+// The empty datatable gives the union a typed leg, so the query returns no rows rather than an error
+// while the table has no rows yet.
+let Offsets = dynamic([5, 15, 35, 75]);
+let Interval = 5m;
+let Anchor = datetime(2026-01-01T00:02:30Z);
+let Lookback = 140m;
+let Now = bin_at(now(), Interval, Anchor);
+let Rows = union isfuzzy=true
+    (datatable (TimeGenerated: datetime, Arrived: datetime, CorrelationId: string, Stage: string, Status: string) []),
+    (SocIncidents_CL | extend Arrived = coalesce(ingestion_time(), TimeGenerated))
+    | where TimeGenerated > Now - Lookback and isnotempty(CorrelationId);
+let Opened = Rows
+    | where Stage == "opened"
+    | mv-expand Offset = Offsets to typeof(int)
+    | where Arrived >= Now - Interval - 1m * Offset and Arrived < Now - 1m * Offset
+    | summarize Offset = min(Offset) by CorrelationId;
+let Latest = Rows
+    | summarize arg_max(TimeGenerated, Status, Stage) by CorrelationId;
+Opened
+| join kind=inner Latest on CorrelationId
+| where Status != "Closed" and Stage != "closed"
+| project Incident = bag_pack("correlationId", CorrelationId, "minutesSinceOpened", Offset)

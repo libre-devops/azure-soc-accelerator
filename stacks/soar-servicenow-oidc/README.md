@@ -33,10 +33,17 @@ give it a table and an assignment group only the people cleared to see it can re
 [A destination for confidential tickets](../../modules/soar/README.md#a-destination-for-confidential-tickets)
 shows.
 
-Once the SIR exists, a change of status or severity reaches it through `sync`, and the sweep drives
-any incident whose SIR is missing or out of step:
+Once the SIR exists, a change of status or severity, or an alert added to the incident, reaches it
+through `sync`, and the sweep drives any incident whose SIR is missing or out of step:
 
 ![Libre DevOps - SOAR with ServiceNow Sync and Sweep Diagram](docs/diagrams/export/soar-servicenow-oidc-Sync-and-sweep.svg)
+
+Microsoft Sentinel goes on adding alerts and entities to an incident after the SIR opens, and an
+entity arriving on its own starts no automation rule. So `watch`, a timer, sends each new SIR's
+incident through the dispatcher again 5, 15, 35 and 75 minutes after the SIR opened, and `sync`
+names on the SIR each alert and entity it has not been told of, made safe to read.
+[Alerts and entities that arrive later](../../modules/soar/README.md#alerts-and-entities-that-arrive-later)
+says how.
 
 ## What it needs
 
@@ -55,6 +62,13 @@ Everything else has a default. The ServiceNow ones (`servicenow_table`, `service
 left unset takes the module's own default. So do `responders`, the routes and what each responder
 does with its tickets, and `ticket_destinations`, the other tables a responder or an intake caller
 can raise a SIR in by name, which the module passes to `ticket-servicenow`.
+
+The two timers are set the same way: `sweep`, and `watch`, which runs every 5 minutes and sends an
+incident through 5, 15, 35 and 75 minutes after its SIR opened (`interval_minutes` and
+`offsets_minutes`). `dispatcher_allowed_caller_ips` and `intake_allowed_caller_ips` narrow the
+addresses that may call the dispatcher and intake; empty, the default, leaves each trigger's signed
+URL as the gate. `automation_rule_order` places the four automation rules among the workspace's
+others: they take that number and the three after it.
 
 `ticket-servicenow` signs in as the ticket identity, which ServiceNow maps to a user, and which is
 fenced to Logic Apps in its own region and holds no Azure role:

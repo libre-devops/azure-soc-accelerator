@@ -53,10 +53,11 @@ override_data {
   target = data.azapi_resource_action.estate
   values = {
     output = {
-      totalRecords = 18
+      totalRecords = 19
       data = [
         { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-intake", name = "logic-ldo-uks-default-intake", type = "microsoft.logic/workflows" },
         { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-sweep", name = "logic-ldo-uks-default-sweep", type = "microsoft.logic/workflows" },
+        { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-watch", name = "logic-ldo-uks-default-watch", type = "microsoft.logic/workflows" },
         { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-ticket-servicenow", name = "logic-ldo-uks-default-ticket-servicenow", type = "microsoft.logic/workflows" },
         { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-dispatcher", name = "logic-ldo-uks-default-dispatcher", type = "microsoft.logic/workflows" },
         { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-sync", name = "logic-ldo-uks-default-sync", type = "microsoft.logic/workflows" },
@@ -82,8 +83,8 @@ run "the_whole_estate_is_pinned_once_in_order" {
   command = plan
 
   assert {
-    condition     = length(local.pinned) == 23 && length(local.pinned_in_order) == 23
-    error_message = "Twenty-three pins: the 18 resources Resource Graph found, less the dashboard and the workbook, less the action group and alert rule it found again, plus this stack's two action groups, five alert rules and two activity log alerts."
+    condition     = length(local.pinned) == 24 && length(local.pinned_in_order) == 24
+    error_message = "Twenty-four pins: the 19 resources Resource Graph found, less the dashboard and the workbook, less the action group and alert rule it found again, plus this stack's two action groups, five alert rules and two activity log alerts."
   }
 
   assert {
@@ -112,6 +113,7 @@ run "the_whole_estate_is_pinned_once_in_order" {
       ["logic-ldo-uks-default-responder-default"],
       ["logic-ldo-uks-default-ticket-servicenow"],
       ["logic-ldo-uks-default-sync"],
+      ["logic-ldo-uks-default-watch"],
       ["logic-ldo-uks-default-sweep"],
       ["logic-ldo-uks-default-intake"],
       [],
@@ -121,7 +123,7 @@ run "the_whole_estate_is_pinned_once_in_order" {
   }
 
   assert {
-    condition     = [for b in local.role_bands : b.parts[0].metadata.settings.content.title if b.parts[0].x == 0] == ["Dispatcher", "Responders", "Ticket systems", "Sync", "Sweep", "Intake", "Connections and identities"]
+    condition     = [for b in local.role_bands : b.parts[0].metadata.settings.content.title if b.parts[0].x == 0] == ["Dispatcher", "Responders", "Ticket systems", "Sync", "Watch", "Sweep", "Intake", "Connections and identities"]
     error_message = "Each role's row is led by its label, and a role with nothing in it has no row."
   }
 
@@ -189,7 +191,7 @@ run "the_whole_estate_is_pinned_once_in_order" {
   }
 
   assert {
-    condition     = [for m in local.metric_metadata.logic_app_runs_failed.inputs[0].value.chart.metrics : m.metricVisualization.displayName] == ["dispatcher", "responder-default", "ticket-servicenow", "sync", "sweep", "intake"]
+    condition     = [for m in local.metric_metadata.logic_app_runs_failed.inputs[0].value.chart.metrics : m.metricVisualization.displayName] == ["dispatcher", "responder-default", "ticket-servicenow", "sync", "watch", "sweep", "intake"]
     error_message = "Each Logic App chart has a series for every Logic App, named without the shared prefix."
   }
 

@@ -129,7 +129,11 @@ instead, follow [docs/jira.md](docs/jira.md), and name it before each recipe, as
    through every run, every row and the ticket.
 5. A timer, the sweep, reads Sentinel's own record of its incidents and sends any whose ticket is
    missing or out of step through `dispatcher` again, so an incident a run failed on is not lost.
-6. Tickets that are not for an incident come in through `intake`: an Azure Monitor alert, from an
+6. Another timer, `watch`, sends each new ticket's incident through `dispatcher` again 5, 15, 35
+   and 75 minutes after the ticket opened, and an automation rule does the same whenever an alert
+   is added to the incident. `sync` then names on the ticket the alerts and entities Microsoft
+   Sentinel added after the ticket opened.
+7. Tickets that are not for an incident come in through `intake`: an Azure Monitor alert, from an
    action group, or a request from any other caller, raised where a named destination says (another
    ServiceNow table or Jira project), or where new tickets go.
 
@@ -155,8 +159,8 @@ An environment has the three numbered stacks and one SOAR stack.
 | `stacks/soar-jira` | The whole SOAR, raising its tickets in Jira Cloud through the Forge app in `apps/jira` |
 
 A SOAR stack is the Logic Apps (the dispatcher, the product responders, the ticket Logic App, sync,
-the sweep and intake), the ticket identity, the roles, the Sentinel connection and the automation
-rules.
+the sweep, watch and intake), the ticket identity, the roles, the Sentinel connection and the
+automation rules.
 Each one is a short call to [modules/soar](modules/soar/README.md) with the settings of its ticket
 system, so the SOAR is the same whichever system holds the tickets. The SOAR stacks give their
 resources the same names, so an environment has one at a time.
@@ -181,7 +185,7 @@ The same SOAR is meant to run on either of two kinds of Logic App. Only the firs
 | | Get started (built) | Enterprise (to come) |
 | --- | --- | --- |
 | Logic Apps | Consumption, on Microsoft's shared service | Logic App Standard, on an App Service Environment in your virtual network |
-| Cost | Each action that runs: next to nothing while no incident arrives | At least one Isolated v2 instance, around the clock |
+| Cost | Each action that runs: a few US dollars a month while no incident arrives, most of it watch's timer | At least one Isolated v2 instance, around the clock |
 | Inbound | Public endpoints that take only Microsoft Entra ID sign-ins; the ledger behind a firewall that lets in only the SOAR's Logic Apps; the dispatcher and intake open to any address, with their signed addresses as the gate | The dispatcher open only to Microsoft Sentinel's addresses; the ledger and the Logic Apps' own storage on private endpoints, with public access off |
 | Outbound | Microsoft's shared addresses for the region, which cannot be narrowed | Through your network: a network security group, and your own firewall |
 | Use it for | Learning, trials and small estates | An estate that needs its traffic on its own network |
@@ -368,7 +372,9 @@ intake the same alert resolved, as Azure Monitor does when an alert clears, and 
 to close. Azure gives every test alert the same alert id, so intake keeps one ticket for all of
 them: once a run has closed it, the next run finds it closed and stops, saying so. Reopen that
 ticket in the ticket system to run it again. It needs Monitoring Contributor on the platform's
-resource group, to have the action group send its test, and Reader on the SOAR's.
+resource group, to have the action group send its test, and Reader on the SOAR's. The resolved alert
+is sent to intake from your machine, so with `intake_allowed_caller_ips` set, your address has to be
+on it for the run.
 
 `scripts/soc_live.py` is the script behind the incident and alert recipes; `--help` lists
 everything it takes.
@@ -496,7 +502,7 @@ shown in its README. `just diagrams` exports them along with these.
 | [01-platform](stacks/01-platform/README.md) | What the platform builds and what the other stacks take from it, who may reach the ledger, and how a row reaches `SocIncidents_CL`. |
 | [02-content](stacks/02-content/README.md) | The Sentinel content and what is on by default, and how a role assignment becomes an incident. |
 | [03-observability](stacks/03-observability/README.md) | What raises each alert and where it goes, the dashboard section by section, and its Logic Apps section row by row. |
-| [soar-servicenow-oidc](stacks/soar-servicenow-oidc/README.md) | The SOAR with ServiceNow: what it builds, one incident to a ticket, the responders, sync and sweep, the sign-in, and every role it grants. |
+| [soar-servicenow-oidc](stacks/soar-servicenow-oidc/README.md) | The SOAR with ServiceNow: what it builds, one incident to a ticket, the responders, sync, sweep and watch, the sign-in, and every role it grants. |
 | [soar-jira](stacks/soar-jira/README.md) | The same six pages for the SOAR with Jira. |
 
 ## Layout

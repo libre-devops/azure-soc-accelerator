@@ -1,0 +1,74 @@
+    "Select_-_Alerts_on_incident": {
+      "type": "Select",
+      "description": "Each alert on the incident, as the key the ledger remembers it by and the line a note names it with: its name, product and severity. The key is the alert's own id, the same in every payload Microsoft Sentinel sends for the incident, or for an alert that comes without one, its name, product and time. Keys are lower-cased, carry no backslash or double quote, and are at most 100 characters, so the ledger's list stays small.",
+      "inputs": {
+        "from": "@coalesce(triggerBody()?['incident']?['properties']?['alerts'], json('[]'))",
+        "select": {
+          "key": "@toLower(take(replace(replace(string(if(not(empty(coalesce(item()?['properties']?['systemAlertId'], ''))), item()?['properties']?['systemAlertId'], if(not(empty(coalesce(item()?['name'], ''))), item()?['name'], if(not(empty(coalesce(item()?['id'], ''))), last(split(string(item()?['id']), '/')), concat(coalesce(item()?['properties']?['alertDisplayName'], ''), '|', coalesce(item()?['properties']?['productName'], ''), '|', coalesce(item()?['properties']?['timeGenerated'], item()?['properties']?['startTimeUtc'], '')))))), '\\', '/'), '\"', ''), 100))",
+          "line": "@concat('New alert: ', coalesce(item()?['properties']?['alertDisplayName'], 'Unnamed alert'), ' (', coalesce(item()?['properties']?['productName'], 'unknown product'), ', ', coalesce(item()?['properties']?['severity'], 'no severity'), ')')"
+        }
+      },
+      "runAfter": {
+        "${run_after}": [
+          "Succeeded"
+        ]
+      }
+    },
+    "Select_-_Entities_on_incident": {
+      "type": "Select",
+      "description": "Each entity on the incident, as what identifies it and the line a note names it with. What identifies it is chosen by kind from what the payload carries (an account's sign-in name, else its object id; a device's full name; an IP address; a URL; a domain; a file's folder and name; a hash; a mailbox; a message's id; an application's id; a resource's id; a group's object id; a registry key's path), else its name, and is lower-cased, so the same entity reads the same in every payload. The line is written as the product sections write it, made safe to read: http becomes hxxp, and the dots, at signs and colons of URLs, domains, host names, IP addresses, email addresses and sign-in names are bracketed, so nothing in a note can be followed by a click. An entity of another kind is named by its kind and name, with http and at signs made safe.",
+      "inputs": {
+        "from": "@coalesce(triggerBody()?['incident']?['properties']?['relatedEntities'], json('[]'))",
+        "select": {
+          "identity": "@concat(toLower(coalesce(item()?['kind'], 'entity')), ':', replace(replace(toLower(string(coalesce(if(equals(toLower(coalesce(item()?['kind'], '')), 'account'), coalesce(if(empty(coalesce(item()?['properties']?['upnSuffix'], '')), null, concat(coalesce(item()?['properties']?['accountName'], ''), '@', item()?['properties']?['upnSuffix'])), if(empty(coalesce(item()?['properties']?['aadUserId'], '')), null, item()?['properties']?['aadUserId']), item()?['properties']?['sid'], item()?['properties']?['friendlyName'], item()?['properties']?['accountName']), if(equals(toLower(coalesce(item()?['kind'], '')), 'host'), coalesce(if(or(empty(coalesce(item()?['properties']?['hostName'], '')), empty(coalesce(item()?['properties']?['dnsDomain'], ''))), null, concat(item()?['properties']?['hostName'], '.', item()?['properties']?['dnsDomain'])), item()?['properties']?['hostName'], item()?['properties']?['azureID'], item()?['properties']?['friendlyName']), if(equals(toLower(coalesce(item()?['kind'], '')), 'ip'), coalesce(item()?['properties']?['address'], item()?['properties']?['friendlyName']), if(equals(toLower(coalesce(item()?['kind'], '')), 'url'), coalesce(item()?['properties']?['url'], item()?['properties']?['friendlyName']), if(equals(toLower(coalesce(item()?['kind'], '')), 'dnsresolution'), coalesce(item()?['properties']?['domainName'], item()?['properties']?['friendlyName']), if(equals(toLower(coalesce(item()?['kind'], '')), 'file'), coalesce(if(empty(coalesce(item()?['properties']?['fileName'], '')), null, concat(coalesce(item()?['properties']?['directory'], ''), '|', item()?['properties']?['fileName'])), item()?['properties']?['friendlyName']), if(equals(toLower(coalesce(item()?['kind'], '')), 'filehash'), coalesce(item()?['properties']?['hashValue'], item()?['properties']?['friendlyName']), if(equals(toLower(coalesce(item()?['kind'], '')), 'mailbox'), coalesce(item()?['properties']?['mailboxPrimaryAddress'], item()?['properties']?['upn'], item()?['properties']?['friendlyName']), if(equals(toLower(coalesce(item()?['kind'], '')), 'mailmessage'), coalesce(item()?['properties']?['networkMessageId'], item()?['properties']?['internetMessageId'], if(empty(concat(coalesce(item()?['properties']?['sender'], item()?['properties']?['p2Sender'], ''), coalesce(item()?['properties']?['recipient'], ''), coalesce(item()?['properties']?['subject'], ''))), null, concat(coalesce(item()?['properties']?['sender'], item()?['properties']?['p2Sender'], ''), '|', coalesce(item()?['properties']?['recipient'], ''), '|', coalesce(item()?['properties']?['subject'], ''))), item()?['properties']?['friendlyName']), if(equals(toLower(coalesce(item()?['kind'], '')), 'cloudapplication'), coalesce(item()?['properties']?['appId'], item()?['properties']?['appName'], item()?['properties']?['instanceName'], item()?['properties']?['friendlyName']), if(equals(toLower(coalesce(item()?['kind'], '')), 'azureresource'), coalesce(item()?['properties']?['resourceId'], item()?['properties']?['friendlyName']), if(equals(toLower(coalesce(item()?['kind'], '')), 'securitygroup'), coalesce(item()?['properties']?['objectGuid'], item()?['properties']?['sid'], item()?['properties']?['distinguishedName'], item()?['properties']?['friendlyName']), if(equals(toLower(coalesce(item()?['kind'], '')), 'registrykey'), coalesce(if(empty(coalesce(item()?['properties']?['key'], '')), null, concat(coalesce(item()?['properties']?['hive'], ''), '/', item()?['properties']?['key'])), item()?['properties']?['friendlyName']), item()?['properties']?['friendlyName']))))))))))))), item()?['name'], item()?['id'], ''))), '\\', '/'), '\"', ''))",
+          "line": "@if(equals(toLower(coalesce(item()?['kind'], '')), 'account'), concat('New account: ', concat(if(contains(coalesce(item()?['properties']?['friendlyName'], item()?['properties']?['accountName'], 'unnamed account'), '@'), replace(replace(coalesce(item()?['properties']?['friendlyName'], item()?['properties']?['accountName'], 'unnamed account'), '@', '[@]'), '.', '[.]'), coalesce(item()?['properties']?['friendlyName'], item()?['properties']?['accountName'], 'unnamed account')), if(empty(coalesce(item()?['properties']?['upnSuffix'], '')), '', concat(' | ', replace(replace(concat(coalesce(item()?['properties']?['accountName'], ''), '@', coalesce(item()?['properties']?['upnSuffix'], '')), '@', '[@]'), '.', '[.]'))), if(empty(coalesce(item()?['properties']?['aadUserId'], '')), '', concat(' | object id ', coalesce(item()?['properties']?['aadUserId'], ''))))), if(equals(toLower(coalesce(item()?['kind'], '')), 'host'), concat('New device: ', concat(replace(coalesce(item()?['properties']?['friendlyName'], item()?['properties']?['hostName'], 'unnamed host'), '.', '[.]'), if(empty(coalesce(item()?['properties']?['dnsDomain'], '')), '', concat(' | ', replace(concat(coalesce(item()?['properties']?['hostName'], ''), '.', coalesce(item()?['properties']?['dnsDomain'], '')), '.', '[.]'))))), if(equals(toLower(coalesce(item()?['kind'], '')), 'ip'), concat('New IP address: ', replace(replace(coalesce(item()?['properties']?['address'], item()?['properties']?['friendlyName'], 'unknown address'), '.', '[.]'), ':', '[:]')), if(equals(toLower(coalesce(item()?['kind'], '')), 'url'), concat('New URL: ', replace(replace(coalesce(item()?['properties']?['url'], item()?['properties']?['friendlyName'], 'unknown URL'), 'http', 'hxxp'), '.', '[.]')), if(equals(toLower(coalesce(item()?['kind'], '')), 'dnsresolution'), concat('New domain: ', replace(coalesce(item()?['properties']?['domainName'], item()?['properties']?['friendlyName'], 'unknown domain'), '.', '[.]')), if(equals(toLower(coalesce(item()?['kind'], '')), 'file'), concat('New file: ', concat(coalesce(item()?['properties']?['friendlyName'], item()?['properties']?['fileName'], 'unnamed file'), if(empty(coalesce(item()?['properties']?['directory'], '')), '', concat(' | ', if(startsWith(toLower(coalesce(item()?['properties']?['directory'], '')), 'http'), replace(replace(coalesce(item()?['properties']?['directory'], ''), 'http', 'hxxp'), '.', '[.]'), coalesce(item()?['properties']?['directory'], '')))))), if(equals(toLower(coalesce(item()?['kind'], '')), 'filehash'), concat('New file hash: ', concat(coalesce(item()?['properties']?['algorithm'], 'hash'), ': ', coalesce(item()?['properties']?['hashValue'], item()?['properties']?['friendlyName'], 'unknown'))), if(equals(toLower(coalesce(item()?['kind'], '')), 'mailbox'), concat('New mailbox: ', replace(replace(coalesce(item()?['properties']?['mailboxPrimaryAddress'], item()?['properties']?['upn'], item()?['properties']?['friendlyName'], 'unnamed mailbox'), '@', '[@]'), '.', '[.]')), if(equals(toLower(coalesce(item()?['kind'], '')), 'mailmessage'), concat('New mail message: ', concat('From ', replace(replace(coalesce(item()?['properties']?['sender'], item()?['properties']?['p2Sender'], 'an unknown sender'), '@', '[@]'), '.', '[.]'), ' to ', replace(replace(coalesce(item()?['properties']?['recipient'], 'an unknown recipient'), '@', '[@]'), '.', '[.]'), if(empty(coalesce(item()?['properties']?['subject'], '')), '', concat(' | ', replace(replace(coalesce(item()?['properties']?['subject'], ''), 'http', 'hxxp'), '@', '[@]'))), if(empty(coalesce(item()?['properties']?['deliveryAction'], '')), '', concat(' | ', coalesce(item()?['properties']?['deliveryAction'], ''))))), if(equals(toLower(coalesce(item()?['kind'], '')), 'cloudapplication'), concat('New cloud application: ', coalesce(item()?['properties']?['appName'], item()?['properties']?['friendlyName'], 'unnamed application')), concat('New entity (', coalesce(item()?['kind'], 'of no kind'), '): ', replace(replace(coalesce(item()?['properties']?['friendlyName'], item()?['name'], 'unnamed'), 'http', 'hxxp'), '@', '[@]'))))))))))))"
+        }
+      },
+      "runAfter": {
+        "Select_-_Alerts_on_incident": [
+          "Succeeded"
+        ]
+      }
+    },
+    "Select_-_Entities_keyed": {
+      "type": "Select",
+      "description": "Each entity's key for the ledger: what identifies it, or for anything longer than 100 characters, such as a long URL, its first 60 characters, its length and its last 30. Two long addresses that differ only towards the end then keep different keys, and the ledger's list stays small.",
+      "inputs": {
+        "from": "@body('Select_-_Entities_on_incident')",
+        "select": {
+          "key": "@if(greater(length(item()?['identity']), 100), concat(take(item()?['identity'], 60), '|', string(length(item()?['identity'])), '|', substring(item()?['identity'], max(0, sub(length(item()?['identity']), 30)), min(30, length(item()?['identity'])))), item()?['identity'])",
+          "line": "@item()?['line']"
+        }
+      },
+      "runAfter": {
+        "Select_-_Entities_on_incident": [
+          "Succeeded"
+        ]
+      }
+    },
+    "Select_-_Alert_keys": {
+      "type": "Select",
+      "description": "The alerts' keys alone, the form the ledger keeps them in.",
+      "inputs": {
+        "from": "@body('Select_-_Alerts_on_incident')",
+        "select": "@item()?['key']"
+      },
+      "runAfter": {
+        "Select_-_Entities_keyed": [
+          "Succeeded"
+        ]
+      }
+    },
+    "Select_-_Entity_keys": {
+      "type": "Select",
+      "description": "The entities' keys alone, the form the ledger keeps them in.",
+      "inputs": {
+        "from": "@body('Select_-_Entities_keyed')",
+        "select": "@item()?['key']"
+      },
+      "runAfter": {
+        "Select_-_Alert_keys": [
+          "Succeeded"
+        ]
+      }
+    }

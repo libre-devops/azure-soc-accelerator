@@ -94,7 +94,7 @@
         },
         "HTTP_-_Read_ledger_row": {
           "type": "Http",
-          "description": "The incident's ledger row: its ticket, and the status, severity, owner and alert count the ticket was last told. A failure here stops the run.",
+          "description": "The incident's ledger row: its ticket, the status, severity, owner and alert count the ticket was last told, and the alerts and entities it has been told of. A failure here stops the run.",
           "inputs": {
             "method": "GET",
             "uri": "@{parameters('ledger_table_url')}()",
@@ -224,6 +224,76 @@
             ]
           }
         },
+${told_actions},
+        "Compose_-_Told_before": {
+          "type": "Compose",
+          "description": "What the ledger row says the ticket has been told of: the keys of the alerts and of the entities it has been shown or named, and whether the row keeps each list at all. A row written before the ledger kept them has neither, and is not read as a ticket told of nothing, which would name every alert and entity again on an older ticket: what the incident holds now is recorded for it instead, and named nowhere. A list the row holds that is not JSON fails the run rather than be guessed at.",
+          "inputs": {
+            "alertsRecorded": "@not(empty(coalesce(outputs('Compose_-_Ledger_row')?['SyncedAlertIds'], '')))",
+            "entitiesRecorded": "@not(empty(coalesce(outputs('Compose_-_Ledger_row')?['SyncedEntityKeys'], '')))",
+            "alerts": "@json(if(empty(coalesce(outputs('Compose_-_Ledger_row')?['SyncedAlertIds'], '')), '[]', outputs('Compose_-_Ledger_row')?['SyncedAlertIds']))",
+            "entities": "@json(if(empty(coalesce(outputs('Compose_-_Ledger_row')?['SyncedEntityKeys'], '')), '[]', outputs('Compose_-_Ledger_row')?['SyncedEntityKeys']))"
+          },
+          "runAfter": {
+            "Select_-_Entity_keys": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Filter_-_New_alerts": {
+          "type": "Query",
+          "description": "The alerts on the incident the ticket has not been told of. None are taken from a row that keeps no list of alerts yet, or while the incident holds more than the ledger keeps (${told_limit}): an alert left off a full list could not be told from a new one, and would be named again at every sync. The Alerts line still counts every alert.",
+          "inputs": {
+            "from": "@if(and(outputs('Compose_-_Told_before')?['alertsRecorded'], lessOrEquals(length(body('Select_-_Alert_keys')), ${told_limit})), body('Select_-_Alerts_on_incident'), json('[]'))",
+            "where": "@not(contains(outputs('Compose_-_Told_before')?['alerts'], item()?['key']))"
+          },
+          "runAfter": {
+            "Compose_-_Told_before": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Filter_-_New_entities": {
+          "type": "Query",
+          "description": "The entities on the incident the ticket has not been told of, which Microsoft Sentinel often adds after the ticket opened. None are taken from a row that keeps no list of entities yet, or while the incident holds more than the ledger keeps (${told_limit}), for the same reasons as the alerts.",
+          "inputs": {
+            "from": "@if(and(outputs('Compose_-_Told_before')?['entitiesRecorded'], lessOrEquals(length(body('Select_-_Entity_keys')), ${told_limit})), body('Select_-_Entities_keyed'), json('[]'))",
+            "where": "@not(contains(outputs('Compose_-_Told_before')?['entities'], item()?['key']))"
+          },
+          "runAfter": {
+            "Filter_-_New_alerts": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Compose_-_New": {
+          "type": "Compose",
+          "description": "What is new for the ticket: how many alerts and how many entities, each counted once, and the first 30 of them, alerts first, for the note. Thirty keeps a note readable; the rest are counted.",
+          "inputs": {
+            "alerts": "@length(union(body('Filter_-_New_alerts'), json('[]')))",
+            "entities": "@length(union(body('Filter_-_New_entities'), json('[]')))",
+            "total": "@length(union(body('Filter_-_New_alerts'), body('Filter_-_New_entities')))",
+            "listed": "@take(union(body('Filter_-_New_alerts'), body('Filter_-_New_entities')), 30)"
+          },
+          "runAfter": {
+            "Filter_-_New_entities": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Select_-_New_lines": {
+          "type": "Select",
+          "description": "The lines that name the new alerts and entities in the note.",
+          "inputs": {
+            "from": "@outputs('Compose_-_New')?['listed']",
+            "select": "@item()?['line']"
+          },
+          "runAfter": {
+            "Compose_-_New": [
+              "Succeeded"
+            ]
+          }
+        },
         "Filter_-_Merge_tag": {
           "type": "Query",
           "description": "The Redirected tag, which the Microsoft Defender portal puts on an incident it closes because it merged the incident into another. Such a ticket is closed as merged, not as resolved, since the work goes on under the other incident.",
@@ -232,15 +302,15 @@
             "where": "@equals(toLower(coalesce(item()?['labelName'], '')), 'redirected')"
           },
           "runAfter": {
-            "Select_-_Change_lines": [
+            "Select_-_New_lines": [
               "Succeeded"
             ]
           }
         },
         "Compose_-_Operation": {
           "type": "Compose",
-          "description": "What the ticket needs: close when the incident is closed and the ticket is not, reopen when the incident is open again and the ticket is closed, a note when a value the ticket shows has changed, and nothing otherwise. A ledger row that names no ticket is a fault, because the dispatcher only sends incidents here that have one.",
-          "inputs": "@if(or(empty(coalesce(outputs('Compose_-_Ledger_row')?['TicketId'], '')), empty(coalesce(outputs('Compose_-_Ledger_row')?['TicketSystem'], ''))), 'fault', if(and(equals(outputs('Compose_-_Incident_now')?['status'], 'Closed'), not(equals(outputs('Compose_-_Ledger_row')?['State'], 'closed'))), 'close', if(and(not(equals(outputs('Compose_-_Incident_now')?['status'], 'Closed')), equals(outputs('Compose_-_Ledger_row')?['State'], 'closed')), 'reopen', if(greater(length(body('Filter_-_Changes')), 0), 'note', 'none'))))",
+          "description": "What the ticket needs: close when the incident is closed and the ticket is not, reopen when the incident is open again and the ticket is closed, a note when a value the ticket shows has changed or an alert or entity it has not been told of has arrived, and nothing otherwise. A ledger row that names no ticket is a fault, because the dispatcher only sends incidents here that have one.",
+          "inputs": "@if(or(empty(coalesce(outputs('Compose_-_Ledger_row')?['TicketId'], '')), empty(coalesce(outputs('Compose_-_Ledger_row')?['TicketSystem'], ''))), 'fault', if(and(equals(outputs('Compose_-_Incident_now')?['status'], 'Closed'), not(equals(outputs('Compose_-_Ledger_row')?['State'], 'closed'))), 'close', if(and(not(equals(outputs('Compose_-_Incident_now')?['status'], 'Closed')), equals(outputs('Compose_-_Ledger_row')?['State'], 'closed')), 'reopen', if(or(greater(length(body('Filter_-_Changes')), 0), greater(outputs('Compose_-_New')?['total'], 0)), 'note', 'none'))))",
           "runAfter": {
             "Filter_-_Merge_tag": [
               "Succeeded"
@@ -273,6 +343,60 @@
                     }
                   },
                   "runAfter": {}
+                },
+                "Condition_-_Told_not_recorded": {
+                  "type": "If",
+                  "description": "A ledger row written before the ledger kept the alerts and entities a ticket was told of has neither list. What the incident holds now is recorded for it, with nothing said on the ticket, so an older ticket is never filled with everything it already shows, and the next alert or entity to arrive is the first one named.",
+                  "expression": {
+                    "or": [
+                      {
+                        "equals": [
+                          "@outputs('Compose_-_Told_before')?['alertsRecorded']",
+                          false
+                        ]
+                      },
+                      {
+                        "equals": [
+                          "@outputs('Compose_-_Told_before')?['entitiesRecorded']",
+                          false
+                        ]
+                      }
+                    ]
+                  },
+                  "actions": {
+                    "HTTP_-_Record_told_on_ledger": {
+                      "type": "Http",
+                      "description": "Writes the keys of every alert and entity the incident holds now to the ledger row, at most ${told_limit} of each. If-Match * updates the row only if it is there, and never makes one. If this write is lost the next sync records them again.",
+                      "inputs": {
+                        "method": "PATCH",
+                        "uri": "@{parameters('ledger_table_url')}(PartitionKey='@{triggerBody()?['workspaceId']}',RowKey='@{triggerBody()?['correlationId']}')",
+                        "headers": {
+                          "Accept": "application/json;odata=nometadata",
+                          "Content-Type": "application/json",
+                          "If-Match": "*",
+                          "x-ms-date": "@{utcNow('R')}",
+                          "x-ms-version": "@parameters('storage_api_version')"
+                        },
+                        "body": {
+                          "SyncedAlertIds": "@{string(take(union(body('Select_-_Alert_keys'), outputs('Compose_-_Told_before')?['alerts']), ${told_limit}))}",
+                          "SyncedEntityKeys": "@{string(take(union(body('Select_-_Entity_keys'), outputs('Compose_-_Told_before')?['entities']), ${told_limit}))}"
+                        },
+                        "authentication": {
+                          "type": "ManagedServiceIdentity",
+                          "audience": "https://storage.azure.com/"
+                        }
+                      },
+                      "runAfter": {}
+                    }
+                  },
+                  "else": {
+                    "actions": {}
+                  },
+                  "runAfter": {
+                    "HTTP_-_Record_nothing_to_tell": [
+                      "Succeeded"
+                    ]
+                  }
                 }
               }
             },
@@ -295,13 +419,13 @@
             "actions": {
               "Compose_-_Request": {
                 "type": "Compose",
-                "description": "The request in the form every ticket Logic App takes: the operation, the ticket, the destination it was raised in as the ledger row records it, a note listing what changed, and for a close the incident's classification as the resolution, or, for an incident merged into another, that it was merged. The destination has to be the one the ticket was raised in: ServiceNow is asked for the ticket in that destination's table only, and Jira closes and reopens it with that destination's statuses. A row with no destination recorded names none, which is where new tickets go.",
+                "description": "The request in the form every ticket Logic App takes: the operation, the ticket, the destination it was raised in as the ledger row records it, a note listing what changed and naming the alerts and entities the ticket has not been told of (at most 30, then how many more), and for a close the incident's classification as the resolution, or, for an incident merged into another, that it was merged. The destination has to be the one the ticket was raised in: ServiceNow is asked for the ticket in that destination's table only, and Jira closes and reopens it with that destination's statuses. A row with no destination recorded names none, which is where new tickets go.",
                 "inputs": {
                   "operation": "@{outputs('Compose_-_Operation')}",
                   "correlationId": "@{triggerBody()?['correlationId']}",
                   "destination": "@{coalesce(outputs('Compose_-_Ledger_row')?['TicketDestination'], '')}",
                   "ticketId": "@{outputs('Compose_-_Ledger_row')?['TicketId']}",
-                  "note": "@{concat(if(equals(outputs('Compose_-_Operation'), 'reopen'), 'The incident was reopened.', 'The incident changed.'), decodeUriComponent('%0A'), '- ', join(body('Select_-_Change_lines'), concat(decodeUriComponent('%0A'), '- ')))}",
+                  "note": "@{concat(if(equals(outputs('Compose_-_Operation'), 'reopen'), 'The incident was reopened.', 'The incident changed.'), if(empty(body('Select_-_Change_lines')), '', concat(decodeUriComponent('%0A'), '- ', join(body('Select_-_Change_lines'), concat(decodeUriComponent('%0A'), '- ')))), if(empty(body('Select_-_New_lines')), '', concat(decodeUriComponent('%0A'), '- ', join(body('Select_-_New_lines'), concat(decodeUriComponent('%0A'), '- ')))), if(greater(outputs('Compose_-_New')?['total'], length(body('Select_-_New_lines'))), concat(decodeUriComponent('%0A'), '- and ', string(sub(outputs('Compose_-_New')?['total'], length(body('Select_-_New_lines')))), ' more'), ''))}",
                   "resolution": "@{if(greater(length(body('Filter_-_Merge_tag')), 0), 'The incident was merged into another incident in the Microsoft Defender portal, which closed it. Its alerts are worked under that incident now, so this ticket is closed as merged, not as resolved.', concat('The incident was closed. Classification: ', coalesce(triggerBody()?['incident']?['properties']?['classification'], 'none given'), '. Reason: ', coalesce(triggerBody()?['incident']?['properties']?['classificationReason'], 'none given'), '. Comment: ', if(empty(trim(coalesce(triggerBody()?['incident']?['properties']?['classificationComment'], ''))), 'none given.', concat(trim(coalesce(triggerBody()?['incident']?['properties']?['classificationComment'], '')), if(or(endsWith(trim(coalesce(triggerBody()?['incident']?['properties']?['classificationComment'], '')), '.'), endsWith(trim(coalesce(triggerBody()?['incident']?['properties']?['classificationComment'], '')), '!'), endsWith(trim(coalesce(triggerBody()?['incident']?['properties']?['classificationComment'], '')), '?')), '', '.')))))}"
                 },
                 "runAfter": {}
@@ -382,7 +506,7 @@
               },
               "HTTP_-_Record_sync_on_ledger": {
                 "type": "Http",
-                "description": "Writes what the ticket has now been told to the ledger row, after the ticket system has accepted it. If this write is lost the ticket is told again next time, which repeats a note but never loses a close.",
+                "description": "Writes what the ticket has now been told to the ledger row, after the ticket system has accepted it: the values it shows, and the keys of every alert and entity on the incident, the incident's own first and then those told before, at most ${told_limit} of each. A close keeps the lists as they were: a ticket is closed with its resolution alone, so the alerts and entities that arrived were not told, and are named the next time the ticket is told anything. A row that kept no lists is given them all the same, without anything named. If this write is lost the ticket is told again next time, which repeats a note but never loses a close, an alert or an entity.",
                 "inputs": {
                   "method": "PATCH",
                   "uri": "@{parameters('ledger_table_url')}(PartitionKey='@{triggerBody()?['workspaceId']}',RowKey='@{triggerBody()?['correlationId']}')",
@@ -399,6 +523,8 @@
                     "SyncedSeverity": "@{outputs('Compose_-_Incident_now')?['severity']}",
                     "SyncedOwner": "@{outputs('Compose_-_Incident_now')?['owner']}",
                     "SyncedAlertCount": "@{outputs('Compose_-_Incident_now')?['alertCount']}",
+                    "SyncedAlertIds": "@{string(take(union(if(and(equals(outputs('Compose_-_Operation'), 'close'), outputs('Compose_-_Told_before')?['alertsRecorded']), json('[]'), body('Select_-_Alert_keys')), outputs('Compose_-_Told_before')?['alerts']), ${told_limit}))}",
+                    "SyncedEntityKeys": "@{string(take(union(if(and(equals(outputs('Compose_-_Operation'), 'close'), outputs('Compose_-_Told_before')?['entitiesRecorded']), json('[]'), body('Select_-_Entity_keys')), outputs('Compose_-_Told_before')?['entities']), ${told_limit}))}",
                     "LastSyncedAt": "@{utcNow()}",
                     "LastTouched": "@{utcNow()}"
                   },
@@ -415,7 +541,7 @@
               },
               "HTTP_-_Record_synced": {
                 "type": "Http",
-                "description": "The row that says the ticket was told: closed for a close, noted for a note or a reopen, with what changed, and for an incident merged into another, that it was merged.",
+                "description": "The row that says the ticket was told: closed for a close, noted for a note or a reopen, with what changed and, for a note or a reopen, how many new alerts and entities it named, and for an incident merged into another, that it was merged.",
                 "inputs": {
                   "method": "POST",
                   "uri": "@parameters('logs_ingestion_uri')",
@@ -423,7 +549,7 @@
                     "Content-Type": "application/json"
                   },
                   "body": [
-                    "@setProperty(setProperty(setProperty(outputs('Compose_-_Row'), 'Stage', if(equals(outputs('Compose_-_Operation'), 'close'), 'closed', 'noted')), 'Detail', concat(if(equals(outputs('Compose_-_Operation'), 'reopen'), 'Reopened. ', if(and(equals(outputs('Compose_-_Operation'), 'close'), greater(length(body('Filter_-_Merge_tag')), 0)), 'Merged into another incident. ', '')), join(body('Select_-_Change_lines'), '; '))), 'TimeGenerated', utcNow())"
+                    "@setProperty(setProperty(setProperty(outputs('Compose_-_Row'), 'Stage', if(equals(outputs('Compose_-_Operation'), 'close'), 'closed', 'noted')), 'Detail', concat(if(equals(outputs('Compose_-_Operation'), 'reopen'), 'Reopened. ', if(and(equals(outputs('Compose_-_Operation'), 'close'), greater(length(body('Filter_-_Merge_tag')), 0)), 'Merged into another incident. ', '')), join(body('Select_-_Change_lines'), '; '), if(and(greater(outputs('Compose_-_New')?['total'], 0), not(equals(outputs('Compose_-_Operation'), 'close'))), concat(if(empty(body('Select_-_Change_lines')), '', '; '), 'New alerts: ', string(outputs('Compose_-_New')?['alerts']), ', new entities: ', string(outputs('Compose_-_New')?['entities'])), ''))), 'TimeGenerated', utcNow())"
                   ],
                   "authentication": {
                     "type": "ManagedServiceIdentity",

@@ -68,8 +68,9 @@ run "plans_from_nothing" {
       "logic-ldo-uks-default-sweep",
       "logic-ldo-uks-default-sync",
       "logic-ldo-uks-default-ticket-servicenow",
+      "logic-ldo-uks-default-watch",
     ])
-    error_message = "The module should plan one dispatcher, one intake, one sync, one sweep, one ticket Logic App and one responder per product."
+    error_message = "The module should plan one dispatcher, one intake, one sync, one sweep, one watch, one ticket Logic App and one responder per product."
   }
 
   assert {
@@ -213,6 +214,194 @@ run "the_sweep_must_leave_a_run_in_progress_alone" {
   expect_failures = [var.sweep]
 }
 
+# Watch follows each new ticket for its first hour or so, running its incident through the
+# dispatcher again so sync can name what arrived since. It is timed like the sweep, and its query
+# keeps time with its timer.
+run "watch_first_runs_one_interval_after_it_is_deployed" {
+  command = plan
+
+  assert {
+    condition     = jsondecode(module.definitions.workflows["logic-ldo-uks-default-watch"].definition).triggers.Recurrence.recurrence.startTime == timeadd(plantimestamp(), "5m")
+    error_message = "Watch's timer should start one interval (5 minutes by default) after the plan, and the plan should know when."
+  }
+
+  assert {
+    condition     = jsondecode(module.definitions.workflows["logic-ldo-uks-default-watch"].definition).triggers.Recurrence.recurrence.interval == 5
+    error_message = "Watch should run every 5 minutes by default."
+  }
+
+  assert {
+    condition = alltrue([
+      for line in [
+        "let Offsets = dynamic([5, 15, 35, 75]);",
+        "let Interval = 5m;",
+        "let Anchor = datetime(${timeadd(plantimestamp(), "150s")});",
+        "let Lookback = 140m;",
+      ] : strcontains(module.definitions.workflows["logic-ldo-uks-default-watch"].parameters.query.value, line)
+    ])
+    error_message = "Watch's query should look 5, 15, 35 and 75 minutes back by default, in windows one interval long that keep time with the timer (half an interval before each run), and read rows back 140 minutes."
+  }
+
+  assert {
+    condition     = module.definitions.workflows["logic-ldo-uks-default-watch"].enabled
+    error_message = "Watch should run unless it is turned off."
+  }
+}
+
+run "watch_takes_its_interval_and_offsets" {
+  command = plan
+
+  variables {
+    watch = {
+      interval_minutes = 10
+      offsets_minutes  = [10, 30]
+    }
+  }
+
+  assert {
+    condition     = jsondecode(module.definitions.workflows["logic-ldo-uks-default-watch"].definition).triggers.Recurrence.recurrence.interval == 10
+    error_message = "Watch's timer should take the interval given."
+  }
+
+  assert {
+    condition = alltrue([
+      for line in ["let Offsets = dynamic([10, 30]);", "let Interval = 10m;", "let Lookback = 100m;"] :
+      strcontains(module.definitions.workflows["logic-ldo-uks-default-watch"].parameters.query.value, line)
+    ])
+    error_message = "Watch's query should take the offsets and interval given, and read back the longest offset, an interval and an hour more."
+  }
+}
+
+run "watch_can_be_turned_off" {
+  command = plan
+
+  variables {
+    watch = { enabled = false }
+  }
+
+  assert {
+    condition     = !module.definitions.workflows["logic-ldo-uks-default-watch"].enabled && contains(keys(module.definitions.workflows), "logic-ldo-uks-default-watch")
+    error_message = "Watch turned off is still deployed, with its timer stopped."
+  }
+}
+
+run "watch_reads_and_runs_but_writes_nothing_and_never_touches_the_ledger" {
+  command = plan
+
+  assert {
+    condition     = !contains(local.ledger_workflows, "logic-ldo-uks-default-watch") && !contains(local.row_writers, "logic-ldo-uks-default-watch") && !contains(keys(local.principal_ids), "logic-ldo-uks-default-watch")
+    error_message = "Watch reads and writes no ledger row and writes no incident row, so it is in none of the lists that give those roles."
+  }
+
+  assert {
+    condition = (
+      toset(keys(local.watch_role_assignments)) == toset(["watch_sentinel", "watch_runs_dispatcher"])
+      && tolist(local.watch_role_assignments.watch_sentinel.role_names) == tolist(["Microsoft Sentinel Responder"])
+      && local.watch_role_assignments.watch_sentinel.scope == "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-001/providers/Microsoft.OperationalInsights/workspaces/log-ldo-uks-default-001"
+      && tolist(local.watch_role_assignments.watch_runs_dispatcher.role_names) == tolist(["Microsoft Sentinel Playbook Operator"])
+      && length(local.watch_role_assignments.watch_sentinel.principal_ids) == 1
+      && length(local.watch_role_assignments.watch_runs_dispatcher.principal_ids) == 1
+    )
+    error_message = "Watch holds two roles, in entries of its own: Microsoft Sentinel Responder on the workspace, to query it and run a playbook on an incident, and Microsoft Sentinel Playbook Operator on the dispatcher, the playbook it names."
+  }
+
+  assert {
+    condition = length(setintersection(
+      toset(keys(module.definitions.workflows["logic-ldo-uks-default-watch"].parameters)),
+      toset(["ledger_table_url", "logs_ingestion_uri", "storage_api_version"])
+    )) == 0
+    error_message = "Watch is given no ledger address and no way to write incident rows."
+  }
+
+  assert {
+    condition     = !contains(keys(local.ledger_workflow_ids), "logic-ldo-uks-default-watch")
+    error_message = "The ledger's firewall need not let watch in."
+  }
+}
+
+run "watch_needs_a_whole_interval_of_an_hour_or_less" {
+  command = plan
+
+  variables {
+    watch = { interval_minutes = 0 }
+  }
+
+  expect_failures = [var.watch]
+}
+
+run "watch_offsets_are_different_whole_minutes" {
+  command = plan
+
+  variables {
+    watch = { offsets_minutes = [5, 5] }
+  }
+
+  expect_failures = [var.watch]
+}
+
+run "watch_needs_an_offset" {
+  command = plan
+
+  variables {
+    watch = { offsets_minutes = [] }
+  }
+
+  expect_failures = [var.watch]
+}
+
+run "watch_looks_back_a_day_at_most" {
+  command = plan
+
+  variables {
+    watch = { offsets_minutes = [5, 1441] }
+  }
+
+  expect_failures = [var.watch]
+}
+
+# Four rules run the dispatcher: an incident created, its status or severity changed, and an alert
+# added to it, which changes nothing the other rules watch.
+run "an_alert_added_to_an_incident_runs_the_dispatcher" {
+  command = plan
+
+  assert {
+    condition = toset(keys(module.automation_rules.automation_rules)) == toset([
+      "logic-ldo-uks-default-incident-created",
+      "logic-ldo-uks-default-status-changed",
+      "logic-ldo-uks-default-severity-changed",
+      "logic-ldo-uks-default-alerts-added",
+    ])
+    error_message = "The module should plan four automation rules."
+  }
+
+  assert {
+    condition = jsondecode(module.automation_rules.automation_rules["logic-ldo-uks-default-alerts-added"].condition_json) == jsondecode(jsonencode([{
+      conditionType       = "PropertyArrayChanged"
+      conditionProperties = { arrayType = "Alerts", changeType = "Added" }
+    }]))
+    error_message = "The fourth rule should run when an alert is added to an incident."
+  }
+
+  assert {
+    condition = (
+      module.automation_rules.automation_rules["logic-ldo-uks-default-alerts-added"].order == 103
+      && module.automation_rules.automation_rules["logic-ldo-uks-default-alerts-added"].triggers_on == "Incidents"
+      && module.automation_rules.automation_rules["logic-ldo-uks-default-alerts-added"].triggers_when == "Updated"
+    )
+    error_message = "The fourth rule runs on an incident updated, three after the order given."
+  }
+}
+
+run "the_four_rules_need_room_below_the_last_order" {
+  command = plan
+
+  variables {
+    automation_rule_order = 998
+  }
+
+  expect_failures = [var.automation_rule_order]
+}
+
 run "jira_alone" {
   command = plan
 
@@ -240,6 +429,7 @@ run "jira_alone" {
       "logic-ldo-uks-default-sweep",
       "logic-ldo-uks-default-sync",
       "logic-ldo-uks-default-ticket-jira",
+      "logic-ldo-uks-default-watch",
     ])
     error_message = "With Jira alone, the one ticket Logic App is Jira's."
   }
@@ -312,7 +502,7 @@ run "both_ticket_systems" {
   }
 
   assert {
-    condition     = length(keys(module.definitions.workflows)) == 13 && alltrue([for system in ["servicenow", "jira"] : contains(keys(module.definitions.workflows), "logic-ldo-uks-default-ticket-${system}")])
+    condition     = length(keys(module.definitions.workflows)) == 14 && alltrue([for system in ["servicenow", "jira"] : contains(keys(module.definitions.workflows), "logic-ldo-uks-default-ticket-${system}")])
     error_message = "With both given settings, each ticket system has its ticket Logic App."
   }
 

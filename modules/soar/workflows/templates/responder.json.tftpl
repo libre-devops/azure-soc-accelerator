@@ -307,6 +307,7 @@
                     ]
                   }
                 },
+${told_actions},
                 "Compose_-_Ticket": {
                   "type": "Compose",
                   "description": "The ticket in a form no ticket system owns: a title, a severity, a category, a summary, facts and sections. The ticket Logic App turns it into its own system's fields, so nothing here changes when the ticket system does. The title starts with this responder's title prefix, such as Confidential, which is empty for most responders. The number and the link are the ones the Microsoft Defender portal shows for the incident (its case) when Sentinel supplies them, and Sentinel's own otherwise. When no description comes with the incident, as Microsoft says happens once its workspace is in the Defender portal, the summary lists its first five alerts instead.",
@@ -357,7 +358,7 @@
                     "sections": "@body('Filter_-_Sections_with_lines')"
                   },
                   "runAfter": {
-                    "Filter_-_Sections_with_lines": [
+                    "Select_-_Entity_keys": [
                       "Succeeded"
                     ]
                   }
@@ -406,7 +407,7 @@
                   "actions": {
                     "HTTP_-_Record_ticket_on_ledger": {
                       "type": "Http",
-                      "description": "Writes the ticket to the ledger row and marks it open, with the incident's status, severity, owner and alert count as the ticket was told them, so sync can see later what changed, and the destination the ticket was raised in, so sync tells the ticket there and nowhere else: a ticket is found only in the place it was raised. If-Match carries the row version this run confirmed as its own, so a run that has been overtaken cannot overwrite the row.",
+                      "description": "Writes the ticket to the ledger row and marks it open, with the incident's status, severity, owner and alert count as the ticket was told them, and the keys of every alert and entity in the payload the ticket was raised from (at most ${told_limit} of each), so sync can see later what changed and names only the alerts and entities that came after; and the destination the ticket was raised in, so sync tells the ticket there and nowhere else: a ticket is found only in the place it was raised. If-Match carries the row version this run confirmed as its own, so a run that has been overtaken cannot overwrite the row.",
                       "inputs": {
                         "method": "PATCH",
                         "uri": "@{parameters('ledger_table_url')}(PartitionKey='@{triggerBody()?['workspaceId']}',RowKey='@{triggerBody()?['correlationId']}')",
@@ -429,7 +430,9 @@
                           "SyncedStatus": "@{triggerBody()?['incident']?['properties']?['status']}",
                           "SyncedSeverity": "@{triggerBody()?['incident']?['properties']?['severity']}",
                           "SyncedOwner": "@{coalesce(triggerBody()?['incident']?['properties']?['owner']?['userPrincipalName'], triggerBody()?['incident']?['properties']?['owner']?['assignedTo'], '')}",
-                          "SyncedAlertCount": "@{coalesce(triggerBody()?['incident']?['properties']?['additionalData']?['alertsCount'], 0)}"
+                          "SyncedAlertCount": "@{coalesce(triggerBody()?['incident']?['properties']?['additionalData']?['alertsCount'], 0)}",
+                          "SyncedAlertIds": "@{string(take(union(body('Select_-_Alert_keys'), json('[]')), ${told_limit}))}",
+                          "SyncedEntityKeys": "@{string(take(union(body('Select_-_Entity_keys'), json('[]')), ${told_limit}))}"
                         },
                         "authentication": {
                           "type": "ManagedServiceIdentity",

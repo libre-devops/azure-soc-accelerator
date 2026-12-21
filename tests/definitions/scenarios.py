@@ -377,6 +377,21 @@ def section(run, heading):
 # Every ticket ends with its alerts: each one's name, product, severity and time, then the incident's
 # link in the Defender portal when it has one. The product's own sections come first.
 ALERTS = [f"Unfamiliar sign-in properties ({PRODUCT}, High, 2026-01-09T21:58:00Z)", f"Atypical travel ({PRODUCT}, Medium, 2026-01-09T21:59:00Z)", f"In the Microsoft Defender portal: {DEFENDER}"]
+SAFE_ACCOUNT = "alex | alex[@]example[.]com | object id aaaaaaaa-0000-0000-0000-000000000001"
+
+# What the ledger keeps of the alerts and entities a ticket has been told of: one key each. These
+# alerts carry no id, so each is keyed by its name, product and time; an entity is keyed by its kind
+# and what identifies it. The responder records them from the payload it raised the ticket from,
+# and sync names only what is not among them.
+ALERT_KEYS = [f"unfamiliar sign-in properties|{PRODUCT.lower()}|2026-01-09t21:58:00z", f"atypical travel|{PRODUCT.lower()}|2026-01-09t21:59:00z"]
+ENTITY_KEYS = ["account:alex@example.com", "ip:203.0.113.7", "url:http://bad.example.net/login", "host:pc01.example.com"]
+
+
+def told(run, action):
+    """The alert and entity keys an action wrote to the ledger row, read back as lists."""
+    written = run.body(action)
+    return json.loads(written["SyncedAlertIds"]), json.loads(written["SyncedEntityKeys"])
+
 
 scenario("identity: takes the incident, raises the ticket and records it", "responder-identity", ENVELOPE, RAISED, "Succeeded", [
     ("the take is conditional on the version the dispatcher confirmed", lambda run: same(run.sent("HTTP_-_Take_incident")["headers"]["If-Match"], ETAG)),
@@ -385,14 +400,15 @@ scenario("identity: takes the incident, raises the ticket and records it", "resp
     ("facts", lambda run: same({fact["name"]: fact["value"] for fact in run.gave("Compose_-_Ticket")["facts"]},
         {"Incident number": "7001", "Microsoft Sentinel incident number": "42", "Severity": "High", "Status": "New", "Created (UTC)": "2026-01-09T22:00:00Z",
          "Products": PRODUCT, "Tactics": "InitialAccess", "Owner": "Unassigned", "Correlation id": CID})),
-    ("sections", lambda run: same(sections(run), [
-        ("Accounts", [ACCOUNT]),
-        ("IP addresses", ["203.0.113.7"]),
+    ("sections, with sign-in names and addresses made safe", lambda run: same(sections(run), [
+        ("Accounts", [SAFE_ACCOUNT]),
+        ("IP addresses (made safe)", ["203[.]0[.]113[.]7"]),
         ("Alerts", ALERTS)])),
     ("no destination: the ticket goes where new tickets go", lambda run: same(run.body("Workflow_-_Open_ticket")["destination"], "")),
     ("the ledger write is conditional on the version this run confirmed", lambda run: same(run.sent("HTTP_-_Record_ticket_on_ledger")["headers"]["If-Match"], 'W/"h1"')),
     ("ledger", lambda run: same({key: run.body("HTTP_-_Record_ticket_on_ledger")[key] for key in ("State", "TicketDestination", "TicketId", "TicketNumber", "SyncedStatus", "SyncedSeverity", "SyncedOwner", "SyncedAlertCount")},
         {"State": "open", "TicketDestination": "", "TicketId": "9f3c", "TicketNumber": "SIR0010042", "SyncedStatus": "New", "SyncedSeverity": "High", "SyncedOwner": "", "SyncedAlertCount": "2"})),
+    ("the ledger keeps the alerts and entities the ticket was raised with, in the same write", lambda run: same(told(run, "HTTP_-_Record_ticket_on_ledger"), (ALERT_KEYS, ENTITY_KEYS))),
     ("opened row", lambda run: same({key: run.body("HTTP_-_Record_opened")[0][key] for key in ("Stage", "Decision", "Responder", "TicketSystem", "TicketNumber", "Detail")},
         {"Stage": "opened", "Decision": "open", "Responder": "identity", "TicketSystem": "servicenow", "TicketNumber": "SIR0010042", "Detail": ""})),
     ("comment", lambda run: starts(run.body("HTTP_-_Comment_on_incident")["properties"]["message"], "Ticket SIR0010042 (servicenow) holds this incident: https://example.service-now.com/")),
@@ -410,8 +426,13 @@ scenario("email: web addresses made safe to read", "responder-email", ENVELOPE, 
     ("sections", lambda run: same(sections(run)[:-1], [("URLs (made safe)", ["hxxp://bad[.]example[.]net/login"])])),
 ])
 
-scenario("cloud: accounts and addresses", "responder-cloud", ENVELOPE, RAISED, "Succeeded", [
-    ("sections", lambda run: same(headings(run), ["Accounts", "IP addresses", "Alerts"])),
+scenario("cloud: accounts and addresses, made safe", "responder-cloud", ENVELOPE, RAISED, "Succeeded", [
+    ("sections", lambda run: same(sections(run)[:-1], [("Accounts", [SAFE_ACCOUNT]), ("IP addresses (made safe)", ["203[.]0[.]113[.]7"])])),
+])
+
+scenario("an IPv6 address and an account with no sign-in name are made safe too", "responder-identity",
+    envelope(relatedEntities=[{"kind": "Ip", "properties": {"address": "2001:db8::7"}}, {"kind": "Account", "properties": {"accountName": "svc.backup", "friendlyName": "svc.backup"}}]), RAISED, "Succeeded", [
+    ("sections", lambda run: same(sections(run)[:-1], [("Accounts", ["svc.backup"]), ("IP addresses (made safe)", ["2001[:]db8[:][:]7"])])),
 ])
 
 scenario("a sparse incident still gets a ticket, with Sentinel's own number and link", "responder-identity",
@@ -421,6 +442,7 @@ scenario("a sparse incident still gets a ticket, with Sentinel's own number and 
     ("summary", lambda run: same(run.gave("Compose_-_Ticket")["summary"], "No description came with the incident, and no alerts.")),
     ("sections", lambda run: same(run.gave("Compose_-_Ticket")["sections"], [])),
     ("alert count", lambda run: same(run.body("HTTP_-_Record_ticket_on_ledger")["SyncedAlertCount"], "0")),
+    ("told of nothing, and the lists still kept, so sync names whatever arrives", lambda run: same(told(run, "HTTP_-_Record_ticket_on_ledger"), ([], []))),
 ])
 
 scenario("a payload with the Defender link at the top of the incident's properties: the link is still found", "responder-identity",
@@ -437,6 +459,7 @@ scenario("more than 30 alerts: 30 listed, the rest counted, then the Defender li
     envelope(alerts=FORTY, additionalData={"alertsCount": 40, "alertProductNames": [PRODUCT], "providerIncidentUrl": DEFENDER}), RAISED, "Succeeded", [
     ("lines", lambda run: same(section(run, "Alerts"),
         [f"Alert {i} ({PRODUCT}, Low, 2026-01-09T21:{i:02d}:00Z)" for i in range(1, 31)] + ["Not listed here: 10 more, of 40 in all.", f"In the Microsoft Defender portal: {DEFENDER}"])),
+    ("the ledger keeps every alert by its own id, the ten not listed too", lambda run: same(told(run, "HTTP_-_Record_ticket_on_ledger")[0], [str(i) for i in range(1, 41)])),
 ])
 
 scenario("Sentinel counts more alerts than came with the incident: those are counted as not listed", "responder-identity",
@@ -857,7 +880,11 @@ scenario("with ServiceNow for new tickets: a failed open keeps the platform's re
 # Sync --------------------------------------------------------------------------------------------
 
 SYNC = {key: value for key, value in ENVELOPE.items() if key != "ledgerEtag"} | {"decision": "sync"}
-LEDGER = dict(State="open", TicketSystem="servicenow", TicketId="9f3c", TicketNumber="SIR0010042", TicketUrl="https://x", SyncedStatus="New", SyncedSeverity="High", SyncedOwner="", SyncedAlertCount="2")
+# The ledger row as the responder leaves it, told of the incident's alerts and entities. OLDER is a
+# row written before the ledger kept those lists.
+LEDGER = dict(State="open", TicketSystem="servicenow", TicketId="9f3c", TicketNumber="SIR0010042", TicketUrl="https://x", SyncedStatus="New", SyncedSeverity="High", SyncedOwner="", SyncedAlertCount="2",
+              SyncedAlertIds=json.dumps(ALERT_KEYS), SyncedEntityKeys=json.dumps(ENTITY_KEYS))
+OLDER = {key: value for key, value in LEDGER.items() if key not in ("SyncedAlertIds", "SyncedEntityKeys")}
 TOLD = {"Workflow_-_Ticket_servicenow": ok(200, TICKET), "HTTP_-_Record_sync_on_ledger": ok(204), "HTTP_-_Record_synced": ok(204)}
 
 
@@ -921,11 +948,123 @@ scenario("nothing the ticket shows has changed: skipped, and the ticket system i
     {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), "HTTP_-_Record_nothing_to_tell": ok(204)}, "Succeeded", [
     ("no call", lambda run: idle(run, "Workflow_-_Ticket_servicenow")),
     ("row", lambda run: same((run.body("HTTP_-_Record_nothing_to_tell")[0]["Stage"], run.body("HTTP_-_Record_nothing_to_tell")[0]["Detail"]), ("skipped", "Nothing changed that the ticket shows"))),
+    ("the ledger is not written", lambda run: idle(run, "HTTP_-_Record_told_on_ledger")),
 ])
 
 scenario("an alert was added: a note", "sync", changed(additionalData={"alertsCount": 3}),
     {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), **TOLD}, "Succeeded", [
     ("note", lambda run: same(run.gave("Compose_-_Request")["note"], "The incident changed.\n- Alerts: 2 to 3")),
+])
+
+# Microsoft Sentinel adds alerts and entities to an incident after its ticket has opened. Sync names
+# on the ticket each one it has not been told of, made safe to read as the ticket's sections are,
+# and keeps their keys on the ledger row so none is named twice.
+LATE_ALERT = {"id": f"{ARM}/alerts/B2C3", "name": "B2C3", "properties": {"systemAlertId": "B2C3", "alertDisplayName": "Suspicious inbox forwarding rule", "productName": "Microsoft Defender for Office 365", "severity": "Medium"}}
+LATE_ENTITIES = [
+    ({"kind": "Account", "properties": {"accountName": "sam", "upnSuffix": "example.org", "aadUserId": "aaaaaaaa-0000-0000-0000-000000000002", "friendlyName": "sam"}},
+     "account:sam@example.org", "New account: sam | sam[@]example[.]org | object id aaaaaaaa-0000-0000-0000-000000000002"),
+    ({"kind": "Host", "properties": {"hostName": "pc02", "dnsDomain": "example.com", "friendlyName": "pc02"}}, "host:pc02.example.com", "New device: pc02 | pc02[.]example[.]com"),
+    ({"kind": "Ip", "properties": {"address": "2001:db8::7"}}, "ip:2001:db8::7", "New IP address: 2001[:]db8[:][:]7"),
+    ({"kind": "Url", "properties": {"url": "https://bad.example.net/x"}}, "url:https://bad.example.net/x", "New URL: hxxps://bad[.]example[.]net/x"),
+    ({"kind": "DnsResolution", "properties": {"domainName": "bad.example.net"}}, "dnsresolution:bad.example.net", "New domain: bad[.]example[.]net"),
+    ({"kind": "Mailbox", "properties": {"mailboxPrimaryAddress": "sam@example.org"}}, "mailbox:sam@example.org", "New mailbox: sam[@]example[.]org"),
+    ({"kind": "MailMessage", "properties": {"sender": "alex@example.com", "recipient": "sam@example.org", "subject": "Figures, see http://share.example.org", "deliveryAction": "Delivered"}},
+     "mailmessage:alex@example.com|sam@example.org|figures, see http://share.example.org",
+     "New mail message: From alex[@]example[.]com to sam[@]example[.]org | Figures, see hxxp://share.example.org | Delivered"),
+    ({"kind": "File", "properties": {"fileName": "payload.exe", "directory": "C:\\Users\\alex\\Downloads", "friendlyName": "payload.exe"}},
+     "file:c:/users/alex/downloads|payload.exe", "New file: payload.exe | C:\\Users\\alex\\Downloads"),
+    ({"kind": "FileHash", "properties": {"algorithm": "SHA256", "hashValue": "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855"}},
+     "filehash:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "New file hash: SHA256: E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855"),
+    ({"kind": "CloudApplication", "properties": {"appId": 20892, "appName": "Microsoft SharePoint Online"}}, "cloudapplication:20892", "New cloud application: Microsoft SharePoint Online"),
+    ({"kind": "RegistryValue", "properties": {"friendlyName": "Run value pointing at http://bad.example.net as alex@example.com"}},
+     "registryvalue:run value pointing at http://bad.example.net as alex@example.com", "New entity (RegistryValue): Run value pointing at hxxp://bad.example.net as alex[@]example.com"),
+]
+# The entities the ticket was raised with, sent again in another order and with a domain in capitals:
+# the same entities, so none is named.
+AGAIN = list(reversed(INCIDENT["properties"]["relatedEntities"][:3])) + [{"kind": "Host", "properties": {"hostName": "PC01", "dnsDomain": "Example.COM", "friendlyName": "PC01"}}]
+
+
+def late(*entities, alerts=None, count=3, **properties):
+    """The incident with the alert that arrived late, and these entities after the ones it was raised with."""
+    return changed(alerts=INCIDENT["properties"]["alerts"] + ([LATE_ALERT] if alerts is None else alerts), relatedEntities=AGAIN + [entity for entity, _, _ in entities],
+                   additionalData={"alertsCount": count}, **properties)
+
+
+scenario("alerts and entities that arrived after the ticket opened: each named once, made safe, and kept on the ledger", "sync", late(*LATE_ENTITIES),
+    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), **TOLD}, "Succeeded", [
+    ("a note", lambda run: same(run.gave("Compose_-_Request")["operation"], "note")),
+    ("the note names each, alerts first", lambda run: same(run.gave("Compose_-_Request")["note"].split("\n"),
+        ["The incident changed.", "- Alerts: 2 to 3", "- New alert: Suspicious inbox forwarding rule (Microsoft Defender for Office 365, Medium)"] + [f"- {line}" for _, _, line in LATE_ENTITIES])),
+    ("the ledger keeps them all, in the same write as the values", lambda run: same(told(run, "HTTP_-_Record_sync_on_ledger"),
+        (ALERT_KEYS + ["b2c3"], [ENTITY_KEYS[2], ENTITY_KEYS[1], ENTITY_KEYS[0], ENTITY_KEYS[3]] + [key for _, key, _ in LATE_ENTITIES]))),
+    ("the ledger write updates only a row that is there", lambda run: same(run.sent("HTTP_-_Record_sync_on_ledger")["headers"]["If-Match"], "*")),
+    ("row", lambda run: same((run.body("HTTP_-_Record_synced")[0]["Stage"], run.body("HTTP_-_Record_synced")[0]["Detail"]),
+        ("noted", f"Alerts: 2 to 3; New alerts: 1, new entities: {len(LATE_ENTITIES)}"))),
+])
+
+scenario("only an entity arrived: a note that names it, and nothing else", "sync", late(LATE_ENTITIES[3], alerts=[], count=2),
+    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), **TOLD}, "Succeeded", [
+    ("note", lambda run: same(run.gave("Compose_-_Request")["note"], "The incident changed.\n- New URL: hxxps://bad[.]example[.]net/x")),
+    ("row", lambda run: same(run.body("HTTP_-_Record_synced")[0]["Detail"], "New alerts: 0, new entities: 1")),
+])
+
+scenario("the same alerts and entities sent again, reordered and in other capitals: nothing is named", "sync", late(alerts=[], count=2),
+    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), "HTTP_-_Record_nothing_to_tell": ok(204)}, "Succeeded", [
+    ("nothing to tell", lambda run: same(run.gave("Compose_-_Operation"), "none")),
+    ("no call", lambda run: idle(run, "Workflow_-_Ticket_servicenow")),
+    ("the ledger is not written", lambda run: idle(run, "HTTP_-_Record_told_on_ledger")),
+])
+
+scenario("a ticket raised with no entities: the first entities to arrive are named", "sync", late(LATE_ENTITIES[2], alerts=[], count=2),
+    {"HTTP_-_Read_ledger_row": rows(row(**{**LEDGER, "SyncedEntityKeys": "[]"})), **TOLD}, "Succeeded", [
+    ("note", lambda run: same(run.gave("Compose_-_Request")["note"].split("\n"), ["The incident changed.",
+        "- New URL: hxxp://bad[.]example[.]net/login", "- New IP address: 203[.]0[.]113[.]7", "- New account: alex | alex[@]example[.]com | object id aaaaaaaa-0000-0000-0000-000000000001",
+        "- New device: PC01 | PC01[.]Example[.]COM", "- New IP address: 2001[:]db8[:][:]7"])),
+])
+
+THIRTY_FIVE = [{"id": f"{ARM}/alerts/late-{i}", "properties": {"alertDisplayName": f"Late alert {i}", "severity": "Low", "productName": PRODUCT}} for i in range(1, 36)]
+
+scenario("more than 30 new: 30 named, alerts first, and the rest counted", "sync", late(*LATE_ENTITIES[:3], alerts=THIRTY_FIVE, count=37),
+    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), **TOLD}, "Succeeded", [
+    ("note", lambda run: same(run.gave("Compose_-_Request")["note"].split("\n"),
+        ["The incident changed.", "- Alerts: 2 to 37"] + [f"- New alert: Late alert {i} ({PRODUCT}, Low)" for i in range(1, 31)] + ["- and 8 more"])),
+    ("every one is kept on the ledger, named or counted", lambda run: same(len(told(run, "HTTP_-_Record_sync_on_ledger")[0]), 37)),
+    ("row", lambda run: same(run.body("HTTP_-_Record_synced")[0]["Detail"], "Alerts: 2 to 37; New alerts: 35, new entities: 3")),
+])
+
+MANY = [{"id": f"{ARM}/alerts/{i}", "properties": {"alertDisplayName": f"Alert {i}", "severity": "Low", "productName": PRODUCT}} for i in range(1, 202)]
+
+scenario("more alerts than the ledger keeps: none is named, rather than the same ones at every sync", "sync", late(alerts=MANY[2:], count=201),
+    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), **TOLD}, "Succeeded", [
+    ("only the count is told", lambda run: same(run.gave("Compose_-_Request")["note"], "The incident changed.\n- Alerts: 2 to 201")),
+    ("the ledger keeps the first 200", lambda run: same(told(run, "HTTP_-_Record_sync_on_ledger")[0], ALERT_KEYS + [str(i) for i in range(3, 201)])),
+])
+
+scenario("a row from before the ledger kept them: what is there now is recorded, and nothing is named", "sync", changed(status="Active", relatedEntities=AGAIN + [LATE_ENTITIES[3][0]]),
+    {"HTTP_-_Read_ledger_row": rows(row(**OLDER)), **TOLD}, "Succeeded", [
+    ("the note is the change alone", lambda run: same(run.gave("Compose_-_Request")["note"], "The incident changed.\n- Status: New to Active")),
+    ("recorded", lambda run: same(told(run, "HTTP_-_Record_sync_on_ledger"), (ALERT_KEYS, [ENTITY_KEYS[2], ENTITY_KEYS[1], ENTITY_KEYS[0], ENTITY_KEYS[3], "url:https://bad.example.net/x"]))),
+    ("row", lambda run: same(run.body("HTTP_-_Record_synced")[0]["Detail"], "Status: New to Active")),
+])
+
+scenario("a row from before the ledger kept them, and nothing changed: recorded with nothing said", "sync", changed(),
+    {"HTTP_-_Read_ledger_row": rows(row(**OLDER)), "HTTP_-_Record_nothing_to_tell": ok(204), "HTTP_-_Record_told_on_ledger": ok(204)}, "Succeeded", [
+    ("no call", lambda run: idle(run, "Workflow_-_Ticket_servicenow")),
+    ("skipped", lambda run: same(run.body("HTTP_-_Record_nothing_to_tell")[0]["Stage"], "skipped")),
+    ("recorded", lambda run: same(told(run, "HTTP_-_Record_told_on_ledger"), (ALERT_KEYS, ENTITY_KEYS))),
+    ("only a row that is there is written", lambda run: same(run.sent("HTTP_-_Record_told_on_ledger")["headers"]["If-Match"], "*")),
+])
+
+scenario("a close names nothing, so what arrived stays untold on the ledger", "sync", late(*LATE_ENTITIES[:2], alerts=[], count=2, status="Closed", classification="TruePositive"),
+    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), **TOLD}, "Succeeded", [
+    ("closed", lambda run: same(run.gave("Compose_-_Request")["operation"], "close")),
+    ("the lists are as they were", lambda run: same(told(run, "HTTP_-_Record_sync_on_ledger"), (ALERT_KEYS, ENTITY_KEYS))),
+    ("row", lambda run: same((run.body("HTTP_-_Record_synced")[0]["Stage"], run.body("HTTP_-_Record_synced")[0]["Detail"]), ("closed", "Status: New to Closed"))),
+])
+
+scenario("a close of a row from before the ledger kept them: what is there now is recorded", "sync", changed(status="Closed", classification="TruePositive"),
+    {"HTTP_-_Read_ledger_row": rows(row(**OLDER)), **TOLD}, "Succeeded", [
+    ("recorded", lambda run: same(told(run, "HTTP_-_Record_sync_on_ledger"), (ALERT_KEYS, ENTITY_KEYS))),
 ])
 
 scenario("a ticket raised in Jira is told through Jira's ticket Logic App, whichever system new tickets go to", "sync", changed(status="Active"),
@@ -1028,6 +1167,68 @@ scenario("one incident cannot be driven: the others still are, and the run fails
     {"HTTP_-_Find_incidents": ok(200, {"tables": [{"rows": [[found(7, "x")], [found(8, "y")]]}]}), "HTTP_-_Run_dispatcher": [refused(404), ok(204)], "HTTP_-_Record_failure": ok(204)}, "Failed", [
     ("what failed", lambda run: starts(run.body("HTTP_-_Record_failure")[0]["Detail"], "For_each_-_Incident failed")),
 ])
+
+# Watch -------------------------------------------------------------------------------------------
+#
+# Watch runs a new ticket's incident through the dispatcher again a set number of minutes after the
+# ticket opened, so sync can name what arrived since. It decides nothing, writes no row and never
+# reads the ledger: its query's answer is all it acts on, and a failed run is its only record.
+
+
+def opened(number, minutes):
+    return json.dumps({"correlationId": f"{number:08d}-0000-0000-0000-000000000000", "minutesSinceOpened": minutes})
+
+
+scenario("two incidents whose tickets opened a while ago (one value sent as text, one as an object): each run through the dispatcher, and nothing written", "watch", None,
+    {"HTTP_-_Find_incidents": ok(200, {"tables": [{"name": "PrimaryResult", "rows": [[opened(7, 5)], [json.loads(opened(8, 35))]]}]}), "HTTP_-_Run_dispatcher": ok(204)}, "Succeeded", [
+    ("each incident's playbook run is asked for", lambda run: same(run.sent("HTTP_-_Run_dispatcher")["uri"].split("/providers/Microsoft.SecurityInsights/")[1].split("?")[0],
+        "incidents/00000008-0000-0000-0000-000000000000/runPlaybook")),
+    ("the playbook is the dispatcher, in this tenant", lambda run: same((run.body("HTTP_-_Run_dispatcher")["logicAppsResourceId"].rsplit("/", 1)[1], bool(run.body("HTTP_-_Run_dispatcher")["tenantId"])),
+        ("logic-ldo-uks-dev-dispatcher", True))),
+    ("as watch's own identity, to Azure Resource Manager", lambda run: same(run.sent("HTTP_-_Run_dispatcher")["authentication"], {"type": "ManagedServiceIdentity", "audience": "https://management.azure.com/"})),
+    ("its only calls: the query and the playbook runs", lambda run: same(called(run), ["HTTP_-_Find_incidents", "HTTP_-_Run_dispatcher"])),
+    ("no fault", lambda run: same(run.gave("Compose_-_Run_result"), "ok")),
+])
+
+scenario("the query is sent to the workspace, as watch's own identity", "watch", None,
+    {"HTTP_-_Find_incidents": ok(200, {"tables": [{"rows": []}]})}, "Succeeded", [
+    ("the query", lambda run: starts(run.body("HTTP_-_Find_incidents")["query"], "// Incidents whose ticket opened a set number of minutes ago")),
+    ("the deployment's offsets", lambda run: same("let Offsets = dynamic([5, 15, 35, 75]);" in run.body("HTTP_-_Find_incidents")["query"], True)),
+    ("the workspace", lambda run: starts(run.sent("HTTP_-_Find_incidents")["uri"], "https://api.loganalytics.io/v1/workspaces/")),
+    ("the audience", lambda run: same(run.sent("HTTP_-_Find_incidents")["authentication"]["audience"], "https://api.loganalytics.io")),
+])
+
+scenario("nothing found: nothing is run through, and the run succeeds", "watch", None,
+    {"HTTP_-_Find_incidents": ok(200, {"tables": [{"name": "PrimaryResult", "rows": []}]})}, "Succeeded", [
+    ("nothing run through", lambda run: idle(run, "HTTP_-_Run_dispatcher")),
+    ("its only call", lambda run: same(called(run), ["HTTP_-_Find_incidents"])),
+])
+
+scenario("the query fails (403): the run fails, and nothing is run through", "watch", None,
+    {"HTTP_-_Find_incidents": refused(403, {"error": {"code": "InsufficientAccessError"}})}, "Failed", [
+    ("nothing run through", lambda run: idle(run, "HTTP_-_Run_dispatcher")),
+    ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "HTTP_-_Find_incidents failed (403): ")),
+    ("no row and no comment: watch has no one incident", lambda run: idle(run, "HTTP_-_Record_failure")),
+    ("the run's error", lambda run: same(run.sent("Terminate_-_Run_failed")["runError"]["code"], "WatchFailed")),
+], exit=True)
+
+scenario("an answer with an error beside its table: the run fails, and nothing is run through on part of an answer", "watch", None,
+    {"HTTP_-_Find_incidents": ok(200, {"tables": [{"rows": [[opened(7, 5)]]}], "error": {"code": "PartialError", "message": "Query result was truncated"}})}, "Failed", [
+    ("nothing run through", lambda run: idle(run, "HTTP_-_Run_dispatcher")),
+    ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "The query answered without a whole table: ")),
+], exit=True)
+
+scenario("an answer with no table: the run fails, rather than read as nothing to do", "watch", None,
+    {"HTTP_-_Find_incidents": ok(200, {})}, "Failed", [
+    ("nothing run through", lambda run: idle(run, "HTTP_-_Run_dispatcher")),
+    ("what failed", lambda run: same(run.gave("Compose_-_Failure_detail"), "The query answered without a whole table: no table came back")),
+], exit=True)
+
+scenario("one incident cannot be run through: the others still are, and the run fails", "watch", None,
+    {"HTTP_-_Find_incidents": ok(200, {"tables": [{"rows": [[opened(7, 5)], [opened(8, 15)]]}]}), "HTTP_-_Run_dispatcher": [refused(404), ok(204)]}, "Failed", [
+    ("both tried", lambda run: same(run.sent("HTTP_-_Run_dispatcher")["uri"].split("/incidents/")[1].split("/")[0], "00000008-0000-0000-0000-000000000000")),
+    ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "For_each_-_Incident failed")),
+], exit=True)
 
 # Intake ------------------------------------------------------------------------------------------
 

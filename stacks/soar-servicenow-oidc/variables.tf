@@ -1,5 +1,5 @@
 variable "automation_rule_order" {
-  description = "Where the three ticket automation rules run among the workspace's automation rules: they take this number and the two after it. Lower runs first. Unset means 100."
+  description = "Where the four ticket automation rules run among the workspace's automation rules: they take this number and the three after it. Lower runs first. Unset means 100."
   type        = number
   default     = null
 }
@@ -56,6 +56,12 @@ variable "incident_table_name" {
   description = "Name of the custom log table the Logic Apps write incident rows to, as 01-platform created it."
   type        = string
   default     = "SocIncidents_CL"
+}
+
+variable "intake_allowed_caller_ips" {
+  description = "Address ranges allowed to call intake's trigger. Empty (the default) leaves it open to any address, with the signed callback URL as the gate: Azure Monitor's action groups call from the ActionGroup service tag, which is global and long."
+  type        = list(string)
+  default     = []
 }
 
 variable "ledger_table_name" {
@@ -278,4 +284,22 @@ variable "ticket_identity_isolation_scope" {
   description = "Where the ticket identity can be assigned. Unset means Regional, which keeps it to resources in its own region and to global ones; None lifts that."
   type        = string
   default     = null
+}
+
+variable "watch" {
+  description = <<-EOT
+    Settings for watch, the timer that runs a new ticket's incident through the dispatcher again a
+    set number of minutes after the ticket opened, so the ticket is told of the alerts and entities
+    Microsoft Sentinel adds after it opens. Each one left unset takes the value in brackets.
+      enabled           Whether the timer runs (true).
+      interval_minutes  How often it runs (5).
+      offsets_minutes   How long after a ticket opened, in minutes, its incident is run through
+                        again: once for each ([5, 15, 35, 75]).
+  EOT
+  type = object({
+    enabled          = optional(bool)
+    interval_minutes = optional(number)
+    offsets_minutes  = optional(list(number))
+  })
+  default = {}
 }

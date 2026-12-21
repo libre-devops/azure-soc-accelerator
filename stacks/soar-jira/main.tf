@@ -46,7 +46,9 @@ module "soar" {
   ticket_destinations           = var.ticket_destinations
   claim_stale_minutes           = var.claim_stale_minutes
   sweep                         = var.sweep
+  watch                         = var.watch
   dispatcher_allowed_caller_ips = var.dispatcher_allowed_caller_ips
+  intake_allowed_caller_ips     = var.intake_allowed_caller_ips
   automation_rule_order         = var.automation_rule_order
   role_assignment_wait          = var.role_assignment_wait
 

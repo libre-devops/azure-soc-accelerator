@@ -131,6 +131,13 @@ module "workflows" {
     batch_size       = 20
   }
 
+  watch = {
+    enabled          = true
+    interval_minutes = 5
+    offsets_minutes  = [5, 15, 35, 75]
+    start_time       = "2026-01-01T00:00:00Z"
+  }
+
   tenant_id        = "00000000-0000-0000-0000-000000000000"
   workspace_arm_id = "${local.platform_rg_id}/providers/Microsoft.OperationalInsights/workspaces/log-ldo-uks-dev-001"
   workspace_guid   = "00000000-0000-0000-0000-000000000000"

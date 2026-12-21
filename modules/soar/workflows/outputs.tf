@@ -16,7 +16,7 @@ output "ids" {
 }
 
 output "names" {
-  description = "The workflow names: the dispatcher, intake, sync, sweep, a map of responder key to name and a map of ticket system to name."
+  description = "The workflow names: the dispatcher, intake, sync, sweep, watch, a map of responder key to name and a map of ticket system to name."
   value       = local.names
 }
 
@@ -29,6 +29,18 @@ output "sweep_query" {
       for line in ["let Lookback = ", "let Grace = ", "let Batch = "] : strcontains(local.sweep_query_file, line)
     ])
     error_message = "queries/sweep.kql must keep its three let lines (Lookback, Grace and Batch): the deployment's values are written into them."
+  }
+}
+
+output "watch_query" {
+  description = "Watch's query as deployed, with the deployment's offsets, interval, timer start and lookback in place."
+  value       = local.watch_query
+
+  precondition {
+    condition = alltrue([
+      for line in ["let Offsets = ", "let Interval = ", "let Anchor = ", "let Lookback = "] : strcontains(local.watch_query_file, line)
+    ])
+    error_message = "queries/watch.kql must keep its four let lines (Offsets, Interval, Anchor and Lookback): the deployment's values are written into them."
   }
 }
 

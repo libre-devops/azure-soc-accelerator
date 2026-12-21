@@ -44,6 +44,6 @@ output "workflow_ids" {
 }
 
 output "workflow_names" {
-  description = "The Logic App names: the dispatcher, sync, sweep, a map of responder key to name and a map of ticket system to name."
+  description = "The Logic App names: the dispatcher, intake, sync, sweep, watch, a map of responder key to name and a map of ticket system to name."
   value       = module.soar.workflow_names
 }

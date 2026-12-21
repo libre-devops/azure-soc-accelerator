@@ -16,6 +16,7 @@ locals {
     intake     = "${var.name_prefix}-intake"
     sync       = "${var.name_prefix}-sync"
     sweep      = "${var.name_prefix}-sweep"
+    watch      = "${var.name_prefix}-watch"
     responders = { for k in keys(var.responders) : k => "${var.name_prefix}-responder-${k}" }
     tickets    = { for k in keys(local.ticket_settings) : k => "${var.name_prefix}-ticket-${k}" }
   }
@@ -66,6 +67,14 @@ locals {
   # Only another Logic App in this subscription's region may call these triggers: an empty list of
   # caller addresses is how the platform spells that.
   called_by_logic_apps_only = { trigger = { allowed_ips = [] } }
+
+  # The alerts and entities a ticket has been told of. A responder records their keys on the ledger
+  # when it raises a ticket, and sync when it tells one, so both take the steps that key them from
+  # this one file and can never key an alert or an entity differently. Each list keeps at most
+  # told_limit keys: a key is at most 100 characters, so a full list is about 20,000 characters,
+  # well inside the 64 KiB (32,768 characters) a table property holds.
+  told_fragment = "${path.module}/templates/fragments/alerts-and-entities.json.tftpl"
+  told_limit    = 200
 }
 
 # Dispatcher --------------------------------------------------------------------------------------
@@ -123,6 +132,8 @@ locals {
       ticket_workflow_id     = local.ids.tickets[local.responder_systems[k]]
       ticket_open_retried    = local.ticket_open[local.responder_systems[k]].retried
       ticket_open_retry_note = local.ticket_open[local.responder_systems[k]].note
+      told_actions           = templatefile(local.told_fragment, { run_after = "Filter_-_Sections_with_lines" })
+      told_limit             = local.told_limit
     }
   }
   responder_calls = {
@@ -149,6 +160,8 @@ locals {
   sync_template = "${path.module}/templates/sync.json.tftpl"
   sync_tokens = {
     ticket_systems = [for k in sort(keys(local.ids.tickets)) : { key = k, workflow_id = local.ids.tickets[k] }]
+    told_actions   = templatefile(local.told_fragment, { run_after = "Select_-_Change_lines" })
+    told_limit     = local.told_limit
   }
   sync_calls = distinct(flatten(regexall(local.call_pattern, templatefile(local.sync_template, merge(local.sync_tokens, local.no_failure)))))
   sync_definition = templatefile(local.sync_template, merge(local.sync_tokens, {
@@ -269,6 +282,50 @@ locals {
   })
 }
 
+# Watch -------------------------------------------------------------------------------------------
+
+locals {
+  # The query file runs as it stands, with its own defaults in four let lines, which are swapped here
+  # for the deployment's values. Anchor is half an interval before the timer's start, so each run
+  # falls in the middle of the window of time the query reads it as (see the query). Lookback is the
+  # longest offset and one interval, with an hour more for a row slow to reach the workspace.
+  watch_query_file = file("${path.module}/queries/watch.kql")
+  watch_anchor     = timeadd(var.watch.start_time, "-${var.watch.interval_minutes * 30}s")
+  watch_lookback   = max(var.watch.offsets_minutes...) + var.watch.interval_minutes + 60
+  watch_query = replace(replace(replace(replace(local.watch_query_file,
+    "/let Offsets = [^;]+;/", "let Offsets = dynamic([${join(", ", var.watch.offsets_minutes)}]);"),
+    "/let Interval = [^;]+;/", "let Interval = ${var.watch.interval_minutes}m;"),
+    "/let Anchor = [^;]+;/", "let Anchor = datetime(${local.watch_anchor});"),
+  "/let Lookback = [^;]+;/", "let Lookback = ${local.watch_lookback}m;")
+
+  watch_template = "${path.module}/templates/watch.json.tftpl"
+  watch_tokens = {
+    interval_minutes = var.watch.interval_minutes
+    start_time       = var.watch.start_time
+  }
+  # The call inside the loop is left out of the calls the failure exit reads, as the sweep leaves it
+  # out: read from outside its loop it would give one run of the loop, not all of them. A run that
+  # fails there fails the loop, which the exit names from the scope's own result instead.
+  watch_calls = [
+    for call in distinct(flatten(regexall(local.call_pattern, templatefile(local.watch_template, merge(local.watch_tokens, local.no_failure))))) :
+    call if call != "HTTP_-_Run_dispatcher"
+  ]
+
+  # Watch has no one incident: like intake's, its failure exit writes no row and comments on nothing,
+  # and a failed run is its record, which 03-observability alerts on.
+  watch_definition = templatefile(local.watch_template, merge(local.watch_tokens, {
+    failure_actions = templatefile("${path.module}/templates/fragments/failure.json.tftpl", {
+      scope          = "Scope_-_Watch"
+      calls          = local.watch_calls
+      incident       = null
+      decision       = null
+      responder      = null
+      comment_prefix = null
+      terminate_code = "WatchFailed"
+    })
+  }))
+}
+
 # Everything, in the form the workflow module takes -------------------------------------------------
 
 locals {
@@ -328,6 +385,21 @@ locals {
           dispatcher_workflow_id = { type = "String", value = local.ids.dispatcher }
           logs_ingestion_uri     = { type = "String", value = var.logs_ingestion_uri }
           query                  = { type = "String", value = local.sweep_query }
+          query_uri              = { type = "String", value = "https://api.loganalytics.io/v1/workspaces/${var.workspace_guid}/query" }
+          sentinel_api_version   = { type = "String", value = var.sentinel_api_version }
+          tenant_id              = { type = "String", value = var.tenant_id }
+          workspace_arm_id       = { type = "String", value = var.workspace_arm_id }
+        }
+      }
+
+      (local.names.watch) = {
+        title       = "Recurrence - watch: runs a new ticket's incident through the dispatcher again, so sync can name the alerts and entities that arrive after it opened"
+        definition  = local.watch_definition
+        enabled     = var.watch.enabled
+        deploy_tier = 0
+        parameters = {
+          dispatcher_workflow_id = { type = "String", value = local.ids.dispatcher }
+          query                  = { type = "String", value = local.watch_query }
           query_uri              = { type = "String", value = "https://api.loganalytics.io/v1/workspaces/${var.workspace_guid}/query" }
           sentinel_api_version   = { type = "String", value = var.sentinel_api_version }
           tenant_id              = { type = "String", value = var.tenant_id }

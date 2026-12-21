@@ -67,6 +67,7 @@ label and each tile opening its Logic App:
 | Responders | One for each product, each building the ticket for an incident the dispatcher has claimed. |
 | Ticket systems | One for each ticket system, opening, noting, closing and reopening its tickets. |
 | Sync | Carries an incident's changes to its ticket, and closes or reopens it. |
+| Watch | Sends a new ticket's incident through the dispatcher again a few times in its first hour or so, so the ticket is told of the alerts and entities Microsoft Sentinel adds after it opens. |
 | Sweep | Sends incidents whose ticket is missing or out of step through the dispatcher again. |
 | Intake | Raises a ticket for whatever posts to it: the SOC health alerts below, or any other caller. |
 | Other Logic Apps | A Logic App in the SOAR resource group whose name names none of the roles above. Normally absent. |
@@ -125,7 +126,7 @@ variable. "Ticket" says whether the alert also raises a ticket, or only emails (
 | --- | --- | --- | --- | --- |
 | An incident has no ticket | 1 | Yes | An open incident older than the grace period has no `opened` row. | Run `incidents-without-ticket.kql` to list them, then the journey query for each. No rows at all means the dispatcher never ran: check the "Sentinel could not run" alert and the automation rule. A `failed` row says which step broke. Raise the ticket by hand if the fix will take a while. |
 | A claim never finished | 2 | Yes | An incident's latest row is `claimed` or `dispatched` and older than the grace period. | Run `unfinished-claims.kql`, then the journey query: the last row names the Logic App and run. Open that run's history; if it failed, the "A Logic App run failed" alert has the error code. |
-| A Logic App run failed | 2 | Yes | A Logic App run ended Failed, TimedOut or Aborted, other than the runs that raise tickets for alerts. | Run `logic-app-failed-runs.kql`: it gives the workflow, run id, error code and correlation id. Open the run's history in the portal to see the failing action. |
+| A Logic App run failed | 2 | Yes | A Logic App run ended Failed, TimedOut or Aborted, other than the runs that raise tickets for alerts. Timer runs (the sweep and watch) are covered too: their correlation id is the run's own id. | Run `logic-app-failed-runs.kql`: it gives the workflow, run id, error code and correlation id. Open the run's history in the portal to see the failing action. A failed watch run writes no row: its run history is the only record. A ticket it missed is sent through again at its next offset. |
 | Sentinel could not run a playbook or rule | 1 | Yes | `SentinelHealth` recorded an automation rule run or playbook trigger that did not succeed. | Run `sentinel-health.kql`: `Reason` and `Description` say why, and name the automation rule or playbook to fix. An incident whose playbook never started will usually show under "An incident has no ticket" too. |
 | A ticket could not be raised | 1 | No | The `intake` Logic App, or a run it started for an alert (its correlation id starts `alert-`), ended Failed, TimedOut or Aborted. | Run `logic-app-failed-runs.kql` and open the run: a ticket system that refused or did not answer is the usual cause. The alert that asked for the ticket still emailed; raise that ticket by hand if the fix will take a while. |
 

@@ -1,0 +1,172 @@
+{
+  "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "dispatcher_workflow_id": {
+      "type": "String"
+    },
+    "query": {
+      "type": "String"
+    },
+    "query_uri": {
+      "type": "String"
+    },
+    "sentinel_api_version": {
+      "type": "String"
+    },
+    "tenant_id": {
+      "type": "String"
+    },
+    "workspace_arm_id": {
+      "type": "String"
+    }
+  },
+  "triggers": {
+    "Recurrence": {
+      "type": "Recurrence",
+      "description": "Watch follows each new ticket for its first hour or so. Microsoft Sentinel goes on adding alerts and entities to an incident after it raises it, often after the ticket is open, and no automation rule runs when only an entity arrives. On a timer, watch finds the incidents whose ticket opened a set number of minutes ago and runs each through the dispatcher again, which hands it to sync with the incident as it stands now, and sync names on the ticket whatever has arrived since it was last told. Watch decides nothing itself, writes no row and never reads the ledger. The start time is one interval after watch was first deployed: a timer with none fires as the workflow is created, before its identity has any role, and that first run is refused.",
+      "recurrence": {
+        "frequency": "Minute",
+        "interval": ${interval_minutes},
+        "startTime": "${start_time}"
+      }
+    }
+  },
+  "actions": {
+    "Initialize_variable_-_Fault": {
+      "type": "InitializeVariable",
+      "description": "Empty unless the work below finds something it cannot carry on from without any step failing: an answer from the query service that is not whole. The failure exit reads it, so that case fails the run like any other.",
+      "inputs": {
+        "variables": [
+          {
+            "name": "fault",
+            "type": "string",
+            "value": ""
+          }
+        ]
+      },
+      "runAfter": {}
+    },
+    "Scope_-_Watch": {
+      "type": "Scope",
+      "description": "All of watch's work, so the one failure exit below sees anything that goes wrong in it.",
+      "actions": {
+        "HTTP_-_Find_incidents": {
+          "type": "Http",
+          "description": "Runs watch's query in the Sentinel workspace: the incidents whose ticket opened about each set number of minutes ago and that are not closed. A failure here stops the run: a query that could not be run is never read as nothing to do.",
+          "inputs": {
+            "method": "POST",
+            "uri": "@parameters('query_uri')",
+            "headers": {
+              "Content-Type": "application/json"
+            },
+            "body": {
+              "query": "@parameters('query')"
+            },
+            "authentication": {
+              "type": "ManagedServiceIdentity",
+              "audience": "https://api.loganalytics.io"
+            }
+          },
+          "runAfter": {}
+        },
+        "Condition_-_Answer_not_whole": {
+          "type": "If",
+          "description": "The query service can answer 200 with part of an answer and an error beside it, or with no table at all. Only a whole answer is read. Anything else is handed to the failure exit, which fails the run, because an incident missing from the answer would be read as one with nothing to do.",
+          "expression": {
+            "or": [
+              {
+                "equals": [
+                  "@empty(coalesce(body('HTTP_-_Find_incidents')?['tables'], json('[]')))",
+                  true
+                ]
+              },
+              {
+                "equals": [
+                  "@equals(body('HTTP_-_Find_incidents')?['error'], null)",
+                  false
+                ]
+              }
+            ]
+          },
+          "actions": {
+            "Set_variable_-_Answer_not_whole": {
+              "type": "SetVariable",
+              "description": "Says what was wrong with the answer, for the failure exit, which fails the run. Nothing is run through again on part of an answer: the incidents step below reads no rows once this is set.",
+              "inputs": {
+                "name": "fault",
+                "value": "@{concat('The query answered without a whole table: ', take(string(coalesce(body('HTTP_-_Find_incidents')?['error'], 'no table came back')), 300))}"
+              },
+              "runAfter": {}
+            }
+          },
+          "else": {
+            "actions": {}
+          },
+          "runAfter": {
+            "HTTP_-_Find_incidents": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Select_-_Incidents": {
+          "type": "Select",
+          "description": "The incidents the query returned, or none when the answer was not whole. Each row holds one value, a bag of named fields, so nothing here depends on the order of the query's columns. The value is read as JSON whether the service sends it as text or as an object.",
+          "inputs": {
+            "from": "@if(empty(variables('fault')), coalesce(first(coalesce(body('HTTP_-_Find_incidents')?['tables'], json('[]')))?['rows'], json('[]')), json('[]'))",
+            "select": "@json(string(first(item())))"
+          },
+          "runAfter": {
+            "Condition_-_Answer_not_whole": [
+              "Succeeded"
+            ]
+          }
+        },
+        "For_each_-_Incident": {
+          "type": "Foreach",
+          "description": "Runs each incident through the dispatcher again, a few at a time. One incident that cannot be run does not stop the others, and fails the run once all have been tried.",
+          "foreach": "@body('Select_-_Incidents')",
+          "actions": {
+            "HTTP_-_Run_dispatcher": {
+              "type": "Http",
+              "description": "Asks Sentinel to run the dispatcher on the incident, exactly as an analyst running the playbook by hand would. The run carries the incident as it stands now, so the dispatcher finds its ticket on the ledger and hands it to sync, which names on the ticket the alerts and entities it has not been told of.",
+              "inputs": {
+                "method": "POST",
+                "uri": "https://management.azure.com@{parameters('workspace_arm_id')}/providers/Microsoft.SecurityInsights/incidents/@{items('For_each_-_Incident')?['correlationId']}/runPlaybook",
+                "queries": {
+                  "api-version": "@parameters('sentinel_api_version')"
+                },
+                "body": {
+                  "logicAppsResourceId": "@{parameters('dispatcher_workflow_id')}",
+                  "tenantId": "@{parameters('tenant_id')}"
+                },
+                "authentication": {
+                  "type": "ManagedServiceIdentity",
+                  "audience": "https://management.azure.com/"
+                }
+              },
+              "runAfter": {}
+            }
+          },
+          "runtimeConfiguration": {
+            "concurrency": {
+              "repetitions": 5
+            }
+          },
+          "runAfter": {
+            "Select_-_Incidents": [
+              "Succeeded"
+            ]
+          }
+        }
+      },
+      "runAfter": {
+        "Initialize_variable_-_Fault": [
+          "Succeeded"
+        ]
+      }
+    },
+${failure_actions}
+  },
+  "outputs": {}
+}

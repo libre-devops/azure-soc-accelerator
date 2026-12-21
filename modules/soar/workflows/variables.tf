@@ -72,7 +72,7 @@ variable "logs_ingestion_uri" {
 }
 
 variable "name_prefix" {
-  description = "What every Logic App name starts with, for example logic-ldo-uks-dev. The role is appended: -dispatcher, -intake, -responder-<key>, -ticket-<system>, -sync, -sweep."
+  description = "What every Logic App name starts with, for example logic-ldo-uks-dev. The role is appended: -dispatcher, -intake, -responder-<key>, -ticket-<system>, -sync, -sweep, -watch."
   type        = string
 }
 
@@ -208,7 +208,7 @@ variable "sweep" {
 }
 
 variable "tenant_id" {
-  description = "The tenant the Logic Apps are in, which the sweep names when it asks Microsoft Sentinel to run the dispatcher."
+  description = "The tenant the Logic Apps are in, which the sweep and watch name when they ask Microsoft Sentinel to run the dispatcher."
   type        = string
 }
 
@@ -264,12 +264,47 @@ variable "ticket_system" {
   }
 }
 
+variable "watch" {
+  description = <<-EOT
+    Settings for watch.
+      enabled           Whether watch's timer runs.
+      interval_minutes  How often it runs.
+      offsets_minutes   How long after an incident's ticket opened, in minutes, watch runs the
+                        incident through the dispatcher again: once for each.
+      start_time        When the timer first fires, as yyyy-MM-ddTHH:mm:ssZ. A timer with no start
+                        time fires the moment its workflow is created, before the workflow's own
+                        identity can have been given a role, so that run is refused. The query
+                        keeps time with it.
+  EOT
+  type = object({
+    enabled          = bool
+    interval_minutes = number
+    offsets_minutes  = list(number)
+    start_time       = string
+  })
+
+  validation {
+    condition     = can(regex("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$", var.watch.start_time))
+    error_message = "watch.start_time must be a UTC time with no fraction of a second, such as 2026-01-01T00:00:00Z: the form a Recurrence trigger takes without a time zone."
+  }
+
+  validation {
+    condition     = var.watch.interval_minutes >= 1 && var.watch.interval_minutes <= 60 && floor(var.watch.interval_minutes) == var.watch.interval_minutes
+    error_message = "watch.interval_minutes must be a whole number from 1 to 60."
+  }
+
+  validation {
+    condition     = length(var.watch.offsets_minutes) >= 1 && length(var.watch.offsets_minutes) <= 10 && length(distinct(var.watch.offsets_minutes)) == length(var.watch.offsets_minutes) && alltrue([for m in var.watch.offsets_minutes : m >= 1 && m <= 1440 && floor(m) == m])
+    error_message = "watch.offsets_minutes must hold 1 to 10 different whole numbers of minutes, each from 1 to 1440."
+  }
+}
+
 variable "workspace_arm_id" {
   description = "The resource id of the Microsoft Sentinel workspace."
   type        = string
 }
 
 variable "workspace_guid" {
-  description = "The workspace id (a GUID) of the Microsoft Sentinel workspace, which the sweep's query is sent to."
+  description = "The workspace id (a GUID) of the Microsoft Sentinel workspace, which the sweep's and watch's queries are sent to."
   type        = string
 }

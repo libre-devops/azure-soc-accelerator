@@ -1,12 +1,12 @@
 variable "automation_rule_order" {
-  description = "Where the three ticket automation rules run among the workspace's automation rules: they take this number and the two after it. Lower runs first."
+  description = "Where the four ticket automation rules run among the workspace's automation rules: they take this number and the three after it. Lower runs first."
   type        = number
   default     = 100
   nullable    = false
 
   validation {
-    condition     = var.automation_rule_order >= 1 && var.automation_rule_order <= 998 && floor(var.automation_rule_order) == var.automation_rule_order
-    error_message = "automation_rule_order must be a whole number from 1 to 998."
+    condition     = var.automation_rule_order >= 1 && var.automation_rule_order <= 997 && floor(var.automation_rule_order) == var.automation_rule_order
+    error_message = "automation_rule_order must be a whole number from 1 to 997: the four rules take it and the three after it, and an automation rule's order is at most 1000."
   }
 }
 
@@ -133,7 +133,7 @@ variable "location" {
 }
 
 variable "name_prefix" {
-  description = "What every Logic App name starts with, such as logic-ldo-uks-dev. The role is appended: -dispatcher, -intake, -responder-<key>, -ticket-<system>, -sync, -sweep. The automation rules take it too."
+  description = "What every Logic App name starts with, such as logic-ldo-uks-dev. The role is appended: -dispatcher, -intake, -responder-<key>, -ticket-<system>, -sync, -sweep, -watch. The automation rules take it too."
   type        = string
 }
 
@@ -141,7 +141,7 @@ variable "platform" {
   description = <<-EOT
     What the SOAR takes from the platform it runs on (stacks/01-platform).
       workspace_id        Resource id of the Microsoft Sentinel workspace.
-      workspace_guid      The workspace's own id (a GUID), which the sweep's query is sent to.
+      workspace_guid      The workspace's own id (a GUID), which the sweep's and watch's queries are sent to.
       dcr_id              Resource id of the data collection rule that takes rows for the incident
                           table.
       ledger_table_id     Resource id of the ledger table, .../tableServices/default/tables/<table>.
@@ -534,5 +534,42 @@ variable "ticket_system" {
   validation {
     condition     = (coalesce(var.ticket_system, "unset") != "servicenow" || var.servicenow != null) && (coalesce(var.ticket_system, "unset") != "jira" || var.jira != null)
     error_message = "ticket_system names a ticket system that has no settings: give the servicenow or the jira settings to match."
+  }
+}
+
+variable "watch" {
+  description = <<-EOT
+    Settings for watch, the timer that follows each new ticket for its first hour or so. Microsoft
+    Sentinel goes on adding alerts and entities to an incident after the ticket opens, and an entity
+    arriving on its own starts no automation rule, so watch runs the incident through the dispatcher
+    again a set number of minutes after its ticket opened, and sync names on the ticket whatever has
+    arrived since it was last told.
+      enabled           Whether the timer runs.
+      interval_minutes  How often it runs. The first run is one interval after watch is first
+                        deployed, once its identity holds its roles. Each run looks at the tickets
+                        that opened within one interval of each offset, so a shorter interval
+                        follows the offsets more closely and costs more runs.
+      offsets_minutes   How long after a ticket opened, in minutes, its incident is run through
+                        again: once for each, though two closer together than the interval can
+                        fall in one run. A ticket opens when the responder records it, and the
+                        time is when that record reached the workspace, so a slow record shifts the
+                        runs later rather than losing them.
+  EOT
+  type = object({
+    enabled          = optional(bool, true)
+    interval_minutes = optional(number, 5)
+    offsets_minutes  = optional(list(number), [5, 15, 35, 75])
+  })
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = var.watch.interval_minutes >= 1 && var.watch.interval_minutes <= 60 && floor(var.watch.interval_minutes) == var.watch.interval_minutes
+    error_message = "watch.interval_minutes must be a whole number from 1 to 60."
+  }
+
+  validation {
+    condition     = length(var.watch.offsets_minutes) >= 1 && length(var.watch.offsets_minutes) <= 10 && length(distinct(var.watch.offsets_minutes)) == length(var.watch.offsets_minutes) && alltrue([for m in var.watch.offsets_minutes : m >= 1 && m <= 1440 && floor(m) == m])
+    error_message = "watch.offsets_minutes must hold 1 to 10 different whole numbers of minutes, each from 1 to 1440 (a day)."
   }
 }

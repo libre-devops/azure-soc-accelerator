@@ -10,10 +10,10 @@
   },
   "Select_-_Account_lines": {
     "type": "Select",
-    "description": "One line per account: its name, its sign-in name when the incident carries one, and its directory object id.",
+    "description": "One line per account: its name, its sign-in name when the incident carries one, and its directory object id. A sign-in name is made safe to read: the at sign and each dot are bracketed.",
     "inputs": {
       "from": "@body('Filter_-_Accounts')",
-      "select": "@concat(coalesce(item()?['properties']?['friendlyName'], item()?['properties']?['accountName'], 'unnamed account'), if(empty(coalesce(item()?['properties']?['upnSuffix'], '')), '', concat(' | ', coalesce(item()?['properties']?['accountName'], ''), '@', coalesce(item()?['properties']?['upnSuffix'], ''))), if(empty(coalesce(item()?['properties']?['aadUserId'], '')), '', concat(' | object id ', coalesce(item()?['properties']?['aadUserId'], ''))))"
+      "select": "@concat(if(contains(coalesce(item()?['properties']?['friendlyName'], item()?['properties']?['accountName'], 'unnamed account'), '@'), replace(replace(coalesce(item()?['properties']?['friendlyName'], item()?['properties']?['accountName'], 'unnamed account'), '@', '[@]'), '.', '[.]'), coalesce(item()?['properties']?['friendlyName'], item()?['properties']?['accountName'], 'unnamed account')), if(empty(coalesce(item()?['properties']?['upnSuffix'], '')), '', concat(' | ', replace(replace(concat(coalesce(item()?['properties']?['accountName'], ''), '@', coalesce(item()?['properties']?['upnSuffix'], '')), '@', '[@]'), '.', '[.]'))), if(empty(coalesce(item()?['properties']?['aadUserId'], '')), '', concat(' | object id ', coalesce(item()?['properties']?['aadUserId'], ''))))"
     },
     "runAfter": {
       "Filter_-_Accounts": [
@@ -36,10 +36,10 @@
   },
   "Select_-_IP_lines": {
     "type": "Select",
-    "description": "One line per IP address.",
+    "description": "One line per IP address, made safe to read: each dot of an IPv4 address and each colon of an IPv6 address bracketed.",
     "inputs": {
       "from": "@body('Filter_-_IP_addresses')",
-      "select": "@coalesce(item()?['properties']?['address'], item()?['properties']?['friendlyName'], 'unknown address')"
+      "select": "@replace(replace(coalesce(item()?['properties']?['address'], item()?['properties']?['friendlyName'], 'unknown address'), '.', '[.]'), ':', '[:]')"
     },
     "runAfter": {
       "Filter_-_IP_addresses": [
@@ -56,7 +56,7 @@
         "lines": "@body('Select_-_Account_lines')"
       },
       {
-        "heading": "IP addresses",
+        "heading": "IP addresses (made safe)",
         "lines": "@body('Select_-_IP_lines')"
       }
     ],
