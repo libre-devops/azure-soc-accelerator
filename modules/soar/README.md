@@ -216,10 +216,11 @@ their own.
   one works.
 - Watch runs every `watch.interval_minutes`. A query it could not run, or an answer that is not
   whole (an error beside the table, or no table at all), fails the run rather than being read as
-  nothing to do. One incident it cannot send through does not stop the others, and fails the run
-  once all have been tried. It writes no row, so a failed watch run is its own record, and
-  `03-observability` reports it under "A Logic App run failed". A ticket a failed run missed is sent
-  through again at its next offset.
+  nothing to do. It sends incidents through one at a time. One it cannot send through does not
+  stop the others, and fails the run once all have been tried: the run's error says how many could
+  not be run and names the first by its correlation id, with what Sentinel answered. It writes no
+  row, so a failed watch run is its own record, and `03-observability` reports it under "A Logic
+  App run failed". A ticket a failed run missed is sent through again at its next offset.
 - Intake has no incident to comment on and writes no row, so a failed intake run is its own record.
   `03-observability` raises "A ticket could not be raised" when one fails, and that alert only
   emails, so it cannot come back through intake.

@@ -35,7 +35,7 @@
   "actions": {
     "Initialize_variable_-_Fault": {
       "type": "InitializeVariable",
-      "description": "Empty unless the work below finds something it cannot carry on from without any step failing: an answer from the query service that is not whole. The failure exit reads it, so that case fails the run like any other.",
+      "description": "Empty unless the work below finds something it cannot carry on from without any step failing: an answer from the query service that is not whole, or an incident the dispatcher could not be run on. The failure exit reads it, so those cases fail the run like any other.",
       "inputs": {
         "variables": [
           {
@@ -46,6 +46,24 @@
         ]
       },
       "runAfter": {}
+    },
+    "Initialize_variable_-_Runs": {
+      "type": "InitializeVariable",
+      "description": "How each try to run the dispatcher on an incident ended, added to by the loop below. It is a list of its own because a step outside a loop cannot read what a step inside it answered for each incident in turn.",
+      "inputs": {
+        "variables": [
+          {
+            "name": "runs",
+            "type": "array",
+            "value": []
+          }
+        ]
+      },
+      "runAfter": {
+        "Initialize_variable_-_Fault": [
+          "Succeeded"
+        ]
+      }
     },
     "Scope_-_Watch": {
       "type": "Scope",
@@ -124,7 +142,7 @@
         },
         "For_each_-_Incident": {
           "type": "Foreach",
-          "description": "Runs each incident through the dispatcher again, a few at a time. One incident that cannot be run does not stop the others, and fails the run once all have been tried.",
+          "description": "Runs each incident through the dispatcher again, one at a time: the step that keeps each answer adds to one list, and steps running side by side would write over one another. One incident that cannot be run does not stop the others, and the steps after the loop fail the run once all have been tried.",
           "foreach": "@body('Select_-_Incidents')",
           "actions": {
             "HTTP_-_Run_dispatcher": {
@@ -146,11 +164,31 @@
                 }
               },
               "runAfter": {}
+            },
+            "Append_to_array_variable_-_Run": {
+              "type": "AppendToArrayVariable",
+              "description": "Keeps how the try ended, with the incident it was for and what Sentinel said. It runs whatever the answer, which is what lets the loop go on to the next incident; the steps after the loop fail the run if any try did not succeed, so a failure here is put off, never lost.",
+              "inputs": {
+                "name": "runs",
+                "value": {
+                  "correlationId": "@{items('For_each_-_Incident')?['correlationId']}",
+                  "status": "@{actions('HTTP_-_Run_dispatcher')?['status']}",
+                  "code": "@{coalesce(actions('HTTP_-_Run_dispatcher')?['outputs']?['statusCode'], actions('HTTP_-_Run_dispatcher')?['code'], 'no status')}",
+                  "message": "@{take(string(coalesce(actions('HTTP_-_Run_dispatcher')?['outputs']?['body'], actions('HTTP_-_Run_dispatcher')?['error'], '')), 300)}"
+                }
+              },
+              "runAfter": {
+                "HTTP_-_Run_dispatcher": [
+                  "Succeeded",
+                  "Failed",
+                  "TimedOut"
+                ]
+              }
             }
           },
           "runtimeConfiguration": {
             "concurrency": {
-              "repetitions": 5
+              "repetitions": 1
             }
           },
           "runAfter": {
@@ -158,10 +196,56 @@
               "Succeeded"
             ]
           }
+        },
+        "Filter_-_Not_run": {
+          "type": "Query",
+          "description": "The incidents the dispatcher could not be run on: every try that did not end Succeeded.",
+          "inputs": {
+            "from": "@variables('runs')",
+            "where": "@not(equals(item()?['status'], 'Succeeded'))"
+          },
+          "runAfter": {
+            "For_each_-_Incident": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Condition_-_Any_not_run": {
+          "type": "If",
+          "description": "An incident the dispatcher could not be run on fails the run, once every other incident has been run. Watch asks once for each look, so nothing here tries again: the next look, an alert arriving, or the sweep is what next runs the dispatcher on it.",
+          "expression": {
+            "and": [
+              {
+                "greater": [
+                  "@length(body('Filter_-_Not_run'))",
+                  0
+                ]
+              }
+            ]
+          },
+          "actions": {
+            "Set_variable_-_Not_run": {
+              "type": "SetVariable",
+              "description": "Says how many incidents could not be run and names the first with what Sentinel answered, for the failure exit, which fails the run. Watch writes no row, so these words on the failed run are the only record of which incident it was and why.",
+              "inputs": {
+                "name": "fault",
+                "value": "@{concat(string(length(body('Filter_-_Not_run'))), ' of ', string(length(body('Select_-_Incidents'))), ' incidents could not be run through the dispatcher. The first was the incident ', first(body('Filter_-_Not_run'))?['correlationId'], ' (', first(body('Filter_-_Not_run'))?['code'], '): ', first(body('Filter_-_Not_run'))?['message'])}"
+              },
+              "runAfter": {}
+            }
+          },
+          "else": {
+            "actions": {}
+          },
+          "runAfter": {
+            "Filter_-_Not_run": [
+              "Succeeded"
+            ]
+          }
         }
       },
       "runAfter": {
-        "Initialize_variable_-_Fault": [
+        "Initialize_variable_-_Runs": [
           "Succeeded"
         ]
       }

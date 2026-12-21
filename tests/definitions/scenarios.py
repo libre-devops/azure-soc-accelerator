@@ -1775,10 +1775,23 @@ scenario("an answer with no table: the run fails, rather than read as nothing to
     ("what failed", lambda run: same(run.gave("Compose_-_Failure_detail"), "The query answered without a whole table: no table came back")),
 ], exit=True)
 
-scenario("one incident cannot be run through: the others still are, and the run fails", "watch", None,
-    {"HTTP_-_Find_incidents": ok(200, {"tables": [{"rows": [[opened(7, 5)], [opened(8, 15)]]}]}), "HTTP_-_Run_dispatcher": [refused(404), ok(204)]}, "Failed", [
+scenario("one incident cannot be run through: the others still are, and the failed run names it and what Sentinel said", "watch", None,
+    {"HTTP_-_Find_incidents": ok(200, {"tables": [{"rows": [[opened(7, 5)], [opened(8, 15)]]}]}),
+     "HTTP_-_Run_dispatcher": [refused(404, {"error": {"code": "NotFound", "message": "Incident was not found"}}), ok(204)]}, "Failed", [
     ("both tried", lambda run: same(run.sent("HTTP_-_Run_dispatcher")["uri"].split("/incidents/")[1].split("/")[0], "00000008-0000-0000-0000-000000000000")),
-    ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "For_each_-_Incident failed")),
+    ("each answer is kept with its incident", lambda run: same([(kept["value"]["correlationId"][:8], kept["value"]["status"], kept["value"]["code"]) for kept in run.each("Append_to_array_variable_-_Run")],
+        [("00000007", "Failed", "404"), ("00000008", "Succeeded", "204")])),
+    ("how many, and the first by its correlation id", lambda run: starts(run.gave("Compose_-_Failure_detail"),
+        "1 of 2 incidents could not be run through the dispatcher. The first was the incident 00000007-0000-0000-0000-000000000000 (404): ")),
+    ("in Sentinel's own words", lambda run: holds(run.gave("Compose_-_Failure_detail"), "Incident was not found")),
+    ("the run's error says the same", lambda run: starts(run.sent("Terminate_-_Run_failed")["runError"]["message"], "1 of 2 incidents could not be run through the dispatcher.")),
+    ("still no row: watch has no table to write to", lambda run: idle(run, "HTTP_-_Record_failure")),
+], exit=True)
+
+scenario("no incident can be run through: each is tried, and the run counts them", "watch", None,
+    {"HTTP_-_Find_incidents": ok(200, {"tables": [{"rows": [[opened(7, 5)], [opened(8, 15)]]}]}), "HTTP_-_Run_dispatcher": refused(403, {"error": {"code": "AuthorizationFailed"}})}, "Failed", [
+    ("the count, and the first", lambda run: starts(run.gave("Compose_-_Failure_detail"),
+        "2 of 2 incidents could not be run through the dispatcher. The first was the incident 00000007-0000-0000-0000-000000000000 (403): ")),
 ], exit=True)
 
 # Intake ------------------------------------------------------------------------------------------
