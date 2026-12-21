@@ -1143,6 +1143,34 @@ run "sync_is_told_which_responders_and_products_are_confidential" {
   }
 }
 
+# A row says in its Confidential column when the incident is one for cleared readers only, so
+# whoever reads the incident table need not know which responders are confidential. The dispatcher
+# is told which they are, for its dispatched row, and each responder is told of itself.
+run "the_dispatcher_and_each_responder_are_told_what_is_confidential" {
+  command = plan
+
+  assert {
+    condition     = jsondecode(module.definitions.workflows["logic-ldo-uks-default-dispatcher"].parameters.confidential_responders.value) == ["purview"]
+    error_message = "The dispatcher is given the same list of confidential responders sync is."
+  }
+
+  assert {
+    condition = {
+      for key in keys(var.responders) : key => module.definitions.workflows["logic-ldo-uks-default-responder-${key}"].parameters.confidential
+      } == {
+      for key, responder in var.responders : key => { type = "Bool", value = responder.confidential ? "true" : "false" }
+    }
+    error_message = "Each responder is told whether it is confidential, as a Bool."
+  }
+
+  assert {
+    condition = [
+      for key in keys(var.responders) : key if module.definitions.workflows["logic-ldo-uks-default-responder-${key}"].parameters.confidential.value == "true"
+    ] == ["purview"]
+    error_message = "Of the responders the module comes with, purview alone writes rows that say an incident is confidential."
+  }
+}
+
 run "any_responder_can_be_marked_confidential" {
   command = plan
 
@@ -1175,6 +1203,18 @@ run "any_responder_can_be_marked_confidential" {
     condition     = jsondecode(module.definitions.workflows["logic-ldo-uks-default-sync"].parameters.confidential_products.value) == ["contoso hr monitor", "contoso legal hold", "microsoft data loss prevention"]
     error_message = "The confidential products are those of every confidential responder, each once, in small letters."
   }
+
+  assert {
+    condition     = jsondecode(module.definitions.workflows["logic-ldo-uks-default-dispatcher"].parameters.confidential_responders.value) == ["hr", "legal"]
+    error_message = "The dispatcher's dispatched row says an incident is confidential for every responder marked so."
+  }
+
+  assert {
+    condition = {
+      for key in ["default", "hr", "legal", "xdr"] : key => module.definitions.workflows["logic-ldo-uks-default-responder-${key}"].parameters.confidential.value
+    } == { default = "false", hr = "true", legal = "true", xdr = "false" }
+    error_message = "A responder marked confidential is told so, and no other is."
+  }
 }
 
 run "with_no_confidential_responder_nothing_is_kept_off_a_ticket" {
@@ -1193,6 +1233,14 @@ run "with_no_confidential_responder_nothing_is_kept_off_a_ticket" {
       && jsondecode(module.definitions.workflows["logic-ldo-uks-default-sync"].parameters.confidential_products.value) == []
     )
     error_message = "With no responder marked confidential, sync is given two empty lists, and names every alert."
+  }
+
+  assert {
+    condition = (
+      jsondecode(module.definitions.workflows["logic-ldo-uks-default-dispatcher"].parameters.confidential_responders.value) == []
+      && module.definitions.workflows["logic-ldo-uks-default-responder-xdr"].parameters.confidential.value == "false"
+    )
+    error_message = "With no responder marked confidential, no row the dispatcher or a responder writes says an incident is."
   }
 }
 

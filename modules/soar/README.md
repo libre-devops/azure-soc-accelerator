@@ -256,6 +256,23 @@ Intake writes no row: its tickets are not for an incident, so the ticket system 
 logs are their record. Watch writes none either: the dispatcher and `sync` runs it starts write
 their own.
 
+**A row says when its incident is confidential.** The `Confidential` column is true on rows about
+an incident whose detail is for cleared readers only, so a query, a workbook or an agent reading the
+table can tell these incidents apart without knowing which responders or products are marked
+`confidential`:
+
+- the dispatcher's `dispatched` row, when the responder it chose is a confidential one;
+- every row a confidential responder writes;
+- the rows `sync` writes when a confidential responder raised the incident's ticket, or when the
+  incident holds a confidential alert that joined an ordinary ticket
+  ([What sync does with a change](#what-sync-does-with-a-change)).
+
+It is false on every other row, one written before its run could tell included: the dispatcher's
+other rows, a `failed` row from a run of `sync` that ended before it had read the ledger and the
+alerts, and every row of the sweep's, which reads neither. So an incident is confidential when any
+of its rows says so, and one row that says false settles nothing. A row written before the column
+existed has no value in it.
+
 ## When something fails
 
 - Each Logic App does its work inside one scope, and a run in which that scope fails ends as
@@ -428,8 +445,10 @@ most 40 characters), and `destination`, the name of one of `ticket_destinations`
 raised in. Left unset, a ticket has the incident's own title and goes where new tickets go. A
 third, `confidential`, changes what other tickets are told: `sync` keeps the detail of an alert
 from this responder's products off a ticket that no confidential responder raised
-([What sync does with a change](#what-sync-does-with-a-change)). `purview` is the one responder
-that comes with it set.
+([What sync does with a change](#what-sync-does-with-a-change)). It also marks the incident in the
+incident table: the rows about an incident this responder takes, or one that holds an alert from
+its products, say so in their `Confidential` column ([What is recorded](#what-is-recorded)).
+`purview` is the one responder that comes with it set.
 
 Each product has a Logic App of its own on purpose. A failure, a change or a run history then
 belongs to one product, and the others are untouched.
@@ -949,6 +968,9 @@ one is where each will be confirmed or corrected:
   partition key and the sweep is the one caller that takes it from Terraform;
 - a data loss prevention or insider risk alert joining an incident that has an ordinary ticket,
   with the product name it carries then, and its detail staying off that ticket;
+- the `Confidential` column reaching the table as true or false, and never as text or as nothing,
+  through the data collection rule from each of the four Logic Apps that write rows, and a table
+  and a rule that already exist taking the new column in place;
 - `ingestion_time()` on `SocIncidents_CL` rows, which watch's windows are timed by, and how long
   those rows take to arrive;
 - the keys `sync` and the responders give alerts and entities staying the same from one payload to

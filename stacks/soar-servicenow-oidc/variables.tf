@@ -105,8 +105,9 @@ variable "responders" {
     fragment named after the key; title_prefix is put before the title of every ticket the responder
     raises; destination names one of ticket_destinations for its tickets, and unset, they go where new
     tickets go; confidential marks a responder whose alerts' detail sync keeps off any ticket another
-    responder raised. Unset means the seven that modules/soar comes with: default, identity, endpoint, email,
-    cloud, purview and xdr, with purview's tickets titled Confidential.
+    responder raised, and whose incidents the incident table's rows mark as confidential. Unset means
+    the seven that modules/soar comes with: default, identity, endpoint, email, cloud, purview and
+    xdr, with purview's tickets titled Confidential.
   EOT
   type = map(object({
     enrich       = optional(string)

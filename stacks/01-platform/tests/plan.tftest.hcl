@@ -73,6 +73,33 @@ run "the_ledger_firewall_by_default" {
   }
 }
 
+# The incident table's columns are held once and given to both the table and the stream the data
+# collection rule takes rows on, so the two cannot drift. A column of a type either refuses, or a
+# name given twice, would fail only at apply.
+run "the_incident_table_and_its_stream_share_their_columns" {
+  command = plan
+
+  assert {
+    condition     = length(distinct([for c in local.incident_columns : c.name])) == length(local.incident_columns)
+    error_message = "A column is named once."
+  }
+
+  assert {
+    condition     = alltrue([for c in local.incident_columns : contains(["string", "int", "long", "real", "boolean", "datetime", "dynamic"], c.type)])
+    error_message = "A column's type is one both a workspace table and a data collection rule stream take, in the stream's spelling."
+  }
+
+  assert {
+    condition     = contains([for c in local.incident_columns : "${c.name} ${c.type}"], "Confidential boolean")
+    error_message = "A row says whether its incident is confidential in a column of its own, true or false."
+  }
+
+  assert {
+    condition     = local.incident_columns[0].name == "TimeGenerated" && local.incident_columns[0].type == "datetime"
+    error_message = "A table's rows carry the time they were generated."
+  }
+}
+
 run "people_let_through" {
   command = plan
 

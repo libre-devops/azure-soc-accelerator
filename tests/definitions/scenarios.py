@@ -20,6 +20,11 @@ workflow's trigger schema, unless the scenario says it goes past the trigger on 
 (`fits=False`), and every body a run sends to another Logic App has to fit that Logic App's trigger
 schema. A caller and the Logic App it calls are written apart, and this is where they are held to
 each other.
+
+The incident table is held to in the same way. A data collection rule drops a column its table
+does not have, and says nothing, so every row every scenario writes is checked against the columns
+stacks/01-platform declares: no column the table lacks, no value of the wrong type, and every
+column there but a number or a time the row has no value for.
 """
 
 import argparse
@@ -27,6 +32,7 @@ import copy
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -281,6 +287,42 @@ def contract_problems(case, run):
     return problems
 
 
+# SocIncidents_CL's columns, each with its type, as the platform stack declares them for the table and
+# for the stream the data collection rule takes rows on.
+COLUMNS = dict(re.findall(r'\{ name = "(\w+)", type = "(\w+)"', (ROOT / "stacks" / "01-platform" / "locals.tf").read_text(encoding="utf-8")))
+COLUMN_KINDS = {"string": str, "boolean": bool, "int": int, "datetime": str}
+
+
+def row_problems(run, ingestion_uri):
+    """Where a row a run wrote to the incident table would not reach it whole. A Logic App that is
+    given no address for the table writes no rows, so there is nothing of its to read."""
+    problems = []
+    for step in run.listed if ingestion_uri else []:
+        sent = Run._value(step.get("inputs"))
+        if step["status"] == "Skipped" or not isinstance(sent, dict) or sent.get("uri") != ingestion_uri:
+            continue
+        name = step["action"].split("/")[-1]
+        written = sent.get("body")
+        if not isinstance(written, list) or not all(isinstance(one, dict) for one in written):
+            problems.append(f"{name} sends the incident table {type(written).__name__}, not a list of rows")
+            continue
+        for one in written:
+            stage = one.get("Stage")
+            unknown = sorted(set(one) - set(COLUMNS))
+            if unknown:
+                problems.append(f"{name}: its {stage} row has {', '.join(unknown)}, which the table does not, so the data collection rule would drop it")
+            for column, kind in COLUMNS.items():
+                value = one.get(column)
+                # A number or a time a row has no value for is left out or empty; every other column is written.
+                if value is None and kind in ("int", "datetime"):
+                    continue
+                if column not in one:
+                    problems.append(f"{name}: its {stage} row has no {column}")
+                elif not isinstance(value, COLUMN_KINDS[kind]) or (kind == "int" and isinstance(value, bool)):
+                    problems.append(f"{name}: its {stage} row gives {column} as {value!r}, and the column is {kind}")
+    return problems
+
+
 REFUSALS = []
 
 
@@ -331,6 +373,7 @@ scenario("a new incident is claimed, routed by product and recorded", "dispatche
         ("the responder is handed the row version the dispatcher confirmed", lambda run: same(run.gave("Compose_-_Envelope")["ledgerEtag"], 'W/"e1"')),
         ("rows", lambda run: same([(r["Stage"], r["Responder"], r["ProviderIncidentId"]) for r in run.body("HTTP_-_Record_dispatch")],
                                   [("received", "", "7001"), ("claimed", "", "7001"), ("dispatched", "identity", "7001")])),
+        ("no row says the incident is confidential: identity is an ordinary responder", lambda run: same([r["Confidential"] for r in run.body("HTTP_-_Record_dispatch")], [False, False, False])),
         ("no fault", lambda run: same(run.gave("Compose_-_Run_result"), "ok")),
     ])
 
@@ -348,6 +391,7 @@ scenario("the claim is refused (403) and the ledger shows no claim: the run fail
         ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "HTTP_-_Claim_incident failed (403): ")),
         ("failed row", lambda run: same({key: run.body("HTTP_-_Record_failure")[0][key] for key in ("Stage", "Decision", "CorrelationId", "ProviderIncidentId")},
                                         {"Stage": "failed", "Decision": "open", "CorrelationId": CID, "ProviderIncidentId": "7001"})),
+        ("the dispatcher's failed row never says an incident is confidential: it may fail before it chooses", lambda run: same(run.body("HTTP_-_Record_failure")[0]["Confidential"], False)),
         ("the comment has an id made from the incident's", lambda run: same(run.sent("HTTP_-_Comment_failure_on_incident")["uri"].rsplit("/", 1)[1].split("?")[0], "000000f1-2222-3333-4444-555555555555")),
     ], exit=True)
 
@@ -373,6 +417,11 @@ scenario("an incident with a ticket is handed to sync", "dispatcher", webhook(st
     {"HTTP_-_Read_ledger_row": rows(row(State="open", TicketSystem="servicenow", TicketId="9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b", TicketNumber="SIR0010042", TicketUrl="https://x")), "Workflow_-_Sync": ok(202, {}), "HTTP_-_Record_sync_dispatch": ok(204)}, "Succeeded", [
         ("rows", lambda run: same([(r["Stage"], r["Decision"], r["Responder"], r["TicketNumber"]) for r in run.body("HTTP_-_Record_sync_dispatch")],
                                   [("received", "sync", "", "SIR0010042"), ("dispatched", "sync", "sync", "SIR0010042")])),
+    ])
+
+scenario("an incident whose ticket a confidential responder raised is handed to sync: the dispatcher's rows do not say so, and sync's do", "dispatcher", webhook(status="Active"),
+    {"HTTP_-_Read_ledger_row": rows(row(State="open", Responder="purview", TicketSystem="servicenow", TicketId="9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b", TicketNumber="SIR0010042", TicketUrl="https://x")), "Workflow_-_Sync": ok(202, {}), "HTTP_-_Record_sync_dispatch": ok(204)}, "Succeeded", [
+        ("rows", lambda run: same([(r["Stage"], r["Confidential"]) for r in run.body("HTTP_-_Record_sync_dispatch")], [("received", False), ("dispatched", False)])),
     ])
 
 scenario("ticket and incident both closed: skipped", "dispatcher", webhook(status="Closed"),
@@ -442,6 +491,7 @@ for product in ("Microsoft Data Loss Prevention", "Microsoft Purview Data Loss P
     scenario(f"an incident from {product} goes to the purview responder", "dispatcher", routed(product), claimed("purview"), "Succeeded", [
         ("responder", lambda run: same(run.gave("Compose_-_Responder"), "purview")),
         ("rows", lambda run: same(run.body("HTTP_-_Record_dispatch")[-1]["Responder"], "purview")),
+        ("the dispatched row says the incident is confidential, and the rows from before the choice do not", lambda run: same([r["Confidential"] for r in run.body("HTTP_-_Record_dispatch")], [False, False, True])),
     ])
 
 for product in ("Microsoft Defender XDR", "Microsoft 365 Defender"):
@@ -526,6 +576,7 @@ def told(run, action):
 
 
 scenario("identity: takes the incident, raises the ticket and records it", "responder-identity", ENVELOPE, RAISED, "Succeeded", [
+    ("the opened row does not say the incident is confidential", lambda run: same(run.body("HTTP_-_Record_opened")[0]["Confidential"], False)),
     ("the take is conditional on the version the dispatcher confirmed", lambda run: same(run.sent("HTTP_-_Take_incident")["headers"]["If-Match"], ETAG)),
     ("the title carries the number the Defender portal shows, and no prefix", lambda run: same(run.gave("Compose_-_Ticket")["title"], 'Incident 7001: Unfamiliar sign-in properties for "alex"')),
     ("the link opens the incident in the Defender portal", lambda run: same(run.gave("Compose_-_Ticket")["sourceUrl"], DEFENDER)),
@@ -681,6 +732,7 @@ def purview(alerts, products, entities=None):
 scenario("purview: a confidential title, raised in its own destination, and the destination recorded on the ledger", "responder-purview",
     purview(DLP_ALERTS + IRM_ALERTS, [DLP, IRM]), RAISED, "Succeeded", [
     ("the title says it is confidential", lambda run: same(run.gave("Compose_-_Ticket")["title"], 'Confidential: Incident 7001: Unfamiliar sign-in properties for "alex"')),
+    ("and so does the opened row, for whoever reads the incident table", lambda run: same(run.body("HTTP_-_Record_opened")[0]["Confidential"], True)),
     ("the open names the destination", lambda run: same((run.body("Workflow_-_Open_ticket")["operation"], run.body("Workflow_-_Open_ticket")["destination"]), ("open", "confidential"))),
     ("through the ticket Logic App of the destination's system", lambda run: same(run.sent("Workflow_-_Open_ticket")["host"]["workflow"]["id"].rsplit("/", 1)[1], "logic-ldo-uks-dev-ticket-servicenow")),
     ("the ledger keeps the destination, for every later change", lambda run: same({key: run.body("HTTP_-_Record_ticket_on_ledger")[key] for key in ("State", "TicketSystem", "TicketDestination", "TicketId")},
@@ -788,8 +840,13 @@ scenario("the take is refused (403) and the row is unchanged: the run fails", "r
     {"HTTP_-_Take_incident": refused(403), "HTTP_-_Confirm_take": rows(row(ETAG, State="claimed", ClaimedBy="dispatcher-run")), **EXIT}, "Failed", [
     ("take state", lambda run: same(run.gave("Compose_-_Take_state"), "refused")),
     ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "HTTP_-_Take_incident failed (403)")),
-    ("failed row", lambda run: same((run.body("HTTP_-_Record_failure")[0]["Responder"], run.body("HTTP_-_Record_failure")[0]["Decision"]), ("identity", "open"))),
+    ("failed row", lambda run: same((run.body("HTTP_-_Record_failure")[0]["Responder"], run.body("HTTP_-_Record_failure")[0]["Decision"], run.body("HTTP_-_Record_failure")[0]["Confidential"]), ("identity", "open", False))),
     ("comment id", lambda run: same(run.sent("HTTP_-_Comment_failure_on_incident")["uri"].rsplit("/", 1)[1].split("?")[0], "000000f2-2222-3333-4444-555555555555")),
+], exit=True)
+
+scenario("a confidential responder's run fails: its failed row still says the incident is confidential", "responder-purview", handed_to("purview", ENVELOPE),
+    {"HTTP_-_Take_incident": refused(403), "HTTP_-_Confirm_take": rows(row(ETAG, State="claimed", ClaimedBy="dispatcher-run")), **EXIT}, "Failed", [
+    ("failed row", lambda run: same((run.body("HTTP_-_Record_failure")[0]["Responder"], run.body("HTTP_-_Record_failure")[0]["Stage"], run.body("HTTP_-_Record_failure")[0]["Confidential"]), ("purview", "failed", True))),
 ], exit=True)
 
 # The trigger's schema refuses an envelope with no row version, or an empty one, before a run starts
@@ -1563,6 +1620,7 @@ scenario("status and owner changed: one note that lists both", "sync", changed(s
     ("ledger", lambda run: same({key: run.body("HTTP_-_Record_sync_on_ledger")[key] for key in ("State", "SyncedStatus", "SyncedOwner")}, {"State": "open", "SyncedStatus": "Active", "SyncedOwner": "sam@example.com"})),
     ("row", lambda run: same({key: run.body("HTTP_-_Record_synced")[0][key] for key in ("Stage", "Detail", "TicketNumber", "Status")},
         {"Stage": "noted", "Detail": "Status: New to Active; Owner: nobody to sam@example.com", "TicketNumber": "SIR0010042", "Status": "Active"})),
+    ("an ordinary incident on an ordinary ticket: the row does not say it is confidential", lambda run: same((run.gave("Compose_-_Confidential"), run.body("HTTP_-_Record_synced")[0]["Confidential"]), (False, False))),
     ("the same ticket carries the incident, so nothing is written to the incident", lambda run: idle(run, "HTTP_-_Comment_new_ticket_on_incident")),
     ("the incident is still open, so the note asks for a ticket someone closed to be carried on", lambda run: same(run.gave("Compose_-_Request")["carryOnIfClosed"], True)),
 ])
@@ -1859,6 +1917,7 @@ scenario("the ledger has no row for the incident: the run fails and guesses noth
     ("what failed", lambda run: same(run.gave("Compose_-_Failure_detail"), "The ledger holds no ticket for this incident, so there is nothing to tell")),
     ("the ticket system is not called", lambda run: idle(run, "Workflow_-_Ticket_servicenow")),
     ("failed row", lambda run: same((run.body("HTTP_-_Record_failure")[0]["Responder"], run.body("HTTP_-_Record_failure")[0]["Decision"]), ("sync", "sync"))),
+    ("a run that fails before it can tell does not say the incident is confidential", lambda run: same(run.body("HTTP_-_Record_failure")[0]["Confidential"], False)),
     ("comment id", lambda run: same(run.sent("HTTP_-_Comment_failure_on_incident")["uri"].rsplit("/", 1)[1].split("?")[0], "000000f3-2222-3333-4444-555555555555")),
 ], exit=True)
 
@@ -2158,6 +2217,7 @@ scenario("a confidential alert joins an incident whose ticket is not confidentia
     ("the ledger keeps their keys, so neither is ever named later", lambda run: same(
         (told(run, "HTTP_-_Record_sync_on_ledger")[0][-1], told(run, "HTTP_-_Record_sync_on_ledger")[1][-1]), ("d1p0", SHARED[1]))),
     ("the row counts them", lambda run: same(run.body("HTTP_-_Record_synced")[0]["Detail"], "Alerts: 2 to 3; New alerts: 1, new entities: 1; kept off the ticket as confidential: alerts 1, entities 1")),
+    ("the row says the incident is confidential, though its ticket is not", lambda run: same((run.gave("Compose_-_Confidential"), run.body("HTTP_-_Record_synced")[0]["Confidential"]), (True, True))),
 ])
 
 scenario("the same alert on a ticket a confidential responder raised: named in full, as the people who read that ticket are cleared for it", "sync", joined(DLP),
@@ -2166,7 +2226,24 @@ scenario("the same alert on a ticket a confidential responder raised: named in f
     ("note", lambda run: same(run.gave("Compose_-_Request")["note"].split("\n"), ["The incident changed.", "- Alerts: 2 to 3",
         "- New alert: Payroll figures shared outside the organisation by alex (Microsoft Data Loss Prevention, High)", f"- {SHARED[2]}"])),
     ("row", lambda run: same(run.body("HTTP_-_Record_synced")[0]["Detail"], "Alerts: 2 to 3; New alerts: 1, new entities: 1")),
+    ("the row says the incident is confidential: a confidential responder raised its ticket", lambda run: same((run.gave("Compose_-_Confidential"), run.body("HTTP_-_Record_synced")[0]["Confidential"]), (True, True))),
 ])
+
+scenario("a ticket a confidential responder raised stays confidential when the incident holds none of its alerts now: every row of sync's says so", "sync", changed(status="Active"),
+    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER, Responder="purview")), **TOLD}, "Succeeded", [
+    ("nothing is kept off its own ticket", lambda run: same(run.gave("Compose_-_Withhold"), False)),
+    ("row", lambda run: same((run.body("HTTP_-_Record_synced")[0]["Stage"], run.body("HTTP_-_Record_synced")[0]["Confidential"]), ("noted", True))),
+])
+
+scenario("nothing to tell a ticket a confidential responder raised: the skipped row says the incident is confidential all the same", "sync", changed(),
+    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER, Responder="purview")), **NOTHING}, "Succeeded", [
+    ("row", lambda run: same((run.body("HTTP_-_Record_nothing_to_tell")[0]["Stage"], run.body("HTTP_-_Record_nothing_to_tell")[0]["Confidential"]), ("skipped", True))),
+])
+
+scenario("a run for a confidential incident fails once it knows: the failed row says the incident is confidential", "sync", joined(DLP),
+    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER, Responder="purview")), "Workflow_-_Ticket_servicenow": refused(502, {"error": {"code": "TicketFailed", "message": "HTTP_-_Add_note failed (503)"}}), **EXIT}, "Failed", [
+    ("failed row", lambda run: same((run.body("HTTP_-_Record_failure")[0]["Stage"], run.body("HTTP_-_Record_failure")[0]["Confidential"]), ("failed", True))),
+], exit=True)
 
 scenario("a confidential alert and an ordinary one arrive together: the ordinary one is named, the confidential one counted, and no entity is named", "sync", joined(DLP, LATE_ALERT),
     {"HTTP_-_Read_ledger_row": rows(row(**LEDGER, Responder="identity")), **TOLD}, "Succeeded", [
@@ -2238,6 +2315,11 @@ scenario("the sweep says the incident was deleted: the ticket is told once, noth
     ("the ticket is neither closed nor reopened, and the ledger's record of what it was told is left alone", lambda run: same((idle(run, "HTTP_-_Record_sync_on_ledger"), idle(run, "HTTP_-_Record_synced")), (True, True))),
 ])
 
+scenario("a deleted incident whose ticket a confidential responder raised: the deleted row says the incident was confidential", "sync", GONE,
+    {"HTTP_-_Read_ledger_row": rows(row(**ACTIVE, Responder="purview")), **TOLD_GONE}, "Succeeded", [
+    ("row", lambda run: same((run.body("HTTP_-_Record_deleted")[0]["Stage"], run.body("HTTP_-_Record_deleted")[0]["Confidential"]), ("deleted", True))),
+])
+
 scenario("a deleted incident whose ticket is closed already is told all the same, and stays closed", "sync", GONE,
     {"HTTP_-_Read_ledger_row": rows(row(**{**LEDGER, "State": "closed", "SyncedStatus": "Closed"})), **TOLD_GONE, "Workflow_-_Ticket_servicenow": ok(200, {**TICKET, "state": "closed", "created": False})}, "Succeeded", [
     ("told as a note, with nothing carried on", lambda run: same((run.body("Workflow_-_Ticket_servicenow")["operation"], run.body("Workflow_-_Ticket_servicenow")["carryOnIfClosed"]), ("note", False))),
@@ -2283,6 +2365,7 @@ scenario("two incidents found (each value sent as text): both are driven and rec
     ("the playbook run is asked of the incident", lambda run: same(run.sent("HTTP_-_Run_dispatcher")["uri"].split("/providers/Microsoft.SecurityInsights/")[1].split("?")[0], "incidents/00000008-0000-0000-0000-000000000000/runPlaybook")),
     ("the playbook is the dispatcher", lambda run: same(run.body("HTTP_-_Run_dispatcher")["logicAppsResourceId"].rsplit("/", 1)[1], "logic-ldo-uks-dev-dispatcher")),
     ("each row carries the time the sweep took the incidents up, not the time it was written", lambda run: same([r["TimeGenerated"] for r in run.body("HTTP_-_Record_redriven")], [run.gave("Compose_-_Taken_up_at")] * 2)),
+    ("no row of the sweep's says an incident is confidential: it reads no ledger and no alerts, so it cannot tell", lambda run: same([r["Confidential"] for r in run.body("HTTP_-_Record_redriven")], [False, False])),
     ("every try is kept, with how it ended", lambda run: same(sorted((d["value"]["incident"]["incidentNumber"], d["value"]["status"], d["value"]["code"]) for d in run.each("Append_to_array_variable_-_Drive")), [(7, "Succeeded", "204"), (8, "Succeeded", "204")])),
     ("none was left undriven", lambda run: same((run.gave("Filter_-_Not_driven"), run.status("HTTP_-_Record_not_driven")), ([], "not reached"))),
     ("no fault", lambda run: same((run.gave("Compose_-_Run_result"), run.status("HTTP_-_Record_failure")), ("ok", "not reached"))),
@@ -3038,6 +3121,7 @@ def main():
             if f"the run {case['expect']}" not in said:
                 problems.append(f"expected the run to have {case['expect']}; it said: {said}")
             problems.extend(contract_problems(case, run))
+            problems.extend(row_problems(run, values.get("logs_ingestion_uri")))
             for name, check in case["checks"]:
                 try:
                     outcome = check(run)

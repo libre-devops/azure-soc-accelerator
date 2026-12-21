@@ -308,7 +308,8 @@
               "TicketUrl": "",
               "Workflow": "@workflow()?['name']",
               "RunId": "@workflow()?['run']?['name']",
-              "Detail": "@item()?['reason']"
+              "Detail": "@item()?['reason']",
+              "Confidential": false
             }
           },
           "runAfter": {
@@ -407,7 +408,8 @@
                   "TicketUrl": "",
                   "Workflow": "@workflow()?['name']",
                   "RunId": "@workflow()?['run']?['name']",
-                  "Detail": "@concat('The sweep could not ', item()?['what'], ' (', item()?['code'], '): ', item()?['message'])"
+                  "Detail": "@concat('The sweep could not ', item()?['what'], ' (', item()?['code'], '): ', item()?['message'])",
+                  "Confidential": false
                 }
               },
               "runAfter": {}
@@ -537,7 +539,8 @@
                 "TicketUrl": "",
                 "Workflow": "@{workflow()?['name']}",
                 "RunId": "@{workflow()?['run']?['name']}",
-                "Detail": "@{coalesce(actions('Compose_-_Failure_detail')?['outputs'], 'The sweep failed and the detail could not be built; its history has it')}"
+                "Detail": "@{coalesce(actions('Compose_-_Failure_detail')?['outputs'], 'The sweep failed and the detail could not be built; its history has it')}",
+                "Confidential": false
               }
             ],
             "authentication": {

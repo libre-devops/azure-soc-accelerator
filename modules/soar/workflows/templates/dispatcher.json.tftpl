@@ -9,6 +9,9 @@
     "claim_stale_minutes": {
       "type": "Int"
     },
+    "confidential_responders": {
+      "type": "Array"
+    },
     "default_responder": {
       "type": "String"
     },
@@ -144,7 +147,8 @@
             "TicketUrl": "@{outputs('Compose_-_Ledger_row')?['TicketUrl']}",
             "Workflow": "@{workflow()?['name']}",
             "RunId": "@{workflow()?['run']?['name']}",
-            "Detail": ""
+            "Detail": "",
+            "Confidential": false
           },
           "runAfter": {
             "Compose_-_Decision_code": [
@@ -420,7 +424,7 @@
                     },
                     "HTTP_-_Record_dispatch": {
                       "type": "Http",
-                      "description": "Three rows for the incident table: received, claimed and dispatched. The dispatched row names the products, so routes can be tuned from the table. A dispatched row with nothing after it is a hand-off that was lost, which is what the alerts look for, so it carries the time the hand-off began, not the time of this write: the responder answers before its work is done, and a row of its own written in the same moment must never read as the earlier one.",
+                      "description": "Three rows for the incident table: received, claimed and dispatched. The dispatched row names the products, so routes can be tuned from the table, and says in its Confidential column whether the responder chosen is a confidential one, so a reader of the table can tell such an incident before its ticket exists. A dispatched row with nothing after it is a hand-off that was lost, which is what the alerts look for, so it carries the time the hand-off began, not the time of this write: the responder answers before its work is done, and a row of its own written in the same moment must never read as the earlier one.",
                       "inputs": {
                         "method": "POST",
                         "uri": "@parameters('logs_ingestion_uri')",
@@ -430,7 +434,7 @@
                         "body": [
                           "@outputs('Compose_-_Row')",
                           "@setProperty(setProperty(outputs('Compose_-_Row'), 'Stage', 'claimed'), 'TimeGenerated', actions('HTTP_-_Confirm_claim')?['endTime'])",
-                          "@setProperty(setProperty(setProperty(setProperty(outputs('Compose_-_Row'), 'Stage', 'dispatched'), 'Responder', outputs('Compose_-_Responder')), 'Detail', concat('Products: ', join(body('Select_-_Product_names'), ', '))), 'TimeGenerated', coalesce(actions('Compose_-_Envelope')?['endTime'], utcNow()))"
+                          "@setProperty(setProperty(setProperty(setProperty(setProperty(outputs('Compose_-_Row'), 'Stage', 'dispatched'), 'Responder', outputs('Compose_-_Responder')), 'Confidential', contains(parameters('confidential_responders'), outputs('Compose_-_Responder'))), 'Detail', concat('Products: ', join(body('Select_-_Product_names'), ', '))), 'TimeGenerated', coalesce(actions('Compose_-_Envelope')?['endTime'], utcNow()))"
                         ],
                         "authentication": {
                           "type": "ManagedServiceIdentity",

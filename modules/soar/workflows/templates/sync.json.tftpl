@@ -462,35 +462,6 @@
             ]
           }
         },
-        "Compose_-_Row": {
-          "type": "Compose",
-          "description": "The columns every row this run writes to the incident table has in common. Each write below copies it and sets the stage.",
-          "inputs": {
-            "TimeGenerated": "@{utcNow()}",
-            "CorrelationId": "@{triggerBody()?['correlationId']}",
-            "IncidentNumber": "@triggerBody()?['incident']?['properties']?['incidentNumber']",
-            "IncidentTitle": "@{triggerBody()?['incident']?['properties']?['title']}",
-            "Severity": "@{outputs('Compose_-_Incident_now')?['severity']}",
-            "Status": "@{outputs('Compose_-_Incident_now')?['status']}",
-            "IncidentCreatedTime": "@triggerBody()?['incident']?['properties']?['createdTimeUtc']",
-            "ProviderIncidentId": "@{triggerBody()?['incident']?['properties']?['providerIncidentId']}",
-            "Stage": "noted",
-            "Decision": "@{triggerBody()?['decision']}",
-            "Responder": "sync",
-            "TicketSystem": "@{outputs('Compose_-_Ledger_row')?['TicketSystem']}",
-            "TicketId": "@{outputs('Compose_-_Ledger_row')?['TicketId']}",
-            "TicketNumber": "@{outputs('Compose_-_Ledger_row')?['TicketNumber']}",
-            "TicketUrl": "@{outputs('Compose_-_Ledger_row')?['TicketUrl']}",
-            "Workflow": "@{workflow()?['name']}",
-            "RunId": "@{workflow()?['run']?['name']}",
-            "Detail": ""
-          },
-          "runAfter": {
-            "Compose_-_Incident_now": [
-              "Succeeded"
-            ]
-          }
-        },
         "Compose_-_Comparisons": {
           "type": "Compose",
           "description": "Each value a ticket shows, whether it differs from what the ticket was last told, and the line that says so.",
@@ -513,7 +484,7 @@
             }
           ],
           "runAfter": {
-            "Compose_-_Row": [
+            "Compose_-_Incident_now": [
               "Succeeded"
             ]
           }
@@ -619,6 +590,46 @@ ${told_actions},
             ]
           }
         },
+        "Compose_-_Confidential": {
+          "type": "Compose",
+          "description": "True when the incident's detail is for cleared readers only: its ticket was raised by a confidential responder, or it holds a confidential alert that joined a ticket another responder raised. Every row this run writes says so in its Confidential column, so whoever reads the incident table can tell these incidents apart without knowing which responders or products are confidential.",
+          "inputs": "@or(contains(parameters('confidential_responders'), coalesce(outputs('Compose_-_Ledger_row')?['Responder'], '')), outputs('Compose_-_Withhold'))",
+          "runAfter": {
+            "Compose_-_Withhold": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Compose_-_Row": {
+          "type": "Compose",
+          "description": "The columns every row this run writes to the incident table has in common. Each write below copies it and sets the stage. It is built once the run knows whether the incident is confidential, which every row says.",
+          "inputs": {
+            "TimeGenerated": "@{utcNow()}",
+            "CorrelationId": "@{triggerBody()?['correlationId']}",
+            "IncidentNumber": "@triggerBody()?['incident']?['properties']?['incidentNumber']",
+            "IncidentTitle": "@{triggerBody()?['incident']?['properties']?['title']}",
+            "Severity": "@{outputs('Compose_-_Incident_now')?['severity']}",
+            "Status": "@{outputs('Compose_-_Incident_now')?['status']}",
+            "IncidentCreatedTime": "@triggerBody()?['incident']?['properties']?['createdTimeUtc']",
+            "ProviderIncidentId": "@{triggerBody()?['incident']?['properties']?['providerIncidentId']}",
+            "Stage": "noted",
+            "Decision": "@{triggerBody()?['decision']}",
+            "Responder": "sync",
+            "TicketSystem": "@{outputs('Compose_-_Ledger_row')?['TicketSystem']}",
+            "TicketId": "@{outputs('Compose_-_Ledger_row')?['TicketId']}",
+            "TicketNumber": "@{outputs('Compose_-_Ledger_row')?['TicketNumber']}",
+            "TicketUrl": "@{outputs('Compose_-_Ledger_row')?['TicketUrl']}",
+            "Workflow": "@{workflow()?['name']}",
+            "RunId": "@{workflow()?['run']?['name']}",
+            "Detail": "",
+            "Confidential": "@outputs('Compose_-_Confidential')"
+          },
+          "runAfter": {
+            "Compose_-_Confidential": [
+              "Succeeded"
+            ]
+          }
+        },
         "Filter_-_New_alerts_named": {
           "type": "Query",
           "description": "The new alerts a note may name: all of them, or, while detail is kept off the ticket, only those that are not confidential.",
@@ -627,7 +638,7 @@ ${told_actions},
             "where": "@or(not(outputs('Compose_-_Withhold')), not(contains(parameters('confidential_products'), coalesce(item()?['product'], ''))))"
           },
           "runAfter": {
-            "Compose_-_Withhold": [
+            "Compose_-_Row": [
               "Succeeded"
             ]
           }

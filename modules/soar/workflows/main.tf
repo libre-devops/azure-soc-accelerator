@@ -100,6 +100,7 @@ locals {
       incident       = "triggerBody()?['object']"
       decision       = "first(split(coalesce(actions('Compose_-_Decision_code')?['outputs'], ''), ':'))"
       responder      = "''"
+      confidential   = null
       comment_prefix = "000000f1"
       terminate_code = "DispatcherFailed"
     })
@@ -137,6 +138,7 @@ locals {
         incident       = "triggerBody()?['incident']"
         decision       = "triggerBody()?['decision']"
         responder      = "parameters('responder')"
+        confidential   = "parameters('confidential')"
         comment_prefix = "000000f2"
         terminate_code = "ResponderFailed"
       })
@@ -157,7 +159,9 @@ locals {
   sync_lease_turns        = floor((local.sync_lease_minutes * 60) / local.sync_lease_wait_seconds) + 15
 
   # The responders marked confidential, and the products they take in small letters. Sync keeps the
-  # detail of an alert from one of these products off a ticket that none of these responders raised.
+  # detail of an alert from one of these products off a ticket that none of these responders raised,
+  # and the dispatcher, the responders and sync say in a row's Confidential column when the incident
+  # is one of theirs.
   confidential_responders = sort([for k, h in var.responders : k if h.confidential])
   confidential_products   = sort(distinct(flatten([for k, h in var.responders : [for p in h.products : lower(p)] if h.confidential])))
 
@@ -193,6 +197,7 @@ locals {
       incident       = "triggerBody()?['incident']"
       decision       = "triggerBody()?['decision']"
       responder      = "'sync'"
+      confidential   = "coalesce(actions('Compose_-_Confidential')?['outputs'], false)"
       comment_prefix = "000000f3"
       terminate_code = "SyncFailed"
     })
@@ -295,6 +300,7 @@ locals {
       incident       = null
       decision       = null
       responder      = null
+      confidential   = null
       comment_prefix = null
       terminate_code = "IntakeFailed"
     })
@@ -358,6 +364,7 @@ locals {
       incident       = null
       decision       = null
       responder      = null
+      confidential   = null
       comment_prefix = null
       terminate_code = "WatchFailed"
     })
@@ -375,9 +382,10 @@ locals {
         # The dispatcher calls the responders and sync, which call the ticket Logic App, so it deploys last.
         deploy_tier = 2
         parameters = merge(local.common_parameters, {
-          claim_stale_minutes = { type = "Int", value = tostring(var.claim_stale_minutes) }
-          default_responder   = { type = "String", value = var.default_responder }
-          routes              = { type = "Array", value = jsonencode(local.routes) }
+          claim_stale_minutes     = { type = "Int", value = tostring(var.claim_stale_minutes) }
+          confidential_responders = { type = "Array", value = jsonencode(local.confidential_responders) }
+          default_responder       = { type = "String", value = var.default_responder }
+          routes                  = { type = "Array", value = jsonencode(local.routes) }
         })
         connections = {
           azuresentinel = {
@@ -506,12 +514,13 @@ locals {
         title       = "Request - responder (${k}): builds the ticket for an incident the dispatcher has claimed and has it raised"
         definition  = local.responder_definitions[k]
         deploy_tier = 1
-        # Every responder is given all three, empty where its entry leaves one unset, so the one
-        # template serves them all. An empty destination is where new tickets go.
+        # Every responder is given all four, empty or false where its entry leaves one unset, so the
+        # one template serves them all. An empty destination is where new tickets go.
         parameters = merge(local.common_parameters, {
           responder    = { type = "String", value = k }
           title_prefix = { type = "String", value = var.responders[k].title_prefix == null ? "" : var.responders[k].title_prefix }
           destination  = { type = "String", value = var.responders[k].destination == null ? "" : var.responders[k].destination }
+          confidential = { type = "Bool", value = tostring(var.responders[k].confidential) }
         })
         access_control = local.called_by_logic_apps_only
       }

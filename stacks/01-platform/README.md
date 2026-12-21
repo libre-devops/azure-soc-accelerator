@@ -15,7 +15,7 @@ What the platform builds in its resource group, and what the stacks after it tak
 | What | Module | Notes |
 | --- | --- | --- |
 | Resource group `rg-<short>-<loc>-<env>-001` | `libre-devops/rg/azurerm` | Everything below. `02-content` adds its workbooks to it, and `03-observability` its dashboard, alerts and action group. |
-| Microsoft Sentinel workspace `log-<short>-<loc>-<env>-001` | `libre-devops/log-analytics-workspace/azurerm` | 90 days (`workspace_retention_days`), no daily cap unless `workspace_daily_quota_gb` sets one, local authentication off. It holds the custom table `SocIncidents_CL`, whose 18 columns are listed once, in `locals.tf`. |
+| Microsoft Sentinel workspace `log-<short>-<loc>-<env>-001` | `libre-devops/log-analytics-workspace/azurerm` | 90 days (`workspace_retention_days`), no daily cap unless `workspace_daily_quota_gb` sets one, local authentication off. It holds the custom table `SocIncidents_CL`, whose 19 columns are listed once, in `locals.tf`. |
 | Microsoft Sentinel | `libre-devops/sentinel/azurerm` | The onboarding on the workspace. |
 | SentinelHealth | `libre-devops/diagnostic-settings/azurerm` | `diag-sentinel-health`: Sentinel's own record of each automation rule run and each playbook it triggers. |
 | Data collection endpoint and rule | `libre-devops/data-collection/azurerm` | `dce-<short>-<loc>-<env>-001` and `dcr-<short>-<loc>-<env>-001`: the stream `Custom-SocIncidents_CL` into the table. |

@@ -11,6 +11,9 @@
     "destination": {
       "type": "String"
     },
+    "confidential": {
+      "type": "Bool"
+    },
     "ledger_table_url": {
       "type": "String"
     },
@@ -130,7 +133,8 @@
             "TicketUrl": "",
             "Workflow": "@{workflow()?['name']}",
             "RunId": "@{workflow()?['run']?['name']}",
-            "Detail": ""
+            "Detail": "",
+            "Confidential": "@parameters('confidential')"
           },
           "runAfter": {
             "Response_-_Accepted": [

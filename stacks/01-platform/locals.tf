@@ -40,5 +40,6 @@ locals {
     { name = "Workflow", type = "string", description = "The Logic App that wrote the row." },
     { name = "RunId", type = "string", description = "That Logic App's run id." },
     { name = "Detail", type = "string", description = "A reason or an error, in words." },
+    { name = "Confidential", type = "boolean", description = "True when the incident's detail is for cleared readers only: on the dispatched row when the responder chosen is a confidential one, on every row a confidential responder writes, and on sync's rows when such a responder raised the ticket or the incident holds a confidential alert. False on every other row, one that could not tell included." },
   ]
 }

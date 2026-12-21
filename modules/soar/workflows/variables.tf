@@ -100,7 +100,9 @@ variable "responders" {
                     go where new tickets go.
       confidential  True for a responder whose products' alerts name a person and what they did with
                     the organisation's data, such as data loss prevention and insider risk. Sync
-                    keeps the detail of such an alert off any ticket this responder did not raise.
+                    keeps the detail of such an alert off any ticket this responder did not raise,
+                    and the rows about an incident it takes, or one that holds such an alert, say
+                    so in the incident table's Confidential column.
   EOT
   type = map(object({
     enrich       = optional(string)

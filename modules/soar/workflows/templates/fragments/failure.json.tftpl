@@ -110,7 +110,8 @@
                 "TicketUrl": "",
                 "Workflow": "@{workflow()?['name']}",
                 "RunId": "@{workflow()?['run']?['name']}",
-                "Detail": "@{coalesce(actions('Compose_-_Failure_detail')?['outputs'], 'The run failed and the detail could not be built; its history has it')}"
+                "Detail": "@{coalesce(actions('Compose_-_Failure_detail')?['outputs'], 'The run failed and the detail could not be built; its history has it')}",
+                "Confidential": %{ if confidential == null }false%{ else }"@${confidential}"%{ endif }
               }
             ],
             "authentication": {

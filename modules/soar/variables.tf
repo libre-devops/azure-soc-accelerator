@@ -187,7 +187,9 @@ variable "responders" {
     change to that ticket is told to the same place. confidential marks a responder whose products'
     alerts name a person and what they did with the organisation's data: when such an alert joins
     an incident whose ticket another responder raised, sync says only that a confidential alert
-    arrived and where it can be read, and names neither it nor the entities that came with it.
+    arrived and where it can be read, and names neither it nor the entities that came with it. The
+    rows about an incident such a responder takes, or one that holds such an alert, say so in the
+    incident table's Confidential column.
   EOT
   type = map(object({
     enrich       = optional(string)
