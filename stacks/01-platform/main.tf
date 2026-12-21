@@ -74,21 +74,13 @@ module "log_analytics" {
   }
 }
 
-# Microsoft Sentinel on the first workspace. Its onboarding_id carries the onboarding, and the wait
-# after it, to everything that needs Sentinel present.
-#
-# A workspace onboarded moments ago answers reads of new Sentinel content inconsistently for about
-# six minutes: a watchlist created 90 seconds after onboarding was missing from all but one API
-# version until then, so the content stack's apply failed with "Root object was present, but now
-# absent". The module's own 30 seconds is not enough, so the first apply waits eight minutes after
-# onboarding. Later applies do not wait.
+# Microsoft Sentinel on the first workspace. Its onboarding_id carries the onboarding (and a short
+# settle delay) to everything that needs Sentinel present.
 module "sentinel" {
   source  = "libre-devops/sentinel/azurerm"
   version = "~> 5.0"
 
   workspace_id = module.log_analytics.workspace_ids[local.workspace_name]
-
-  onboarding_settle_duration = "8m"
 }
 
 # Health monitoring, so SentinelHealth records each automation rule run and each playbook it
