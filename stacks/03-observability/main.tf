@@ -316,21 +316,53 @@ module "alerts" {
 }
 
 # Log Analytics Reader on the workspace lets each rule's identity run its query. The identities are
-# new, so the directory check is skipped rather than failing on replication lag.
+# new, so the directory check is skipped rather than failing on replication lag. Each rule has an
+# entry of its own, labelled by the number its name ends in (sqr_001_reads_workspace), because the
+# module keys an entry's assignments by each principal's place in its list: in one shared list,
+# adding or removing a rule would delete and remake the other rules' assignments.
 module "alert_rule_reader" {
   source  = "libre-devops/role-assignment/azurerm"
   version = "~> 5.1"
 
   role_assignments = {
-    alert_rules_read_workspace = {
+    for name in keys(local.alert_rules) : "sqr_${trimprefix(name, "sqr-${var.short}-${var.loc}-${local.env}-")}_reads_workspace" => {
       scope                            = local.upstream.workspace_id
-      principal_ids                    = [for name in keys(local.alert_rules) : module.alerts.scheduled_query_alert_identities[name].principal_id]
+      principal_ids                    = [module.alerts.scheduled_query_alert_identities[name].principal_id]
       role_names                       = ["Log Analytics Reader"]
       principal_type                   = "ServicePrincipal"
       skip_service_principal_aad_check = true
       description                      = "Lets the SOC health alert rules query the Microsoft Sentinel workspace."
     }
   }
+}
+
+# The rules once shared one entry, keyed by each rule's place in its list. These carry those
+# assignments to the rules' own entries, so they are kept rather than deleted and made again. The
+# rules' names differ only in the number they end in, so the list was in that order in every
+# environment. Remove them once every environment has applied this version.
+moved {
+  from = module.alert_rule_reader.azurerm_role_assignment.this["alert_rules_read_workspace|r0|p0"]
+  to   = module.alert_rule_reader.azurerm_role_assignment.this["sqr_001_reads_workspace|r0|p0"]
+}
+
+moved {
+  from = module.alert_rule_reader.azurerm_role_assignment.this["alert_rules_read_workspace|r0|p1"]
+  to   = module.alert_rule_reader.azurerm_role_assignment.this["sqr_002_reads_workspace|r0|p0"]
+}
+
+moved {
+  from = module.alert_rule_reader.azurerm_role_assignment.this["alert_rules_read_workspace|r0|p2"]
+  to   = module.alert_rule_reader.azurerm_role_assignment.this["sqr_003_reads_workspace|r0|p0"]
+}
+
+moved {
+  from = module.alert_rule_reader.azurerm_role_assignment.this["alert_rules_read_workspace|r0|p3"]
+  to   = module.alert_rule_reader.azurerm_role_assignment.this["sqr_004_reads_workspace|r0|p0"]
+}
+
+moved {
+  from = module.alert_rule_reader.azurerm_role_assignment.this["alert_rules_read_workspace|r0|p4"]
+  to   = module.alert_rule_reader.azurerm_role_assignment.this["sqr_005_reads_workspace|r0|p0"]
 }
 
 locals {

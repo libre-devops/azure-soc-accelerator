@@ -240,6 +240,15 @@ run "the_whole_estate_is_pinned_once_in_order" {
   }
 }
 
+run "each_alert_rule_reads_the_workspace_through_an_entry_of_its_own" {
+  command = plan
+
+  assert {
+    condition     = toset(keys(module.alert_rule_reader.role_assignment_ids)) == toset([for n in ["001", "002", "003", "004", "005"] : "sqr_${n}_reads_workspace|r0|p0"])
+    error_message = "Each alert rule reads the workspace through an entry of its own, labelled by the number its name ends in, so adding or removing a rule moves no other rule's assignment."
+  }
+}
+
 run "before_a_soar_stack" {
   command = plan
 
