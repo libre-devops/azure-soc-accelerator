@@ -186,7 +186,7 @@ The same SOAR is meant to run on either of two kinds of Logic App. Only the firs
 | --- | --- | --- |
 | Logic Apps | Consumption, on Microsoft's shared service | Logic App Standard, on an App Service Environment in your virtual network |
 | Cost | Each action that runs: a few US dollars a month while no incident arrives, most of it watch's timer | At least one Isolated v2 instance, around the clock |
-| Inbound | Public endpoints that take only Microsoft Entra ID sign-ins; the ledger behind a firewall that lets in only the SOAR's Logic Apps; the dispatcher and intake open to any address, with their signed addresses as the gate | The dispatcher open only to Microsoft Sentinel's addresses; the ledger and the Logic Apps' own storage on private endpoints, with public access off |
+| Inbound | Public endpoints that take only Microsoft Entra ID sign-ins; the ledger behind a firewall that lets in only the SOAR's Logic Apps; the dispatcher and intake open to any address, with their signed addresses as the gate | The dispatcher open only to Microsoft Sentinel's addresses and intake only to Azure Monitor's; every other Logic App reached only through its private endpoint, or not at all; the ledger and the apps' own storage on private endpoints, with public access off |
 | Outbound | Microsoft's shared addresses for the region, which cannot be narrowed | Through your network: a network security group, and your own firewall |
 | Use it for | Learning, trials and small estates | An estate that needs its traffic on its own network |
 
@@ -209,9 +209,9 @@ network that shares its DNS reaches Azure Monitor, so it joins a scope the estat
 stays off.
 
 The enterprise tier, on the same frame as the overview above so the two compare at a glance: the
-same platform, with the SOAR on Logic App Standard in an External App Service Environment, the
-ledger and the Logic Apps' storage on private endpoints, and the ticket Logic Apps in an app of
-their own that only the SOAR app reaches. It is a design, not built yet.
+same platform, with the SOAR on Logic App Standard in an External App Service Environment, one app
+for each workflow, and the ledger and the apps' storage on private endpoints. It is a design, not
+built yet: [docs/enterprise-tier.md](docs/enterprise-tier.md).
 
 ![Libre DevOps - SOC Enterprise Tier Diagram](docs/diagrams/export/soc-accelerator-Enterprise-tier.svg)
 
@@ -234,16 +234,16 @@ Sentinel.
 
 ### The enterprise tier (design, not built yet)
 
-On an App Service Environment the network is a boundary as well as identity. Coming in, the ASE
-subnet's network security group admits HTTPS only from Microsoft Sentinel's service tag, and the SOAR
-app's access restriction admits only that tag. Both apps' scm sites and the ticket app's own site
-take nothing from outside: the SOAR app calls the ticket app through the ticket app's private
-endpoint. The ledger and the Logic Apps' own storage have public access off and are reached through
-private endpoints. Going out, the network security group allows, in order, the private endpoints,
-Microsoft Entra ID, Azure Resource Manager, the region's managed connectors and Azure Monitor, and
-refuses everything else. Two points are not settled yet: whether the ticket systems are reached
-through a rule for their published addresses or through your own firewall, and where the Defender
-portal's automation calls from.
+On an App Service Environment the network is a boundary as well as identity. Each workflow is an app
+of its own. Coming in, the ASE subnet's network security group admits HTTPS from outside only from
+Microsoft Sentinel's and Azure Monitor's action group service tags; the dispatcher's access
+restriction admits only Sentinel's, and intake's only the action group's. Every other app takes
+calls only through its private endpoint, from an app holding a role to fetch its callback URL, or
+takes none at all. No scm site takes anything from outside. The ledger and the apps' own storage
+have public access off and are reached through private endpoints. Going out, the network security
+group allows, in order, the private endpoints, Microsoft Entra ID, Azure Resource Manager, the
+region's managed connectors and Azure Monitor, and refuses everything else. Points not settled yet,
+with the whole design, are in [docs/enterprise-tier.md](docs/enterprise-tier.md).
 
 ![Libre DevOps - SOC Enterprise Ingress Diagram](docs/diagrams/export/soc-accelerator-Enterprise-ingress.svg)
 
