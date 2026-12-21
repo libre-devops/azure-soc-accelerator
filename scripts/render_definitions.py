@@ -8,7 +8,8 @@ would be given to build/parameters/<workflow name>.json, for the scenario tests.
 
 With --check, each one is then given to `ldo-go logicapp check`, told which parameters the
 deployment supplies and which connections it wires, so a parameter a definition declares and nothing
-supplies fails here and not in Azure.
+supplies fails here and not in Azure. Each is also held to limits Azure enforces that ldo-go's
+offline check does not know yet (azure_limits below), each learned from an apply Azure refused.
 
 Usage: render_definitions.py [--check] [--ldo-go PATH]
 """
@@ -21,6 +22,11 @@ import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+TRIGGER_DESCRIPTION_LIMIT = 1024
+# Where a JSON Schema holds other schemas: under a map of them, a list of them, or one alone.
+SCHEMA_MAPS = ("properties", "patternProperties", "definitions", "$defs", "dependentSchemas")
+SCHEMA_LISTS = ("anyOf", "allOf", "oneOf", "prefixItems")
+SCHEMA_ONE = ("items", "not", "additionalProperties", "additionalItems", "contains", "if", "then", "else", "propertyNames")
 RENDER = ROOT / "modules" / "soar" / "workflows" / "render"
 OUT = ROOT / "build" / "definitions"
 VALUES = ROOT / "build" / "parameters"
@@ -78,10 +84,69 @@ def write(gate):
     return paths
 
 
+def keywords(schema):
+    """Every keyword a JSON Schema uses, in it and in the schemas it holds, but not property names."""
+    if not isinstance(schema, dict):
+        return set()
+    found = set(schema)
+    for key in SCHEMA_MAPS:
+        for inner in (schema.get(key) or {}).values():
+            found |= keywords(inner)
+    for key in SCHEMA_LISTS:
+        for inner in schema.get(key) or []:
+            found |= keywords(inner)
+    for key in SCHEMA_ONE:
+        found |= keywords(schema.get(key))
+    return found
+
+
+def action_types(actions):
+    """The type of every action, at every depth."""
+    found = set()
+    for action in (actions or {}).values():
+        found.add(action.get("type"))
+        found |= action_types(action.get("actions"))
+        found |= action_types((action.get("else") or {}).get("actions"))
+        for case in (action.get("cases") or {}).values():
+            found |= action_types(case.get("actions"))
+        found |= action_types((action.get("default") or {}).get("actions"))
+    return found
+
+
+def azure_limits(definition):
+    """What Azure refuses in a definition that ldo-go's offline check passes: one line for each.
+
+    A trigger's description may be at most 1,024 characters (TriggerDescriptionTooLong). A Request
+    trigger's schema may not use pattern or patternProperties when Azure validates bodies against
+    it, which it does when the trigger sets EnableSchemaValidation or any action is an
+    OpenApiConnection (TriggerInputSchemaNotSupported). Both are candidates for ldo-go itself.
+    """
+    found = []
+    validates = "OpenApiConnection" in action_types(definition.get("actions"))
+    for name, trigger in (definition.get("triggers") or {}).items():
+        description = trigger.get("description") or ""
+        if len(description) > TRIGGER_DESCRIPTION_LIMIT:
+            found.append(
+                f"trigger {name}: its description is {len(description)} characters, and Azure takes at most "
+                f"{TRIGGER_DESCRIPTION_LIMIT} (TriggerDescriptionTooLong)"
+            )
+        if trigger.get("type") == "Request" and (validates or "EnableSchemaValidation" in str(trigger.get("operationOptions") or "")):
+            refused = sorted(keywords((trigger.get("inputs") or {}).get("schema")) & {"pattern", "patternProperties"})
+            if refused:
+                found.append(
+                    f"trigger {name}: its schema uses {' and '.join(refused)}, which Azure refuses in a schema it "
+                    "validates request bodies against (TriggerInputSchemaNotSupported)"
+                )
+    return found
+
+
 def check(gate, paths, ldo_go):
     """Check each definition. True when all pass."""
     passed = True
     for name, path in paths.items():
+        for finding in azure_limits(json.loads(path.read_text(encoding="utf-8"))):
+            print(f"{path.relative_to(ROOT)}: {finding}")
+            passed = False
         command = [ldo_go, "logicapp", "check", str(path), "--strict", "--schema"]
         for parameter in gate[name]["supplied"]:
             command += ["--supplied", parameter]
