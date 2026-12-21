@@ -21,7 +21,7 @@ licence or a directory role is behind an `enable_` variable that is off by defau
 | Workbooks | `libre-devops/sentinel-workbook/azurerm` | The module's four baseline workbooks (incident overview, identity sign-in analysis, ingestion health, detection activity), plus any in `workbooks`. Tune or drop a baseline one with `workbook_baseline_overrides`. |
 | Activity log export | `libre-devops/diagnostic-settings/azurerm` | A subscription diagnostic setting that sends the activity log to the `AzureActivity` table. |
 | Data connectors | `libre-devops/sentinel-data-connector/azurerm` | Each behind its own switch, all off by default. |
-| Watchlist `wl-approved-deployers` | `libre-devops/sentinel-watchlist/azurerm` | Rows from `watchlists/approved-deployers.csv`. |
+| Watchlist `wl-approved-deployers` | `libre-devops/sentinel-watchlist/azapi` | Rows from `watchlists/approved-deployers.csv`. Retries Sentinel's "does not exist" answer for a watchlist it has just created, which can last a while after the workspace is recreated. |
 | Analytics rule | `libre-devops/sentinel-alert-rule/azurerm` | Query from `rules/unapproved-role-assignment.kql`. |
 
 What the stack adds to the workspace, and what stays off until its switch is set:

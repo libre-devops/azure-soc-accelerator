@@ -117,8 +117,10 @@ module "activity_log" {
   }
 }
 
+# Through azapi, so the apply waits out Sentinel answering "does not exist" for a watchlist it has
+# just created, which can go on for a while after the workspace is recreated.
 module "sentinel_watchlist" {
-  source  = "libre-devops/sentinel-watchlist/azurerm"
+  source  = "libre-devops/sentinel-watchlist/azapi"
   version = "~> 5.0"
 
   workspace_id = local.upstream.workspace_id
