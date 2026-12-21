@@ -216,11 +216,32 @@ The other way round from setting it up:
 1. `just destroy soar` removes the Logic Apps and the ticket identity, so nothing can call the
    instance as that identity again.
 2. `just destroy prerequisites` deletes the app registration.
-3. In the instance, delete what `just servicenow-setup` wrote: the user whose user ID is the ticket
-   identity's object id, whose roles go with it, then the OIDC entity "Microsoft Sentinel ticket
-   automation" and the OIDC provider configuration "Microsoft Entra ID (ticket automation)" (the
-   names the setup script gives them unless told others). A Personal Developer Instance can be
-   reset instead.
+3. `just servicenow-teardown` deals with the user `just servicenow-setup` made for the identity.
+4. In the instance, delete the OIDC entity "Microsoft Sentinel ticket automation" and the OIDC
+   provider configuration "Microsoft Entra ID (ticket automation)" (the names the setup script gives
+   them unless told others). Other environments that raise tickets in the same instance use them
+   too, so leave them while any does. A Personal Developer Instance can be reset instead.
+
+The ticket identity is made with the SOAR stack and goes with it, so every build has a new one, and
+every destroy leaves the user made for the last one behind. Such a user can sign nobody in, since
+its identity is gone, but it is clutter, and it holds a role. `just servicenow-teardown` finds the
+users setup made, by the names it gives them, asks Microsoft Entra ID which of their identities
+still exist, and deactivates the users whose identity is gone:
+
+```sh
+just servicenow-teardown --dry-run   # what it would change, changing nothing
+just servicenow-teardown             # deactivate them
+just servicenow-teardown --delete    # or delete them, with their roles
+```
+
+It keeps a user whose identity still exists, such as another environment's, and always keeps this
+environment's ticket identity while it exists. If Microsoft Entra ID gives anything but a clear
+answer for an identity, it stops before touching that user. A deactivated user still shows on the
+tickets it raised, as their opener; a deleted one no longer does, which is why deactivating is the
+default. Running
+`just servicenow-setup` again makes a deactivated user active again. It needs the same ServiceNow
+sign-in as setup, and an Azure CLI sign-in that can read the tenant's service principals, which
+any member of the tenant can.
 
 ## When it does not work
 

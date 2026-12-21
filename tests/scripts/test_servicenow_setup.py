@@ -25,9 +25,13 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent / "
 
 import servicenow_setup  # noqa: E402  (the path is set on the line above)
 
+IDENTITY_USER = servicenow_setup.IDENTITY_USER
+
 TENANT = "11111111-1111-1111-1111-111111111111"
 AUDIENCE = "22222222-2222-2222-2222-222222222222"
 IDENTITY = "33333333-3333-3333-3333-333333333333"
+OTHER = "44444444-4444-4444-4444-444444444444"
+GONE = "55555555-5555-5555-5555-555555555555"
 SIGN_IN = "Basic " + base64.b64encode(b"admin:made-up-password").decode("ascii")
 
 
@@ -81,9 +85,18 @@ class TableApi(http.server.BaseHTTPRequestHandler):
                     row.update(body)
                     return self.answer(200, {"result": row})
             return self.answer(404, {"error": {"message": "No Record found"}})
+        if self.command == "DELETE":
+            for row in table:
+                if row["sys_id"] == parts[4]:
+                    table.remove(row)
+                    # ServiceNow answers a delete with no body.
+                    self.send_response(204)
+                    self.end_headers()
+                    return None
+            return self.answer(404, {"error": {"message": "No Record found"}})
         return self.answer(405, {"error": {"message": "Method not allowed"}})
 
-    do_GET = do_POST = do_PATCH = handle_call  # noqa: N815  (the base class names them)
+    do_GET = do_POST = do_PATCH = do_DELETE = handle_call  # noqa: N815  (the base class names them)
 
 
 def serve():
@@ -99,6 +112,21 @@ def serve():
     }
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
+
+
+class Directory:
+    """Microsoft Entra ID as the teardown sees it: the identities it has, and any it cannot answer for."""
+
+    def __init__(self, *existing, unanswered=()):
+        self.existing = set(existing)
+        self.unanswered = set(unanswered)
+        self.asked = []
+
+    def exists(self, object_id):
+        self.asked.append(object_id)
+        if object_id in self.unanswered:
+            raise servicenow_setup.Refused(f"Microsoft Entra ID did not say whether the identity {object_id} exists (HTTP 403), so nothing more was changed.")
+        return object_id in self.existing
 
 
 class SetupTests(unittest.TestCase):
@@ -132,6 +160,26 @@ class SetupTests(unittest.TestCase):
         return self.run_script(
             "--tenant-id", TENANT, "--audience-client-id", AUDIENCE, "--identity-object-id", IDENTITY, *extra, url=url, with_url=with_url
         )
+
+    def tear_down(self, *extra, directory=None):
+        """Run --teardown against the stand-in and a directory held in memory."""
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = servicenow_setup.main(["--instance-url", self.url, "--teardown", *extra], directory=directory or Directory())
+            except SystemExit as stopped:
+                code = stopped.code
+        return code, out.getvalue(), err.getvalue()
+
+    def three_builds(self):
+        """Users setup made for three identities, and a person's account, which is none of setup's."""
+        for identity in (IDENTITY, OTHER, GONE):
+            self.run_script("--tenant-id", TENANT, "--audience-client-id", AUDIENCE, "--identity-object-id", identity)
+        self.tables["sys_user"].append({"sys_id": "c" * 32, "user_name": "alex", "first_name": "Alex", "last_name": IDENTITY_USER, "active": "true"})
+
+    def user(self, user_name):
+        found = [row for row in self.tables["sys_user"] if row["user_name"] == user_name]
+        return found[0] if found else None
 
     def use_ldo_sign_in(self, instance_url):
         """Hold the sign-in as ldo's SNOW_* settings for instance_url, and nothing else."""
@@ -310,6 +358,119 @@ class SetupTests(unittest.TestCase):
         with mock.patch.object(servicenow_setup.getpass, "getpass", return_value="typed-password") as asked:
             self.set_up("--username", "someone.else")
         asked.assert_called_once()
+
+    def test_teardown_deactivates_the_users_whose_identity_is_gone_and_keeps_the_rest(self):
+        self.three_builds()
+        directory = Directory(IDENTITY, OTHER)
+        code, out, err = self.tear_down(directory=directory)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual({name: self.user(name)["active"] for name in (IDENTITY, OTHER, GONE, "alex")},
+                         {IDENTITY: "true", OTHER: "true", GONE: "false", "alex": "true"})
+        self.assertIn(f"deactivate user: {GONE}", out)
+        self.assertIn(f"kept     user: {OTHER}, whose identity Microsoft Entra ID still has", out)
+        self.assertIn("3 user(s) setup made: 2 kept, 1 whose identity is gone.", out)
+        # Only the users setup made are asked about: a person's account is none of its business.
+        self.assertEqual(sorted(directory.asked), sorted([IDENTITY, OTHER, GONE]))
+        self.assertNotIn("made-up-password", out + err)
+
+    def test_teardown_with_delete_deletes_them(self):
+        self.three_builds()
+        code, out, _ = self.tear_down("--delete", directory=Directory(IDENTITY, OTHER))
+        self.assertEqual(code, 0)
+        self.assertIsNone(self.user(GONE))
+        self.assertEqual(sorted(row["user_name"] for row in self.tables["sys_user"]), sorted([IDENTITY, OTHER, "alex"]))
+        self.assertIn(f"delete user: {GONE}", out)
+
+    def test_a_teardown_dry_run_says_what_it_would_do_and_changes_nothing(self):
+        self.three_builds()
+        before = json.dumps(self.tables["sys_user"], sort_keys=True)
+        code, out, _ = self.tear_down("--dry-run", "--delete", directory=Directory(IDENTITY))
+        self.assertEqual(code, 0)
+        self.assertEqual(json.dumps(self.tables["sys_user"], sort_keys=True), before)
+        self.assertIn(f"would delete user: {OTHER}", out)
+        self.assertIn(f"would delete user: {GONE}", out)
+        self.assertFalse([call for call in self.server.state["calls"] if call[0] in ("PATCH", "DELETE", "POST") and "/sys_user/" in call[1]])
+
+    def test_teardown_keeps_this_environments_identity_whatever_entra_id_says(self):
+        # A just-made identity can take a moment to show in Microsoft Graph.
+        self.three_builds()
+        code, out, _ = self.tear_down("--identity-object-id", IDENTITY, directory=Directory())
+        self.assertEqual(code, 0)
+        self.assertEqual((self.user(IDENTITY)["active"], self.user(OTHER)["active"], self.user(GONE)["active"]), ("true", "false", "false"))
+        self.assertIn(f"kept     user: {IDENTITY}, this environment's ticket identity", out)
+
+    def test_teardown_stops_when_entra_id_gives_no_clear_answer(self):
+        self.three_builds()
+        code, _, err = self.tear_down(directory=Directory(IDENTITY, unanswered=[OTHER]))
+        self.assertEqual(code, 1)
+        self.assertIn(f"did not say whether the identity {OTHER} exists", err)
+        self.assertEqual((self.user(OTHER)["active"], self.user(GONE)["active"]), ("true", "true"))
+
+    def test_setup_makes_a_deactivated_user_active_again(self):
+        self.three_builds()
+        self.tear_down(directory=Directory(IDENTITY, OTHER))
+        self.run_script("--tenant-id", TENANT, "--audience-client-id", AUDIENCE, "--identity-object-id", GONE)
+        self.assertEqual(self.user(GONE)["active"], "true")
+
+    def test_teardown_with_no_users_of_setups_says_so(self):
+        code, out, _ = self.tear_down(directory=Directory())
+        self.assertEqual(code, 0)
+        self.assertIn("No user here is one setup made for a ticket identity.", out)
+
+    def test_delete_goes_with_teardown(self):
+        code, _, err = self.run_script("--delete")
+        self.assertEqual(code, 2)
+        self.assertIn("--delete goes with --teardown", err)
+
+
+class GraphApi(http.server.BaseHTTPRequestHandler):
+    """Microsoft Graph's servicePrincipals, as far as the teardown asks: there, gone, or not saying."""
+
+    def log_message(self, format, *args):  # noqa: A002  (the base class names it)
+        pass
+
+    def do_GET(self):  # noqa: N802  (the base class names it)
+        self.server.seen.append(self.headers.get("Authorization"))
+        object_id = urllib.parse.urlsplit(self.path).path.rsplit("/", 1)[1]
+        status = {IDENTITY: 200, GONE: 404}.get(object_id, 403)
+        payload = json.dumps({"id": object_id} if status == 200 else {"error": {"code": "x"}}).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+
+class DirectoryTests(unittest.TestCase):
+    def setUp(self):
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), GraphApi)
+        self.server.seen = []
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+
+        def az(command, **_):
+            self.assertEqual(command[:3], ["az", "account", "get-access-token"])
+            self.assertIn("https://graph.microsoft.com", command)
+            return mock.Mock(returncode=0, stdout="made-up-token\n", stderr="")
+
+        self.directory = servicenow_setup.Directory(run=az, base=f"http://127.0.0.1:{self.server.server_address[1]}")
+
+    def test_an_identity_that_is_there_exists(self):
+        self.assertTrue(self.directory.exists(IDENTITY))
+        self.assertEqual(self.server.seen, ["Bearer made-up-token"])
+
+    def test_an_identity_that_is_gone_does_not(self):
+        self.assertFalse(self.directory.exists(GONE))
+
+    def test_any_other_answer_stops_the_run(self):
+        with self.assertRaises(servicenow_setup.Refused):
+            self.directory.exists(OTHER)
+
+    def test_no_token_stops_the_run(self):
+        directory = servicenow_setup.Directory(run=lambda command, **_: mock.Mock(returncode=1, stdout="", stderr="Please run az login."))
+        with self.assertRaises(servicenow_setup.Refused):
+            directory.exists(IDENTITY)
 
 
 if __name__ == "__main__":

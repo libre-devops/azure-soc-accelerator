@@ -15,6 +15,15 @@ this script creates through the Table API, signed in as an administrator of the 
 It can be run again at any time: each record is looked up first and updated in place, so nothing is
 made twice. docs/servicenow.md explains each setting and what a wrong one looks like.
 
+--teardown undoes step 3 for identities that are gone. A ticket identity is made with the SOAR stack
+and goes with it, so each build leaves a user behind for an identity that no longer exists. It finds
+the users this script made, by the names it gives them, asks Microsoft Entra ID (as whoever the
+Azure CLI is signed in as) whether each one's identity is still there, and deactivates each user
+whose identity is gone, or with --delete deletes it. A user whose identity is still there, such as
+another environment's, is kept, and so is --identity-object-id's. Anything but a clear answer from
+Entra ID stops the run before that user is touched. Running setup again makes a deactivated user
+active again.
+
 The instance is --instance-url, else SERVICENOW_INSTANCE_URL, else ldo's SNOW_INSTANCE_URL. The
 administrator's password is read from SERVICENOW_PASSWORD; else from ldo's SNOW_INSTANCE_PASSWORD,
 but only when the instance is the one ldo's SNOW_INSTANCE_URL names, so a password kept for one
@@ -26,9 +35,11 @@ Usage:
       --identity-object-id ID [--role NAME ...] [--username NAME] [--dry-run]
   servicenow_setup.py [--instance-url URL] --show-choices [--table NAME] [--username NAME]
   servicenow_setup.py [--instance-url URL] --show-ticket TICKET [--identity-object-id ID] [--table NAME]
+  servicenow_setup.py [--instance-url URL] --teardown [--identity-object-id ID] [--delete] [--dry-run]
 
-`just servicenow-setup`, `just servicenow-choices` and `just servicenow-ticket` run it with the ids
-looked up for you. --show-choices and --show-ticket only read.
+`just servicenow-setup`, `just servicenow-choices`, `just servicenow-ticket` and
+`just servicenow-teardown` run it with the ids looked up for you. --show-choices and --show-ticket
+only read, and so does --teardown with --dry-run.
 """
 
 import argparse
@@ -37,6 +48,7 @@ import getpass
 import json
 import os
 import re
+import subprocess
 import sys
 import urllib.error
 import urllib.parse
@@ -49,6 +61,9 @@ TICKET_NUMBER = re.compile(r"^[A-Za-z]{2,10}[0-9]{4,}$")
 # An instance's name alone, such as dev12345, means https://dev12345.service-now.com, as ldo reads it.
 INSTANCE_NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+GRAPH = "https://graph.microsoft.com"
+# The last name setup gives every user it makes, which is how --teardown finds them.
+IDENTITY_USER = "(managed identity)"
 
 
 class Refused(Exception):
@@ -68,6 +83,13 @@ class NoRedirects(urllib.request.HTTPRedirectHandler):
             f"The instance answered with a redirect to {target}. A developer instance that is asleep "
             "does this: wake it in the ServiceNow developer portal, then run this again."
         )
+
+
+class NoGraphRedirects(urllib.request.HTTPRedirectHandler):
+    """Refuse every redirect from Microsoft Graph, which never sends one, so the token is never sent on."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise Refused("Microsoft Graph answered with a redirect, which is not followed with a token. Nothing more was changed.")
 
 
 class Instance:
@@ -92,7 +114,9 @@ class Instance:
             request.add_header("Content-Type", "application/json")
         try:
             with self.opener.open(request, timeout=60) as response:
-                return json.load(response).get("result")
+                text = response.read().decode("utf-8")
+                # A delete answers 204 with no body.
+                return json.loads(text).get("result") if text.strip() else None
         except urllib.error.HTTPError as error:
             detail = error.read().decode("utf-8", "replace").strip()[:600]
             hint = ""
@@ -128,6 +152,51 @@ class Instance:
         created = self.call("POST", f"/api/now/table/{table}", body=fields)
         print(f"created  {what}")
         return created["sys_id"]
+
+
+class Directory:
+    """Microsoft Entra ID, read as whoever the Azure CLI is signed in as."""
+
+    def __init__(self, run=subprocess.run, opener=None, base=GRAPH):
+        self.run = run
+        self.opener = opener or urllib.request.build_opener(NoGraphRedirects)
+        self.base = base
+        self.token = None
+
+    def access_token(self):
+        if self.token is None:
+            try:
+                done = self.run(
+                    ["az", "account", "get-access-token", "--resource", GRAPH, "--query", "accessToken", "--output", "tsv"],
+                    capture_output=True, text=True, check=False,
+                )
+            except FileNotFoundError as error:
+                raise Refused("The Azure CLI (az) is not installed, so there is no asking Microsoft Entra ID which identities exist.") from error
+            if done.returncode != 0 or not done.stdout.strip():
+                raise Refused(f"The Azure CLI gave no token for Microsoft Graph: {done.stderr.strip()[:300]} Sign in with az login.")
+            self.token = done.stdout.strip()
+        return self.token
+
+    def exists(self, object_id):
+        """Whether the tenant has a service principal with this object id. A managed identity is one,
+        under its principal id. Only a 200 or a 404 is an answer: anything else stops the run, so a
+        user is never taken for orphaned because the question could not be asked."""
+        request = urllib.request.Request(f"{self.base}/v1.0/servicePrincipals/{object_id}?$select=id", method="GET")
+        request.add_header("Authorization", f"Bearer {self.access_token()}")
+        request.add_header("Accept", "application/json")
+        try:
+            with self.opener.open(request, timeout=60):
+                return True
+        except urllib.error.HTTPError as error:
+            error.close()
+            if error.code == 404:
+                return False
+            raise Refused(
+                f"Microsoft Entra ID did not say whether the identity {object_id} exists (HTTP {error.code}), "
+                "so nothing more was changed."
+            ) from error
+        except urllib.error.URLError as error:
+            raise Refused(f"Microsoft Graph could not be reached: {error.reason}. Nothing more was changed.") from error
 
 
 def records(arguments):
@@ -204,6 +273,48 @@ def set_up(instance, arguments):
         else:
             instance.call("POST", "/api/now/table/sys_user_has_role", body={"user": user_id, "role": role["sys_id"]})
             print(f"granted  role: {name}")
+
+
+def tear_down(instance, directory, arguments):
+    """Deactivate, or delete, the users this script made for identities that are gone."""
+    found = instance.call(
+        "GET",
+        "/api/now/table/sys_user",
+        {
+            "sysparm_query": f"last_name={IDENTITY_USER}^first_name={arguments.user_label}^web_service_access_only=true^ORDERBYsys_created_on",
+            "sysparm_fields": "sys_id,user_name,active,sys_created_on",
+            "sysparm_limit": "500",
+        },
+    ) or []
+    # setup gives a user an identity's object id as its user ID, so any other is not one of its users.
+    users = [user for user in found if GUID.match(user.get("user_name") or "")]
+    if not users:
+        print("No user here is one setup made for a ticket identity.")
+        return
+    ours = (arguments.identity_object_id or "").lower()
+    would = "would " if arguments.dry_run else ""
+    gone = 0
+    for user in users:
+        object_id, made = user["user_name"], user.get("sys_created_on") or "at a time not given"
+        if object_id.lower() == ours:
+            print(f"kept     user: {object_id}, this environment's ticket identity")
+            continue
+        if directory.exists(object_id):
+            print(f"kept     user: {object_id}, whose identity Microsoft Entra ID still has")
+            continue
+        gone += 1
+        if arguments.delete:
+            if not arguments.dry_run:
+                instance.call("DELETE", f"/api/now/table/sys_user/{user['sys_id']}")
+            print(f"{would}delete user: {object_id}, made {made}: its identity is gone")
+        elif str(user.get("active")).lower() == "false":
+            print(f"inactive user: {object_id}, made {made}: its identity is gone, and the user is inactive already")
+        else:
+            if not arguments.dry_run:
+                instance.call("PATCH", f"/api/now/table/sys_user/{user['sys_id']}", body={"active": "false"})
+            print(f"{would}deactivate user: {object_id}, made {made}: its identity is gone")
+    kept = len(users) - gone
+    print(f"{len(users)} user(s) setup made: {kept} kept, {gone} whose identity is gone.")
 
 
 def show_choices(instance, table):
@@ -321,7 +432,9 @@ def parse(argv):
     parser.add_argument("--username", help="the administrator to sign in as (default: SERVICENOW_USERNAME, else ldo's SNOW_INSTANCE_USERNAME on ldo's instance, else admin)")
     parser.add_argument("--show-choices", action="store_true", help="list the table's state and severity values, and change nothing")
     parser.add_argument("--show-ticket", metavar="TICKET", help="show the ticket with this number, or the tickets raised under this correlation id, and change nothing")
-    parser.add_argument("--dry-run", action="store_true", help="print the records that would be written, and call nothing")
+    parser.add_argument("--dry-run", action="store_true", help="print the records that would be written, and call nothing; with --teardown, say what would change, and change nothing")
+    parser.add_argument("--teardown", action="store_true", help="deactivate the users setup made for ticket identities Microsoft Entra ID no longer has")
+    parser.add_argument("--delete", action="store_true", help="with --teardown, delete those users rather than deactivate them")
     arguments = parser.parse_args(argv)
 
     if not arguments.instance_url:
@@ -335,7 +448,17 @@ def parse(argv):
     if not TABLE_NAME.match(arguments.table):
         parser.error("--table must be a table name, such as sn_si_incident")
 
-    if arguments.show_ticket is not None:
+    if arguments.delete and not arguments.teardown:
+        parser.error("--delete goes with --teardown")
+    if arguments.teardown:
+        if arguments.show_choices or arguments.show_ticket is not None:
+            parser.error("--teardown goes alone, without --show-choices or --show-ticket")
+        if arguments.identity_object_id and not GUID.match(arguments.identity_object_id):
+            parser.error("--identity-object-id must be a GUID")
+        # The label goes into the Table API's encoded query, where ^ would start another condition.
+        if "^" in arguments.user_label or "\n" in arguments.user_label:
+            parser.error("--user-label cannot hold ^ or a line break")
+    elif arguments.show_ticket is not None:
         # Both forms are checked, because the value goes into the Table API's encoded query.
         if not (GUID.match(arguments.show_ticket) or TICKET_NUMBER.match(arguments.show_ticket)):
             parser.error("--show-ticket takes a ticket number, such as SIR0010001, or a correlation id")
@@ -350,10 +473,10 @@ def parse(argv):
     return arguments
 
 
-def main(argv=None):
+def main(argv=None, directory=None):
     arguments = parse(sys.argv[1:] if argv is None else argv)
 
-    if arguments.dry_run and not (arguments.show_choices or arguments.show_ticket):
+    if arguments.dry_run and not (arguments.show_choices or arguments.show_ticket or arguments.teardown):
         print(f"Nothing is called. These records would be written to {arguments.instance_url.rstrip('/')}:")
         print(json.dumps(records(arguments), indent=2))
         print(f"Roles granted to the user: {', '.join(arguments.role)}")
@@ -368,6 +491,9 @@ def main(argv=None):
             return 0
         if arguments.show_ticket:
             return show_ticket(instance, arguments.table, arguments.show_ticket, arguments.identity_object_id)
+        if arguments.teardown:
+            tear_down(instance, directory or Directory(), arguments)
+            return 0
         set_up(instance, arguments)
     except Refused as refused:
         print(str(refused), file=sys.stderr)

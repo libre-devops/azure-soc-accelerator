@@ -238,6 +238,16 @@ servicenow-choices table="sn_si_incident":
 servicenow-ticket ticket:
     bash scripts/servicenow.sh ticket "{{ workspace }}" "{{ ticket }}"
 
+# Each build of the SOAR stack makes a new ticket identity, and each destroy leaves the user setup
+# made for it behind. This finds those users, asks Microsoft Entra ID which identities are gone, and
+# deactivates their users (--delete deletes them; --dry-run changes nothing). This environment's
+# identity is always kept. docs/servicenow.md, Taking it away.
+[doc('Deactivate the ServiceNow users left behind by ticket identities that are gone. Example: just servicenow-teardown --dry-run')]
+[group('servicenow')]
+[positional-arguments]
+servicenow-teardown *args:
+    bash scripts/servicenow.sh teardown "{{ workspace }}" "$@"
+
 # stack is all, platform, content, observability, soar (the SOAR `soar` names) or prerequisites
 # (what that SOAR needs before its first apply: for ServiceNow, the app registration ServiceNow
 # accepts tokens for, applied by someone who may create one). Changes nothing in the estate: it

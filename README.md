@@ -298,6 +298,7 @@ just check     # every stack and module formatted, initialised without its backe
 | `just servicenow-setup` | Sets the ServiceNow instance up to accept the ticket identity, with the ids looked up in Azure; `--dry-run` shows what it would write |
 | `just servicenow-choices` | Lists the state and severity values the instance's table takes, and changes nothing |
 | `just servicenow-ticket <ticket>` | Shows a ticket, by its number or its correlation id, and whether the ticket identity raised it; changes nothing |
+| `just servicenow-teardown` | Deactivates the users setup made for ticket identities that are gone, which each destroy leaves behind; `--delete` deletes them, `--dry-run` changes nothing |
 | `just plan`, `just apply`, `just destroy` | Plans, applies or destroys a stack, or all of them in order, or what a SOAR needs before its first apply (`prerequisites`): see below |
 | `just e2e` | Proves a deployed SOAR end to end with a test incident: see [Proving it works](#proving-it-works) |
 | `just incident-raise`, `just incident-close <number>` | Raises a test incident, or closes an incident, and waits for its ticket to open or close |

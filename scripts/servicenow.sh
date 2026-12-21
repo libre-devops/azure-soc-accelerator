@@ -12,12 +12,18 @@
 #   servicenow.sh ticket <environment> <ticket number or correlation id>
 #       Show a ticket, and whether ServiceNow's ticket identity raised it. Reads only:
 #       `just servicenow-ticket`.
+#
+#   servicenow.sh teardown <environment> [--delete] [--dry-run]
+#       Deactivate, or delete, the users setup made for ticket identities Microsoft Entra ID no
+#       longer has: each build of the SOAR stack makes a new identity, and each destroy leaves its
+#       user behind. This environment's identity, while it exists, is always kept:
+#       `just servicenow-teardown`.
 set -euo pipefail
 
 operation="${1:-}"
 environment="${2:-}"
-if [[ ! "${operation}" =~ ^(setup|ticket)$ ]] || [[ ! "${environment}" =~ ^[a-z0-9]+$ ]]; then
-    echo "Usage: servicenow.sh setup|ticket <environment> [arguments]. The environment is the Terraform workspace, such as dev." >&2
+if [[ ! "${operation}" =~ ^(setup|ticket|teardown)$ ]] || [[ ! "${environment}" =~ ^[a-z0-9]+$ ]]; then
+    echo "Usage: servicenow.sh setup|ticket|teardown <environment> [arguments]. The environment is the Terraform workspace, such as dev." >&2
     exit 2
 fi
 shift 2
@@ -93,6 +99,13 @@ setup() {
         --audience-client-id "${app_id}" \
         --identity-object-id "${object_id}" \
         "$@"
+}
+
+teardown() {
+    local object_id
+    object_id=$(identity_object_id)
+    python3 "${repo_root}/scripts/servicenow_setup.py" --teardown \
+        ${object_id:+--identity-object-id "${object_id}"} "$@"
 }
 
 "${operation}" "$@"
