@@ -22,10 +22,12 @@ and never print a token.
       it returns: for a rule's query, what the rule would raise if it ran now.
   soc_live.py alert [--timeout-minutes 15]
       Have the health action group send its test alert to the intake Logic App, as Azure Monitor
-      sends a log search alert, which raises a real ticket, and wait for the ticket. Then send intake
-      the same alert resolved, as Azure Monitor does when an alert clears, and wait for the ticket to
-      close. Only intake is sent the test alert: the action group's email addresses are not. Exits 1
-      if a step fails or does not happen in time.
+      sends a log search alert, and wait for intake to find or raise its ticket. Azure gives every
+      test alert the same id, so once an earlier run has closed that ticket, send intake the same
+      alert under a new id, which raises a real ticket. Then send intake the alert resolved, as Azure
+      Monitor does when an alert clears, and wait for the ticket to close. Only intake is sent the
+      test alert: the action group's email addresses are not. Exits 1 if a step fails or does not
+      happen in time.
 
 Each takes --environment (default: TF_WORKSPACE, else dev); `just` passes its workspace. The
 recipes are `just incident-raise`, `just incident-close`, `just incident-trace`, `just e2e`,
@@ -490,6 +492,21 @@ def alert_opened(sentinel, since):
     return first, ticket
 
 
+def alert_raised(sentinel, tracking):
+    """intake's run for an alert sent to it under a known id, and the ticket it answered with, once
+    every run the alert started has finished; else None."""
+    runs = sentinel.runs(tracking)
+    if broken(runs):
+        raise Failed(f"{describe(broken(runs)[0])}, so the alert's ticket was not raised.")
+    intakes = [run for run in runs if run["workflow"] == "intake"]
+    if not intakes or not all(run["status"] in FINAL for run in runs):
+        return None
+    ticket = sentinel.step_answer("intake", intakes[0]["id"], "Workflow_-_Open_alert_ticket_")
+    if not ticket or not ticket.get("ticketNumber"):
+        raise Failed(f"intake's run {intakes[0]['id']} for {tracking} finished without a ticket.")
+    return intakes[0], ticket
+
+
 def alert_closed(sentinel, tracking, before):
     """What the ticket Logic App answered to the close, once the runs the resolved alert started have
     all finished; else None."""
@@ -511,33 +528,63 @@ def utc(seconds_ago=0):
     return moment.strftime("%Y-%m-%dT%H:%M:%S")
 
 
+def renamed(alert):
+    """The alert under a new id of its own, fired now, and the correlation id intake gives it. To
+    intake it is an alert it has never seen: intake finds an alert's ticket by the last part of its
+    id."""
+    fresh = copy.deepcopy(alert)
+    essentials = fresh["data"]["essentials"]
+    prefix, _, _ = (essentials.get("alertId") or "").rpartition("/")
+    if not prefix:
+        raise Failed("The test alert has no alert id, so there is no id to give it a new one in place of.")
+    name = str(uuid.uuid4())
+    essentials.update(alertId=f"{prefix}/{name}", monitorCondition="Fired", firedDateTime=f"{utc()}Z")
+    essentials.pop("resolvedDateTime", None)
+    return fresh, f"alert-{name}"
+
+
 def alert_e2e(sentinel, arguments, out=print, sleep=None):
     receiver = sentinel.intake_receiver()
     # A minute's grace, in case this machine's clock is ahead of Azure's.
     since = utc(seconds_ago=60)
     sentinel.send_test_alert(receiver)
     group = sentinel.estate.health_action_group
-    out(f"{group} sent its test alert to intake (and to no one else). Waiting for the ticket...")
-    run, ticket = wait_for(lambda: alert_opened(sentinel, since), arguments.timeout_minutes, "intake to raise the test alert's ticket", sleep=sleep)
+    out(f"{group} sent its test alert to intake (and to no one else). Waiting for intake...")
+    run, ticket = wait_for(lambda: alert_opened(sentinel, since), arguments.timeout_minutes, "intake to take the test alert", sleep=sleep)
     number, tracking = ticket["ticketNumber"], run["tracking"]
     out(f"Ticket {number} ({ticket.get('ticketSystem')}) holds {tracking}: {ticket.get('ticketUrl')}")
-    if ticket.get("state") == "closed":
-        raise Failed(
-            f"Ticket {number} was closed already, so intake left it as it was and there is nothing to close. "
-            "Azure gives every test alert the same alert id, so intake keeps one ticket for all of them, and an "
-            f"earlier test closed it. Reopen {number} in the ticket system to run this again."
-        )
     alert = copy.deepcopy(sentinel.trigger_body("intake", run["id"]))
-    essentials = ((alert or {}).get("data") or {}).get("essentials")
-    if not essentials:
+    if not ((alert or {}).get("data") or {}).get("essentials"):
         raise Failed(f"intake's run {run['id']} was not called with an alert in the common alert schema.")
-    essentials.update(monitorCondition="Resolved", resolvedDateTime=f"{utc()}Z")
+    delivered = None
+    if ticket.get("state") == "closed":
+        # Azure gives every test alert the same id, so intake keeps one ticket for all of them, and an
+        # earlier run closed it. The action group's alert has proved it reaches intake; the same alert
+        # under a new id proves the open and the close.
+        delivered = number
+        alert, tracking = renamed(alert)
+        out(
+            f"Ticket {number} was closed by an earlier run: Azure gives every test alert the same id. "
+            f"Sending intake the same alert under a new id, {tracking}..."
+        )
+        sentinel.azure.signed("POST", receiver["callbackUrl"], "send intake the alert under a new id", alert)
+        run, ticket = wait_for(lambda: alert_raised(sentinel, tracking), arguments.timeout_minutes, f"intake to raise a ticket for {tracking}", sleep=sleep)
+        number = ticket["ticketNumber"]
+        if ticket.get("state") == "closed":
+            raise Failed(f"intake answered {tracking}, an alert it had never seen, with ticket {number}, which is closed.")
+        out(f"Ticket {number} ({ticket.get('ticketSystem')}) holds {tracking}: {ticket.get('ticketUrl')}")
+    alert["data"]["essentials"].update(monitorCondition="Resolved", resolvedDateTime=f"{utc()}Z")
     before = {found["id"] for found in sentinel.runs(tracking)}
     sentinel.azure.signed("POST", receiver["callbackUrl"], "send intake the resolved alert", alert)
-    out("Sent intake the same alert resolved, as Azure Monitor does when an alert clears. Waiting for the ticket to close...")
+    out("Sent intake the alert resolved, as Azure Monitor does when an alert clears. Waiting for the ticket to close...")
     closed_ticket = wait_for(lambda: alert_closed(sentinel, tracking, before), arguments.timeout_minutes, f"ticket {number} to close", sleep=sleep)
-    out(f"Ticket {closed_ticket.get('ticketNumber', number)} is {closed_ticket.get('state', 'closed')}.")
-    out(f"PASS: the test alert raised ticket {number}, and resolving the alert closed it.")
+    if closed_ticket.get("state") != "closed":
+        raise Failed(f"The ticket Logic App answered the close of ticket {number} with the ticket {closed_ticket.get('state') or 'in no state'}.")
+    out(f"Ticket {closed_ticket.get('ticketNumber', number)} is closed.")
+    if delivered:
+        out(f"PASS: the test alert reached intake, which found ticket {delivered}; the alert under a new id raised ticket {number}, and resolving it closed it.")
+    else:
+        out(f"PASS: the test alert raised ticket {number}, and resolving the alert closed it.")
 
 
 def describe(run):
@@ -688,7 +735,7 @@ def parse(argv):
     proving = commands.add_parser("e2e", help="raise a test incident, wait for its ticket, close it, wait for the ticket to close")
     test_incident_options(proving)
 
-    alerting = commands.add_parser("alert", help="send the health action group's test alert to intake, wait for its ticket, resolve it, wait for the ticket to close")
+    alerting = commands.add_parser("alert", help="send the health action group's test alert to intake, and once its ticket is closed the same alert under a new id; resolve it and wait for the ticket to close")
     alerting.add_argument("--timeout-minutes", type=int, default=15, help="how long to wait for each step (default: 15)")
 
     querying = commands.add_parser("query", help="run a KQL file in the workspace (reads only)")

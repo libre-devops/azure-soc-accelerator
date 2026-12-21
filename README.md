@@ -373,11 +373,13 @@ just query stacks/02-content/rules/unapproved-role-assignment.kql   # what the r
 to intake alone, not to the action group's email addresses. The script waits for the ticket, sends
 intake the same alert resolved, as Azure Monitor does when an alert clears, and waits for the ticket
 to close. Azure gives every test alert the same alert id, so intake keeps one ticket for all of
-them: once a run has closed it, the next run finds it closed and stops, saying so. Reopen that
-ticket in the ticket system to run it again. It needs Monitoring Contributor on the platform's
-resource group, to have the action group send its test, and Reader on the SOAR's. The resolved alert
-is sent to intake from your machine, so with `intake_allowed_caller_ips` set, your address has to be
-on it for the run.
+them, and after the first run that ticket is closed. The action group's alert still proves it
+reaches intake; the script then sends intake the same alert under a new id, which raises a ticket
+of its own, and resolves that one. So it can be run as often as you like, and each run after the
+first raises and closes one ticket. It needs Monitoring Contributor on the platform's resource
+group, to have the action group send its test, and Reader on the SOAR's. The alerts after the first
+are sent to intake from your machine, so with `intake_allowed_caller_ips` set, your address has to
+be on it for the run.
 
 `scripts/soc_live.py` is the script behind the incident and alert recipes; `--help` lists
 everything it takes.

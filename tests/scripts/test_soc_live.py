@@ -372,40 +372,55 @@ TEST_ALERT = {
     },
 }
 RAISED = {"ticketSystem": "servicenow", "ticketId": "dee0", "ticketNumber": "SIR0010010", "ticketUrl": "https://example.service-now.com/x", "state": "open", "created": True}
+FRESH = {"ticketSystem": "servicenow", "ticketId": "dee1", "ticketNumber": "SIR0010011", "ticketUrl": "https://example.service-now.com/y", "state": "open", "created": True}
 
 
 class FakeAlertAzure(FakeAzure):
     """Azure as the alert test sees it: the health action group, intake's runs and what they recorded.
 
-    The action group's test starts an intake run, and each wait moves the story on.
+    The action group's test starts an intake run for the test alert's id, and each wait moves the
+    story on. An alert posted to intake starts its runs at once, under the correlation id intake
+    gives it, alert- and the last part of its id: a fired one opens a ticket, a resolved one closes
+    the ticket its id holds.
     """
 
-    def __init__(self, receivers=None, raised=None, story=()):
+    def __init__(self, receivers=None, raised=None, fresh=None, close_state="closed", story=()):
         super().__init__(story=story)
         intake = {"name": "soc-intake", "resourceId": INTAKE_ID, "callbackUrl": CALLBACK, "useCommonAlertSchema": True}
         self.receivers = [intake] if receivers is None else receivers
-        self.raised = raised or RAISED
+        self.tickets = {ALERT_TRACKING: raised or RAISED}
+        self.fresh = fresh or FRESH
+        self.close_state = close_state
+        self.fresh_status = "Succeeded"
         self.notifications = []
         self.posted = []
         self.steps = {}
+        self.count = 0
 
-    def add_run(self, workflow, run_id, status, steps=()):
-        entry = run(run_id, status, start=soc_live.utc() + "Z")
-        entry["properties"]["correlation"] = {"clientTrackingId": ALERT_TRACKING}
+    def add_run(self, workflow, status, steps=(), tracking=ALERT_TRACKING, error=None):
+        self.count += 1
+        run_id = f"{workflow[0]}{self.count}"
+        entry = run(run_id, status, start=soc_live.utc() + "Z", error=error)
+        entry["properties"]["correlation"] = {"clientTrackingId": tracking}
         self.runs.setdefault(workflow, []).append(entry)
         self.steps[run_id] = list(steps)
+        return run_id
 
     def arm(self, method, path, api_version, what, body=None, parameters=None):
         if method == "GET" and path.endswith("/providers/Microsoft.Insights/actionGroups/ag-ldo-uks-dev-001"):
             return {"properties": {"logicAppReceivers": self.receivers}}
         if method == "POST" and path.endswith("/actionGroups/ag-ldo-uks-dev-001/createNotifications"):
             self.notifications.append(body)
-            self.add_run("intake", "i1", "Running", [("Workflow_-_Open_alert_ticket_servicenow", "signed:open")])
+            self.add_run("intake", "Running", [("Workflow_-_Open_alert_ticket_servicenow", f"signed:open:{ALERT_TRACKING}")])
             return {}
         if method == "GET" and path.endswith("/providers/Microsoft.Logic/workflows"):
             return {"value": [{"name": PREFIX + name} for name in (*WORKFLOWS, "intake")]}
         if method == "GET" and path.endswith("/runs") and "$top" in (parameters or {}):
             return {"value": list(reversed(self.runs.get("intake", [])))}
+        if method == "GET" and path.endswith("/runs"):
+            tracking = parameters["$filter"].split("'")[1]
+            found = self.runs.get(path.split("/")[-2][len(PREFIX):], [])
+            return {"value": [entry for entry in found if entry["properties"]["correlation"]["clientTrackingId"] == tracking]}
         if method == "GET" and path.endswith("/actions"):
             return {"value": [
                 {"name": name, "properties": {"status": "Succeeded", "outputsLink": {"uri": link}}}
@@ -416,26 +431,35 @@ class FakeAlertAzure(FakeAzure):
         return super().arm(method, path, api_version, what, body, parameters)
 
     def signed(self, method, url, what, body=None):
-        if url == "signed:open":
-            return {"statusCode": 200, "body": self.raised}
-        if url == "signed:close":
-            return {"statusCode": 200, "body": {**self.raised, "state": "closed", "created": False}}
+        if url.startswith("signed:open:"):
+            return {"statusCode": 200, "body": self.tickets[url[len("signed:open:"):]]}
+        if url.startswith("signed:close:"):
+            ticket = self.tickets[url[len("signed:close:"):]]
+            return {"statusCode": 200, "body": {**ticket, "state": self.close_state, "created": False}}
         if url == "signed:trigger":
             return {"headers": {}, "body": copy.deepcopy(TEST_ALERT)}
         if method == "POST" and url == CALLBACK:
-            self.posted.append(body)
-            self.add_run("intake", "i2", "Succeeded", [
-                ("Workflow_-_Open_alert_ticket_servicenow", "signed:open"),
-                ("Workflow_-_Close_alert_ticket_servicenow", "signed:close"),
-            ])
-            self.add_run("ticket-servicenow", "t2", "Succeeded")
-            return {"correlationId": ALERT_TRACKING}
+            self.posted.append(copy.deepcopy(body))
+            essentials = body["data"]["essentials"]
+            tracking = "alert-" + essentials["alertId"].rsplit("/", 1)[1]
+            if essentials["monitorCondition"] == "Fired":
+                self.tickets.setdefault(tracking, self.fresh)
+                failed = self.fresh_status != "Succeeded"
+                self.add_run("intake", self.fresh_status, [] if failed else [("Workflow_-_Open_alert_ticket_servicenow", f"signed:open:{tracking}")],
+                             tracking=tracking, error="The ticket system refused the call" if failed else None)
+            else:
+                self.add_run("intake", "Succeeded", [
+                    ("Workflow_-_Open_alert_ticket_servicenow", f"signed:open:{tracking}"),
+                    ("Workflow_-_Close_alert_ticket_servicenow", f"signed:close:{tracking}"),
+                ], tracking=tracking)
+            self.add_run("ticket-servicenow", "Succeeded", tracking=tracking)
+            return {"correlationId": tracking}
         raise AssertionError(f"An unexpected signed call: {method} {url}")
 
 
 def answered(fake):
     fake.runs["intake"][0]["properties"]["status"] = "Succeeded"
-    fake.add_run("ticket-servicenow", "t1", "Succeeded")
+    fake.add_run("ticket-servicenow", "Succeeded")
 
 
 class AlertTests(unittest.TestCase):
@@ -450,10 +474,53 @@ class AlertTests(unittest.TestCase):
             "alertType": "logalertv2",
             "logicAppReceivers": [{"name": "soc-intake", "resourceId": INTAKE_ID, "callbackUrl": CALLBACK, "useCommonAlertSchema": True}],
         }])
+        self.assertEqual(len(fake.posted), 1)
         essentials = fake.posted[0]["data"]["essentials"]
         self.assertEqual((essentials["monitorCondition"], essentials["alertId"]), ("Resolved", TEST_ALERT["data"]["essentials"]["alertId"]))
         self.assertRegex(essentials["resolvedDateTime"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
         self.assertNotIn("not-to-be-printed", out + err)
+
+    def test_once_an_earlier_run_closed_the_test_ticket_the_alert_is_sent_again_under_a_new_id(self):
+        fake = FakeAlertAzure(raised={**RAISED, "state": "closed", "created": False}, story=[answered])
+        code, out, err = main(fake, "alert")
+        self.assertEqual(code, 0, err)
+        fired, resolved = (posted["data"]["essentials"] for posted in fake.posted)
+        old = TEST_ALERT["data"]["essentials"]["alertId"]
+        # The same alert, under an id of its own: same resource path, a new last part, fired now.
+        self.assertEqual(fired["alertId"].rsplit("/", 1)[0], old.rsplit("/", 1)[0])
+        self.assertNotEqual(fired["alertId"], old)
+        self.assertRegex(fired["alertId"].rsplit("/", 1)[1], r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$")
+        self.assertEqual((fired["monitorCondition"], fired["alertRule"]), ("Fired", "test-logAlertRule-v2"))
+        self.assertRegex(fired["firedDateTime"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+        self.assertNotIn("resolvedDateTime", fired)
+        # Then that alert resolved, so the ticket it raised is the one closed.
+        self.assertEqual((resolved["monitorCondition"], resolved["alertId"]), ("Resolved", fired["alertId"]))
+        tracking = "alert-" + fired["alertId"].rsplit("/", 1)[1]
+        self.assertIn(f"Ticket SIR0010010 was closed by an earlier run", out)
+        self.assertIn(f"Ticket SIR0010011 (servicenow) holds {tracking}", out)
+        self.assertIn("PASS: the test alert reached intake, which found ticket SIR0010010; the alert under a new id raised ticket SIR0010011, and resolving it closed it.", out)
+        self.assertNotIn("not-to-be-printed", out + err)
+
+    def test_the_alert_under_a_new_id_fails_and_nothing_is_resolved(self):
+        fake = FakeAlertAzure(raised={**RAISED, "state": "closed", "created": False}, story=[answered])
+        fake.fresh_status = "Failed"
+        code, _, err = main(fake, "alert")
+        self.assertEqual(code, 1)
+        self.assertIn("ended Failed (The ticket system refused the call), so the alert's ticket was not raised.", err)
+        self.assertEqual([posted["data"]["essentials"]["monitorCondition"] for posted in fake.posted], ["Fired"])
+
+    def test_an_alert_under_a_new_id_answered_with_a_closed_ticket_fails(self):
+        fake = FakeAlertAzure(raised={**RAISED, "state": "closed", "created": False}, fresh={**FRESH, "state": "closed", "created": False}, story=[answered])
+        code, _, err = main(fake, "alert")
+        self.assertEqual(code, 1)
+        self.assertIn("with ticket SIR0010011, which is closed.", err)
+        self.assertEqual(len(fake.posted), 1)
+
+    def test_a_close_the_ticket_logic_app_answers_open_fails(self):
+        fake = FakeAlertAzure(close_state="open", story=[answered])
+        code, _, err = main(fake, "alert")
+        self.assertEqual(code, 1)
+        self.assertIn("answered the close of ticket SIR0010010 with the ticket open.", err)
 
     def test_an_action_group_with_no_receiver_for_intake_is_said_so(self):
         fake = FakeAlertAzure(receivers=[])
@@ -461,14 +528,6 @@ class AlertTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("The action group ag-ldo-uks-dev-001 has no receiver for intake.", err)
         self.assertEqual(fake.notifications, [])
-
-    def test_a_ticket_an_earlier_test_closed_is_left_alone(self):
-        fake = FakeAlertAzure(raised={**RAISED, "state": "closed", "created": False}, story=[answered])
-        code, _, err = main(fake, "alert")
-        self.assertEqual(code, 1)
-        self.assertIn("Ticket SIR0010010 was closed already", err)
-        self.assertIn("Reopen SIR0010010 in the ticket system to run this again.", err)
-        self.assertEqual(fake.posted, [])
 
     def test_a_failed_intake_run_fails_and_nothing_is_resolved(self):
         def failed(fake):
