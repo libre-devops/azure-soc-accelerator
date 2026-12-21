@@ -434,7 +434,7 @@
                 },
                 "Condition_-_Closed": {
                   "type": "If",
-                  "description": "ServiceNow answers 200 with the record even when it kept the record as it was: a business rule can refuse a close, such as the one that keeps a security incident open while it has open response tasks. So the close counts only when the ticket now reads as closed: no longer active, or in the state the deployment closes tickets with. A ticket someone else closed or cancelled first reads as closed too, and that is the outcome the close asked for.",
+                  "description": "ServiceNow can answer 200 with the record and still have kept it as it was: a write rule on a field drops a change without a word, and a business rule can put a field back. So the close counts only when the ticket now reads as closed: no longer active, or in the state the deployment closes tickets with. A ticket someone else closed or cancelled first reads as closed too, and that is the outcome the close asked for.",
                   "expression": {
                     "and": [
                       {
@@ -481,7 +481,7 @@
                           "body": {
                             "error": {
                               "code": "TicketNotClosed",
-                              "message": "ServiceNow kept @{body('HTTP_-_Close_ticket')?['result']?['number']} in state @{body('HTTP_-_Close_ticket')?['result']?['state']} rather than close it: a business rule or a write rule refused the change, such as the rule that keeps a security incident open while it has open response tasks. Once the ticket can be closed, the sweep closes it."
+                              "message": "ServiceNow kept @{body('HTTP_-_Close_ticket')?['result']?['number']} in state @{body('HTTP_-_Close_ticket')?['result']?['state']} rather than close it: a write rule or a business rule kept the change from landing. Once the ticket can be closed, the sweep closes it."
                             }
                           }
                         },
@@ -510,6 +510,103 @@
                   "runAfter": {
                     "HTTP_-_Close_ticket": [
                       "Succeeded"
+                    ]
+                  }
+                },
+                "Condition_-_Close_refused": {
+                  "type": "If",
+                  "description": "ServiceNow refuses a close out loud with a 403: a business rule that stops the update, such as the one that keeps a security incident open while it has open response tasks, or a write rule on the record. That is a refusal rather than a fault, so the caller is told with the same 409 as a close ServiceNow kept quiet about, which a caller does not ask again at once: asking again cannot help until someone acts on the ticket. Any other failure of the close is answered as every failure is.",
+                  "expression": {
+                    "and": [
+                      {
+                        "equals": [
+                          "@actions('HTTP_-_Close_ticket')?['outputs']?['statusCode']",
+                          403
+                        ]
+                      }
+                    ]
+                  },
+                  "actions": {
+                    "Response_-_Close_refused": {
+                      "type": "Response",
+                      "kind": "Http",
+                      "description": "Tells the caller ServiceNow refused the close, in ServiceNow's own words, which name the rule that refused it. The caller's run fails on it and records nothing as closed, and the sweep asks again later, by when whatever held the ticket open may be done.",
+                      "inputs": {
+                        "statusCode": 409,
+                        "headers": {
+                          "Content-Type": "application/json"
+                        },
+                        "body": {
+                          "error": {
+                            "code": "TicketNotClosed",
+                            "message": "ServiceNow refused to close the ticket (403): @{take(string(coalesce(actions('HTTP_-_Close_ticket')?['outputs']?['body'], '')), 300)}. Once the ticket can be closed, the sweep closes it."
+                          }
+                        }
+                      },
+                      "runAfter": {}
+                    },
+                    "Terminate_-_Close_refused": {
+                      "type": "Terminate",
+                      "description": "Ends the run as failed: a close ServiceNow refused needs someone to act on the ticket, and a failed run is what raises the alert.",
+                      "inputs": {
+                        "runStatus": "Failed",
+                        "runError": {
+                          "code": "TicketNotClosed",
+                          "message": "ServiceNow refused to close the ticket (403): @{take(string(coalesce(actions('HTTP_-_Close_ticket')?['outputs']?['body'], '')), 300)}"
+                        }
+                      },
+                      "runAfter": {
+                        "Response_-_Close_refused": [
+                          "Succeeded",
+                          "Failed",
+                          "TimedOut"
+                        ]
+                      }
+                    }
+                  },
+                  "else": {
+                    "actions": {
+                      "Response_-_Close_failed": {
+                        "type": "Response",
+                        "kind": "Http",
+                        "description": "Any other failure of the close is answered as the failure exit answers every failure: a 502 naming the call, its status and what ServiceNow said. It is answered here because the step above has taken this failure from the failure exit.",
+                        "inputs": {
+                          "statusCode": 502,
+                          "headers": {
+                            "Content-Type": "application/json"
+                          },
+                          "body": {
+                            "error": {
+                              "code": "TicketFailed",
+                              "message": "HTTP_-_Close_ticket failed (@{coalesce(actions('HTTP_-_Close_ticket')?['outputs']?['statusCode'], actions('HTTP_-_Close_ticket')?['code'])}): @{take(string(coalesce(actions('HTTP_-_Close_ticket')?['outputs']?['body'], actions('HTTP_-_Close_ticket')?['error'], '')), 300)}"
+                            }
+                          }
+                        },
+                        "runAfter": {}
+                      },
+                      "Terminate_-_Close_failed": {
+                        "type": "Terminate",
+                        "description": "A caught failure is still a failure: without this the run would report Succeeded and every alert built on run status would stay quiet.",
+                        "inputs": {
+                          "runStatus": "Failed",
+                          "runError": {
+                            "code": "TicketFailed",
+                            "message": "HTTP_-_Close_ticket failed (@{coalesce(actions('HTTP_-_Close_ticket')?['outputs']?['statusCode'], actions('HTTP_-_Close_ticket')?['code'])}): @{take(string(coalesce(actions('HTTP_-_Close_ticket')?['outputs']?['body'], actions('HTTP_-_Close_ticket')?['error'], '')), 300)}"
+                          }
+                        },
+                        "runAfter": {
+                          "Response_-_Close_failed": [
+                            "Succeeded",
+                            "Failed",
+                            "TimedOut"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "runAfter": {
+                    "HTTP_-_Close_ticket": [
+                      "Failed"
                     ]
                   }
                 }

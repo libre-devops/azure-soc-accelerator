@@ -153,19 +153,21 @@ It reads the instance and changes nothing.
 | `servicenow_field_defaults` | `{}` | Set on every ticket that is created. A value for a choice field must be one the instance has, or ServiceNow leaves the field blank and says nothing. |
 | `servicenow_note_field`, `servicenow_close_note_field` | `work_notes`, `close_notes` | Where an update, and the closing note, are written. |
 
-`ticket-servicenow` closes a ticket with one update. An instance whose rules refuse a move straight
-to closed from some states refuses that update, and the refusal is recorded like any other failure:
-a `failed` row in `SocIncidents_CL` and a comment on the incident, each with ServiceNow's own
-message.
+`ticket-servicenow` closes a ticket with one update, and ServiceNow can refuse it in two ways:
 
-ServiceNow does not always refuse out loud. It answers an update with the record whether or not it
-took the change: a business rule such as the one that keeps a security incident open while it has
-open response tasks leaves the record as it was and answers 200. So `ticket-servicenow` reads the
-ticket's state in the answer, and counts a ticket as closed when it is no longer active or is in
-the state `servicenow_close_fields` sets, since a resolved ticket in the incident table is still
-active. A close that did not land is answered with a 409, `TicketNotClosed`, naming the state the
-ticket was kept in. The run fails, `sync` leaves the ledger as it was, and the sweep closes the
-ticket once whatever held it open is done.
+- out loud, with a 403 and its own message: a business rule that stops the update does this, such
+  as the stock one that keeps a security incident open while it has open response tasks, or one
+  that refuses a move straight to closed from some states;
+- without a word, with a 200 and the record as it was: a write rule on a field drops the change,
+  or a business rule puts the field back. So `ticket-servicenow` reads the ticket's state in the
+  answer, and counts a ticket as closed when it is no longer active or is in the state
+  `servicenow_close_fields` sets, since a resolved ticket in the incident table is still active.
+
+Either way the close is answered with a 409, `TicketNotClosed`, carrying ServiceNow's message or the
+state the ticket was kept in, and the run fails. A 409 is not asked again at once, since only someone
+acting on the ticket can change the answer. `sync` leaves the ledger as it was and records the
+refusal like any other failure, as a `failed` row in `SocIncidents_CL` and a comment on the incident,
+and the sweep closes the ticket once whatever held it open is done.
 
 A closed security incident is final. Its write rules refuse every change to a Closed or Cancelled
 record, admin included, though a work note still lands. So when an incident is reopened in

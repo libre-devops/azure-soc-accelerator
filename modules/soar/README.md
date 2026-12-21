@@ -338,10 +338,11 @@ and answers:
 
 `state` is the ticket's state as the ticket system holds it after the call, not the state asked
 for. `continues` is there only when a reopen could not reopen the ticket and the answer is another
-ticket that carries the incident on: it holds the closed ticket's number. When the ticket system
-refuses, the answer is HTTP 502 with `{ "error": { "code": "", "message": "" } }`, and for a
-destination it does not know, HTTP 400 with the code `UnknownDestination`. ServiceNow can take a
-close and keep the ticket open, which `ticket-servicenow` answers with HTTP 409, `TicketNotClosed`. A responder names
+ticket that carries the incident on: it holds the closed ticket's number. When a call to the ticket
+system fails, the answer is HTTP 502 with `{ "error": { "code": "", "message": "" } }`, and for a
+destination it does not know, HTTP 400 with the code `UnknownDestination`. When ServiceNow refuses a
+close, out loud with a 403 or by keeping the ticket open, `ticket-servicenow` answers HTTP 409,
+`TicketNotClosed`, which a caller does not ask again at once. A responder names
 the destination its entry in `responders` gives, or none, and records it on the ledger, and `sync`
 names the same one for every note, close and reopen after, so a ticket is always looked for where
 it was raised. [Intake](#intake) names the one its caller asks for.

@@ -178,6 +178,12 @@ def starts(got, wanted):
     return True if str(got).startswith(wanted) else f"got {got!r}, wanted it to start {wanted!r}"
 
 
+def holds(got, wanted):
+    """True when the text holds the wanted text. For text with an object written into it by string():
+    Azure writes the object compact, and an evaluator may space it, so only the words are checked."""
+    return True if wanted in str(got) else f"got {got!r}, wanted it to hold {wanted!r}"
+
+
 def called(run):
     """The calls to another service a run made, by step name."""
     return sorted(name for name, step in run.steps.items() if name.startswith(("HTTP_-_", "Workflow_-_")) and step["status"] != "Skipped")
@@ -721,14 +727,40 @@ scenario("close", "ticket-servicenow", ask(operation="close", ticketId="9f3c", r
     ("answer", lambda run: same(run.body("Response_-_Closed")["state"], "closed")),
 ])
 
-# ServiceNow answers 200 with the record whether or not it took the change: a business rule can
-# refuse a close, and a closed security incident takes notes but no other change, admin included.
+# ServiceNow refuses a close in one of two ways. A write rule on a field drops the change and the
+# answer is 200 with the record as it was; a business rule that stops the update answers 403, as the
+# stock rule that keeps a security incident open while it has open response tasks did when tried
+# live on 21 Dec 2026. Both are answered 409, which a caller does not ask again at once.
 scenario("close: ServiceNow keeps the ticket open, so the caller is told with a 409 and the run fails", "ticket-servicenow",
     ask(operation="close", ticketId="9f3c", resolution="The incident was closed."),
     {"HTTP_-_Close_ticket": ok(200, {"result": {**RECORD, "state": "16"}})}, "Failed", [
     ("refused", lambda run: same((run.sent("Response_-_Not_closed")["statusCode"], run.body("Response_-_Not_closed")["error"]["code"]), (409, "TicketNotClosed"))),
     ("why", lambda run: starts(run.body("Response_-_Not_closed")["error"]["message"], "ServiceNow kept SIR0010042 in state 16 rather than close it")),
     ("no answer says closed", lambda run: idle(run, "Response_-_Closed")),
+])
+
+ABORTED = {"error": {"message": "Operation Failed", "detail": "Operation against file 'sn_si_incident' was aborted by Business Rule "
+           "'Disallow closure with open response task^0a1b'. Business Rule Stack:Disallow closure with open response task"}, "status": "failure"}
+
+scenario("close: ServiceNow refuses out loud (403), so the caller is told with a 409 and the run fails", "ticket-servicenow",
+    ask(operation="close", ticketId="9f3c", resolution="The incident was closed."),
+    {"HTTP_-_Close_ticket": refused(403, ABORTED)}, "Failed", [
+    ("refused", lambda run: same((run.sent("Response_-_Close_refused")["statusCode"], run.body("Response_-_Close_refused")["error"]["code"]), (409, "TicketNotClosed"))),
+    ("why", lambda run: starts(run.body("Response_-_Close_refused")["error"]["message"], "ServiceNow refused to close the ticket (403): ")),
+    ("in ServiceNow's words", lambda run: holds(run.body("Response_-_Close_refused")["error"]["message"],
+        "Operation against file 'sn_si_incident' was aborted by Business Rule 'Disallow closure with open response task^0a1b'")),
+    ("and when it is asked again", lambda run: holds(run.body("Response_-_Close_refused")["error"]["message"], "Once the ticket can be closed, the sweep closes it.")),
+    ("no answer says closed", lambda run: idle(run, "Response_-_Closed")),
+    ("nor that the close failed", lambda run: idle(run, "Response_-_Close_failed")),
+])
+
+scenario("close: any other failure of the close is answered 502, and the run fails", "ticket-servicenow",
+    ask(operation="close", ticketId="9f3c", resolution="The incident was closed."),
+    {"HTTP_-_Close_ticket": refused(500, {"error": {"message": "Internal error"}})}, "Failed", [
+    ("answer", lambda run: same((run.sent("Response_-_Close_failed")["statusCode"], run.body("Response_-_Close_failed")["error"]["code"]), (502, "TicketFailed"))),
+    ("what failed", lambda run: starts(run.body("Response_-_Close_failed")["error"]["message"], "HTTP_-_Close_ticket failed (500): ")),
+    ("in ServiceNow's words", lambda run: holds(run.body("Response_-_Close_failed")["error"]["message"], "Internal error")),
+    ("not told it was refused", lambda run: idle(run, "Response_-_Close_refused")),
 ])
 
 scenario("close: a ticket someone cancelled first reads as closed", "ticket-servicenow", ask(operation="close", ticketId="9f3c"),
