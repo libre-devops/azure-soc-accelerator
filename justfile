@@ -10,8 +10,8 @@
 # plan, apply and destroy change the estate. They need PowerShell 7, the LibreDevOpsHelpers module
 # (`just update-ldo-pwsh`) and the Azure CLI, signed in. The "prove it" recipes work in a deployed
 # environment as the Azure CLI's account: e2e, incident-raise and incident-close raise or close
-# incidents, and so real tickets; incident-trace and query only read. The servicenow recipes reach
-# the ServiceNow instance.
+# incidents, and so real tickets; incident-delete deletes a test incident; incident-trace and query
+# only read. The servicenow recipes reach the ServiceNow instance.
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
@@ -287,6 +287,8 @@ alert-e2e *args:
 
 # Creates an incident in the environment's Sentinel workspace, which raises a real ticket, and
 # follows it until the ticket is open. --responder <key> and --severity <level> as for e2e.
+# --title and --description set its text, to see how a ticket system takes awkward text, and
+# --no-description raises it with none, as some incidents have none.
 [doc('Raise a test incident and wait for its ticket. Example: just incident-raise --severity Medium')]
 [group('prove it')]
 [positional-arguments]
@@ -300,6 +302,14 @@ incident-raise *args:
 [positional-arguments]
 incident-close number *args:
     python3 scripts/soc_live.py --environment "{{ workspace }}" close --wait "$@"
+
+# Deletes a test incident (one whose title starts "End-to-end test", and no other), to see what is
+# done about an incident Sentinel no longer has: the sweep and watch leave it alone, and its ticket
+# stays as it was, for a person to close. Sentinel does not bring a deleted incident back.
+[doc('Delete a test incident, as someone deleting an incident in Sentinel would. Example: just incident-delete 42')]
+[group('prove it')]
+incident-delete number:
+    python3 scripts/soc_live.py --environment "{{ workspace }}" delete "{{ number }}"
 
 # Reads only: the incident, every Logic App run that carried its correlation id, its comments and
 # its rows in SocIncidents_CL. The first place to look when a ticket did not appear.

@@ -49,6 +49,7 @@ class FakeAzure:
         self.comments = []
         self.rows = []
         self.puts = []
+        self.deleted = []
         self.queries = []
 
     def subscription(self):
@@ -96,6 +97,10 @@ class FakeAzure:
             if self.story and body["properties"]["status"] in ("New", "Closed"):
                 self.story.pop(0)(self)
             return copy.deepcopy(self.incident)
+        if method == "DELETE" and "/incidents/" in path:
+            self.deleted.append(path.rsplit("/", 1)[1])
+            self.incident = None
+            return {}
         if method == "GET" and path.endswith("/providers/Microsoft.Logic/workflows"):
             return {"value": [{"name": PREFIX + name} for name in WORKFLOWS]}
         if method == "GET" and path.endswith("/runs"):
@@ -172,6 +177,50 @@ class RaiseTests(unittest.TestCase):
         code, _, err = main(FakeAzure(), "raise", "--responder", "Identity; drop")
         self.assertEqual(code, 2)
         self.assertIn("--responder must be a responder's key", err)
+
+    def test_the_description_is_the_tests_own_unless_one_is_given(self):
+        fake = FakeAzure()
+        main(fake, "raise")
+        self.assertEqual(fake.puts[0]["properties"]["description"], soc_live.TEST_DESCRIPTION)
+        fake = FakeAzure()
+        main(fake, "raise", "--description", "Line one\n\tLine two with a \"quote\"")
+        self.assertEqual(fake.puts[0]["properties"]["description"], "Line one\n\tLine two with a \"quote\"")
+
+    def test_an_incident_can_be_raised_with_no_description_at_all(self):
+        fake = FakeAzure()
+        code, _, _ = main(fake, "raise", "--no-description", "--severity", "Informational")
+        self.assertEqual(code, 0)
+        self.assertNotIn("description", fake.puts[0]["properties"])
+
+
+class DeleteTests(unittest.TestCase):
+    def test_a_test_incident_is_deleted(self):
+        fake = FakeAzure(incident(title=soc_live.TEST_TITLE))
+        code, out, _ = main(fake, "delete", "7")
+        self.assertEqual((code, fake.deleted), (0, ["55555555-5555-5555-5555-555555555555"]))
+        self.assertIn("Deleted incident 7.", out)
+        self.assertIn("close it by hand", out)
+
+    def test_a_test_incident_under_a_title_of_its_own_is_deleted(self):
+        fake = FakeAzure(incident(title=f"{soc_live.TEST_MARK}: an incident with no description"))
+        code, _, _ = main(fake, "delete", "7")
+        self.assertEqual((code, len(fake.deleted)), (0, 1))
+
+    def test_an_incident_that_is_not_a_test_is_left_alone(self):
+        fake = FakeAzure(incident(title="Something happened"))
+        code, _, err = main(fake, "delete", "7")
+        self.assertEqual((code, fake.deleted), (1, []))
+        self.assertIn("is not a test incident", err)
+
+    def test_an_incident_that_only_mentions_the_mark_is_left_alone(self):
+        fake = FakeAzure(incident(title=f"Phishing, not an {soc_live.TEST_MARK}"))
+        code, _, _ = main(fake, "delete", "7")
+        self.assertEqual((code, fake.deleted), (1, []))
+
+    def test_an_incident_that_is_not_there_is_said_so(self):
+        code, _, err = main(FakeAzure(), "delete", "9")
+        self.assertEqual(code, 1)
+        self.assertIn("There is no incident 9", err)
 
 
 class CloseTests(unittest.TestCase):

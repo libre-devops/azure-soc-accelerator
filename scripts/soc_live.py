@@ -88,7 +88,9 @@ TICKET_COMMENT = re.compile(
 # What an incident's PUT carries over from the incident as it stands. The rest is Sentinel's own.
 KEPT = ("title", "description", "severity", "owner", "labels", "firstActivityTimeUtc", "lastActivityTimeUtc")
 
-TEST_TITLE = "End-to-end test of the ticket automation"
+# Every test incident's title starts with this, and delete touches no incident whose title does not.
+TEST_MARK = "End-to-end test"
+TEST_TITLE = f"{TEST_MARK} of the ticket automation"
 TEST_DESCRIPTION = (
     "Raised by scripts/soc_live.py (just incident-raise or just e2e) to prove that the SOAR raises "
     "a ticket for an incident, and closes it when the incident is closed. Safe to close."
@@ -232,7 +234,9 @@ class Sentinel:
         return found["value"][0]
 
     def raise_incident(self, title, description, severity, responder=None):
-        properties = {"title": title, "description": description, "severity": severity, "status": "New"}
+        properties = {"title": title, "severity": severity, "status": "New"}
+        if description is not None:
+            properties["description"] = description
         if responder:
             properties["labels"] = [{"labelName": f"route:{responder}"}]
         name = str(uuid.uuid4())
@@ -240,6 +244,10 @@ class Sentinel:
             "PUT", f"{self.incidents_path}/{name}", SENTINEL_API, "create the test incident",
             body={"properties": properties},
         )
+
+    def delete_incident(self, incident):
+        number = incident["properties"].get("incidentNumber")
+        return self.azure.arm("DELETE", f"{self.incidents_path}/{incident['name']}", SENTINEL_API, f"delete incident {number}")
 
     def close_incident(self, incident, classification, reason, comment, attempts=3):
         """Closes the incident as it stands, not as it stood when it was read. Sentinel gives an
@@ -657,7 +665,8 @@ def print_rows(rows):
 
 
 def do_raise(sentinel, arguments, out=print):
-    created = sentinel.raise_incident(arguments.title, TEST_DESCRIPTION, arguments.severity, arguments.responder)
+    description = None if arguments.no_description else arguments.description
+    created = sentinel.raise_incident(arguments.title, description, arguments.severity, arguments.responder)
     number = created["properties"].get("incidentNumber")
     route = f", labelled route:{arguments.responder}" if arguments.responder else ""
     out(f"Raised incident {number} ({arguments.severity}{route}) in {sentinel.estate.workspace}. Correlation id {created['name']}.")
@@ -678,6 +687,20 @@ def do_close(sentinel, incident, arguments, out=print):
     sentinel.close_incident(incident, arguments.classification, reason, arguments.comment)
     out(f"Closed incident {incident['properties'].get('incidentNumber')} as {arguments.classification}{(' (' + reason + ')') if reason else ''}.")
     return before
+
+
+def do_delete(sentinel, incident, out=print):
+    """Deletes a test incident, and no other: an incident is the SOC's record, and Sentinel does not
+    bring one back."""
+    number = incident["properties"].get("incidentNumber")
+    if not (incident["properties"].get("title") or "").startswith(TEST_MARK):
+        raise Failed(f'Incident {number} is not a test incident (its title does not start "{TEST_MARK}"), so it is left alone.')
+    sentinel.delete_incident(incident)
+    out(
+        f"Deleted incident {number}. Sentinel keeps a last row for it in SecurityIncident with the status Deleted and runs "
+        "nothing on it again, so the sweep and watch leave it alone once that row has arrived, a few minutes from now. "
+        "Its ticket, if it has one, stays as it was: close it by hand."
+    )
 
 
 def follow_close(sentinel, incident, before, minutes, out=print, sleep=None):
@@ -716,7 +739,9 @@ def parse(argv):
     def test_incident_options(command):
         command.add_argument("--severity", default="Low", choices=SEVERITIES, help="the test incident's severity (default: Low)")
         command.add_argument("--responder", help="send the test incident to this responder, by the label route:<responder>")
-        command.add_argument("--title", default=TEST_TITLE, help="the test incident's title")
+        command.add_argument("--title", default=TEST_TITLE, help=f'the test incident\'s title (start it "{TEST_MARK}" if delete is to take it)')
+        command.add_argument("--description", default=TEST_DESCRIPTION, help="the test incident's description")
+        command.add_argument("--no-description", action="store_true", help="give the test incident no description at all, as some incidents have none")
         command.add_argument("--timeout-minutes", type=int, default=15, help="how long to wait for each step (default: 15)")
 
     raising = commands.add_parser("raise", help="create a test incident, which raises a real ticket")
@@ -730,6 +755,9 @@ def parse(argv):
     closing.add_argument("--comment", default="Closed by hand.", help="the closing comment, which the ticket's close notes carry")
     closing.add_argument("--wait", action="store_true", help="follow it until the ticket is closed")
     closing.add_argument("--timeout-minutes", type=int, default=15)
+
+    deleting = commands.add_parser("delete", help="delete a test incident, to see what is done about an incident Sentinel no longer has")
+    deleting.add_argument("number", type=int)
 
     tracing = commands.add_parser("trace", help="show what happened to an incident (reads only)")
     tracing.add_argument("number", type=int)
@@ -769,6 +797,8 @@ def main(argv=None, azure=None):
             before = do_close(sentinel, incident, arguments)
             if arguments.wait:
                 follow_close(sentinel, incident, before, arguments.timeout_minutes)
+        elif arguments.command == "delete":
+            do_delete(sentinel, sentinel.incident(arguments.number))
         elif arguments.command == "trace":
             print_trace(sentinel, sentinel.incident(arguments.number))
         elif arguments.command == "e2e":

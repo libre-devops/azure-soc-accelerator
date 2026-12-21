@@ -201,7 +201,7 @@ locals {
 
     (local.sqr_ticket_not_raised_name) = {
       display_name = "A ticket could not be raised"
-      description  = "The intake Logic App, or a run it started for an alert, ended Failed, TimedOut or Aborted, so a ticket an alert or another caller asked for may not exist: the ticket system may be down. This alert only emails, so it cannot come back through intake. The logic-app-failed-runs query lists the runs."
+      description  = "The intake Logic App, or a run it started for an alert, ended Failed, TimedOut or Aborted. A ticket an alert or another caller asked for may not exist (the ticket system may be down), or the ticket of an alert that has resolved may still be open, with a note on it saying the ticket system refused to close it. This alert only emails, so it cannot come back through intake. The logic-app-failed-runs query lists the runs."
       severity     = 1
       enabled      = var.alert_ticket_not_raised_enabled
       query        = "${local.queries.logic_app_failed_runs}\n| where ${local.ticket_raising_runs}"

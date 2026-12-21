@@ -302,6 +302,7 @@ just check     # every stack and module formatted, initialised without its backe
 | `just plan`, `just apply`, `just destroy` | Plans, applies or destroys a stack, or all of them in order, or what a SOAR needs before its first apply (`prerequisites`): see below |
 | `just e2e` | Proves a deployed SOAR end to end with a test incident: see [Proving it works](#proving-it-works) |
 | `just incident-raise`, `just incident-close <number>` | Raises a test incident, or closes an incident, and waits for its ticket to open or close |
+| `just incident-delete <number>` | Deletes a test incident (one whose title starts "End-to-end test", and no other), to see what is done about an incident Sentinel no longer has |
 | `just incident-trace <number>` | Shows what happened to an incident: its Logic App runs, its comments and its rows in `SocIncidents_CL`; changes nothing |
 | `just alert-e2e` | Proves intake end to end with a test alert from the health action group: see [Proving it works](#proving-it-works) |
 | `just query <file>` | Runs a KQL file in the environment's workspace, such as an analytics rule's query, and changes nothing |
@@ -360,12 +361,15 @@ incident, waits for `sync` and the ticket Logic App to close the ticket, then wa
 failed row fails it, and an incident whose ticket did not open is left open to look at. It raises
 and closes a real ticket in the ticket system the SOAR uses. It runs as your Azure CLI sign-in,
 which needs Microsoft Sentinel Responder on the workspace and Reader on the SOAR's resource group.
+Deleting a test incident needs Microsoft Sentinel Contributor.
 
 ```sh
 just e2e                          # one test incident, through the responder its product routes to
 just e2e --responder identity     # through one responder, by the label route:identity
+just incident-raise --no-description --severity Informational   # an incident with as little as Sentinel accepts
 just incident-trace 42            # every run, comment and row for incident 42
 just incident-close 42            # close it, and wait for its ticket to close
+just incident-delete 42           # delete a test incident, as someone deleting one in Sentinel would
 just servicenow-ticket SIR0010001 # the ticket itself, read from the instance
 just query stacks/02-content/rules/unapproved-role-assignment.kql   # what the rule would raise now
 ```
