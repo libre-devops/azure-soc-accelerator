@@ -366,7 +366,7 @@ class SetupTests(unittest.TestCase):
         self.assertEqual((code, err), (0, ""))
         self.assertEqual({name: self.user(name)["active"] for name in (IDENTITY, OTHER, GONE, "alex")},
                          {IDENTITY: "true", OTHER: "true", GONE: "false", "alex": "true"})
-        self.assertIn(f"deactivate user: {GONE}", out)
+        self.assertIn(f"deactivated user: {GONE}", out)
         self.assertIn(f"kept     user: {OTHER}, whose identity Microsoft Entra ID still has", out)
         self.assertIn("3 user(s) setup made: 2 kept, 1 whose identity is gone.", out)
         # Only the users setup made are asked about: a person's account is none of its business.
@@ -379,7 +379,7 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIsNone(self.user(GONE))
         self.assertEqual(sorted(row["user_name"] for row in self.tables["sys_user"]), sorted([IDENTITY, OTHER, "alex"]))
-        self.assertIn(f"delete user: {GONE}", out)
+        self.assertIn(f"deleted user: {GONE}", out)
 
     def test_a_teardown_dry_run_says_what_it_would_do_and_changes_nothing(self):
         self.three_builds()

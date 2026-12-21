@@ -292,7 +292,6 @@ def tear_down(instance, directory, arguments):
         print("No user here is one setup made for a ticket identity.")
         return
     ours = (arguments.identity_object_id or "").lower()
-    would = "would " if arguments.dry_run else ""
     gone = 0
     for user in users:
         object_id, made = user["user_name"], user.get("sys_created_on") or "at a time not given"
@@ -306,13 +305,13 @@ def tear_down(instance, directory, arguments):
         if arguments.delete:
             if not arguments.dry_run:
                 instance.call("DELETE", f"/api/now/table/sys_user/{user['sys_id']}")
-            print(f"{would}delete user: {object_id}, made {made}: its identity is gone")
+            print(f"{'would delete' if arguments.dry_run else 'deleted'} user: {object_id}, made {made}: its identity is gone")
         elif str(user.get("active")).lower() == "false":
             print(f"inactive user: {object_id}, made {made}: its identity is gone, and the user is inactive already")
         else:
             if not arguments.dry_run:
                 instance.call("PATCH", f"/api/now/table/sys_user/{user['sys_id']}", body={"active": "false"})
-            print(f"{would}deactivate user: {object_id}, made {made}: its identity is gone")
+            print(f"{'would deactivate' if arguments.dry_run else 'deactivated'} user: {object_id}, made {made}: its identity is gone")
     kept = len(users) - gone
     print(f"{len(users)} user(s) setup made: {kept} kept, {gone} whose identity is gone.")
 
