@@ -1,5 +1,5 @@
 variable "automation_rule_order" {
-  description = "Where the four ticket automation rules run among the workspace's automation rules: they take this number and the three after it. Lower runs first. Unset means 100."
+  description = "Where the two ticket automation rules run among the workspace's automation rules: the rule for a new incident takes this number, and the rule for a changed one the next. Lower runs first. Unset means 100."
   type        = number
   default     = null
 }
@@ -173,7 +173,8 @@ variable "responders" {
     modules/soar/workflows/templates/enrich that builds its ticket sections, and defaults to the
     fragment named after the key; title_prefix is put before the title of every ticket the responder
     raises; destination names one of ticket_destinations for its tickets, and unset, they go where new
-    tickets go. Unset means the seven that modules/soar comes with: default, identity, endpoint, email,
+    tickets go; confidential marks a responder whose alerts' detail sync keeps off any ticket another
+    responder raised. Unset means the seven that modules/soar comes with: default, identity, endpoint, email,
     cloud, purview and xdr, with purview's tickets titled Confidential.
   EOT
   type = map(object({
@@ -182,6 +183,7 @@ variable "responders" {
     priority     = optional(number, 100)
     title_prefix = optional(string)
     destination  = optional(string)
+    confidential = optional(bool, false)
   }))
   default = null
 }

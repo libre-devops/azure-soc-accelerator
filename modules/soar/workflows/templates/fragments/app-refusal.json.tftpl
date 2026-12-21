@@ -20,12 +20,12 @@
             },
             "Condition_-_${step}_refused": {
               "type": "If",
-              "description": "A request the app will not carry out is an answer and not a fault: the issue is not this caller's, Jira has no such issue, the request is not one the app takes, or Jira's workflow will not make the move. The caller is given the app's own code and sentence, with a 400, a 404 or a 409, which no caller asks again at once. Any other failure is answered as every failure is.",
+              "description": "A request the app will not carry out is an answer and not a fault: the issue is not this caller's, Jira has no such issue, or the request is not one the app takes. The caller is given the app's own code and sentence, with a 400, a 404 or a 409, which no caller asks again at once. Any other failure is answered as every failure is. A close or a reopen Jira's workflow will not make never comes here: the app answers those 200 and says what happened instead.",
               "expression": {
                 "and": [
                   {
                     "contains": [
-                      "@createArray('InvalidRequest', 'TicketNotFound', 'TicketMismatch', 'NoTransition', 'TicketNotClosed', 'TicketNotReopened')",
+                      "@createArray('InvalidRequest', 'TicketNotFound', 'TicketMismatch')",
                       "@string(coalesce(outputs('Compose_-_${step}_refusal')?['code'], ''))"
                     ]
                   }
@@ -50,44 +50,11 @@
                   },
                   "runAfter": {}
                 },
-                "Condition_-_${step}_refusal_needs_someone": {
-                  "type": "If",
-                  "description": "A request the caller got wrong ends the run Succeeded: the check worked, and the caller is told. A move Jira's workflow will not make needs someone to act on the issue or on the workflow, so that run fails, and a failed run is what raises the alert.",
-                  "expression": {
-                    "and": [
-                      {
-                        "contains": [
-                          "@createArray('NoTransition', 'TicketNotClosed', 'TicketNotReopened')",
-                          "@string(coalesce(outputs('Compose_-_${step}_refusal')?['code'], ''))"
-                        ]
-                      }
-                    ]
-                  },
-                  "actions": {
-                    "Terminate_-_${step}_not_done": {
-                      "type": "Terminate",
-                      "description": "Ends the run as failed: a move Jira refused needs someone to act, and a failed run is what raises the alert.",
-                      "inputs": {
-                        "runStatus": "Failed",
-                        "runError": {
-                          "code": "@{outputs('Compose_-_${step}_refusal')?['code']}",
-                          "message": "@{take(string(coalesce(outputs('Compose_-_${step}_refusal')?['message'], 'The app gave no reason.')), 600)}"
-                        }
-                      },
-                      "runAfter": {}
-                    }
-                  },
-                  "else": {
-                    "actions": {
-                      "Terminate_-_${step}_refused": {
-                        "type": "Terminate",
-                        "description": "Ends the run Succeeded: refusing a request the caller got wrong is the check working, and the caller is told why. A caller that meant its own issue, as sync does, fails its own run on this answer, and that is where the fault shows.",
-                        "inputs": {
-                          "runStatus": "Succeeded"
-                        },
-                        "runAfter": {}
-                      }
-                    }
+                "Terminate_-_${step}_refused": {
+                  "type": "Terminate",
+                  "description": "Ends the run Succeeded: refusing a request the caller got wrong is the check working, and the caller is told why. A caller that meant its own issue, as sync does, fails its own run on this answer, and that is where the fault shows.",
+                  "inputs": {
+                    "runStatus": "Succeeded"
                   },
                   "runAfter": {
                     "Response_-_${step}_refused": [

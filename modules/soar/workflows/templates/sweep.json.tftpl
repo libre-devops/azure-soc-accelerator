@@ -22,12 +22,15 @@
     },
     "workspace_arm_id": {
       "type": "String"
+    },
+    "workspace_id": {
+      "type": "String"
     }
   },
   "triggers": {
     "Recurrence": {
       "type": "Recurrence",
-      "description": "The sweep is the safety net under the automation rules: on a timer it asks Sentinel's own record which incidents have no ticket, a ticket that is out of step, or a run that failed since the ticket was last told, and drives each through the dispatcher again. It decides nothing itself, so a swept incident takes exactly the path a new one does. An incident that stays out of step is tried again after longer and longer waits, and no more once the tries have gone on for as long as the sweep looks back: the query paces it from the redriven rows this workflow writes. The first run is at least half an hour after the sweep was first deployed: a timer with no start time fires as the workflow is created, before its identity has any role, and that first run is refused.",
+      "description": "The sweep is the safety net under the automation rules: on a timer it asks Sentinel's own record which incidents have no ticket, a ticket that is out of step, or a run that failed since the ticket was last told, and drives each through the dispatcher again. It decides nothing itself, so a swept incident takes exactly the path a new one does. The one incident it cannot drive that way is one someone deleted, since Sentinel runs nothing on an incident it no longer has: that one it hands straight to sync, which tells the ticket once. An incident that stays out of step is tried again after longer and longer waits, and no more once the tries have gone on for as long as the sweep looks back: the query paces it from the redriven rows this workflow writes. The first run is at least half an hour after the sweep was first deployed: a timer with no start time fires as the workflow is created, before its identity has any role, and that first run is refused.",
       "recurrence": {
         "frequency": "Minute",
         "interval": ${interval_minutes},
@@ -38,7 +41,7 @@
   "actions": {
     "Initialize_variable_-_Fault": {
       "type": "InitializeVariable",
-      "description": "Empty unless the work below finds something it cannot carry on from without any step failing: an answer from the query service that is not whole, or an incident the dispatcher could not be run on. The failure exit reads it, so those cases fail the run like any other.",
+      "description": "Empty unless the work below finds something it cannot carry on from without any step failing: an answer from the query service that is not whole, or an incident that could not be taken up. The failure exit reads it, so those cases fail the run like any other.",
       "inputs": {
         "variables": [
           {
@@ -52,7 +55,7 @@
     },
     "Initialize_variable_-_Drives": {
       "type": "InitializeVariable",
-      "description": "How each try to run the dispatcher on an incident ended, added to by the loop below. It is a list of its own because a step outside a loop cannot read what a step inside it answered for each incident in turn.",
+      "description": "How each try to take an incident up ended, added to by the loop below: to run the dispatcher on it, or for a deleted incident to hand it to sync. It is a list of its own because a step outside a loop cannot read what a step inside it answered for each incident in turn.",
       "inputs": {
         "variables": [
           {
@@ -155,48 +158,121 @@
         },
         "For_each_-_Incident": {
           "type": "Foreach",
-          "description": "Drives each incident through the dispatcher, one at a time. One incident that cannot be driven does not stop the others: how each try ended is kept, and the run fails once all have been tried. One at a time because the tries are kept in a list, and a list written from several turns of a loop at once can lose a write; asking Sentinel to run a playbook takes about a second, so a full batch still takes far less than the timer's interval.",
+          "description": "Takes up each incident, one at a time. One incident that cannot be taken up does not stop the others: how each try ended is kept, and the run fails once all have been tried. One at a time because the tries are kept in a list, and a list written from several turns of a loop at once can lose a write; asking Sentinel to run a playbook takes about a second, so a full batch still takes far less than the timer's interval.",
           "foreach": "@body('Select_-_Incidents')",
           "actions": {
-            "HTTP_-_Run_dispatcher": {
-              "type": "Http",
-              "description": "Asks Sentinel to run the dispatcher on the incident, exactly as an analyst running the playbook by hand would. The dispatcher then decides from the ledger what the incident needs.",
-              "inputs": {
-                "method": "POST",
-                "uri": "https://management.azure.com@{parameters('workspace_arm_id')}/providers/Microsoft.SecurityInsights/incidents/@{items('For_each_-_Incident')?['correlationId']}/runPlaybook",
-                "queries": {
-                  "api-version": "@parameters('sentinel_api_version')"
+            "Condition_-_Incident_deleted": {
+              "type": "If",
+              "description": "An incident someone deleted cannot be driven through the dispatcher: Sentinel answers that it has no such incident. The query returns one only when its ticket is still open and has not been told, and it goes straight to sync, which is what tells a ticket anything. Every other incident goes through the dispatcher.",
+              "expression": {
+                "and": [
+                  {
+                    "equals": [
+                      "@items('For_each_-_Incident')?['status']",
+                      "Deleted"
+                    ]
+                  }
+                ]
+              },
+              "actions": {
+                "Workflow_-_Tell_sync_incident_deleted": {
+                  "type": "Workflow",
+                  "description": "Hands the deleted incident to sync with the decision deleted. Sync adds one note to the ticket, leaves it for a person to finish, and writes the deleted row that takes the incident off the sweep's list. The incident is described from the workspace's last record of it, in the shape Sentinel sends an incident in, since Sentinel itself can no longer be asked. Sync answers at once and does its work afterwards, so a note that could not be given shows as a failed run of sync, and the incident is on the list again at the next sweep that is due.",
+                  "inputs": {
+                    "host": {
+                      "triggerName": "When_called",
+                      "workflow": {
+                        "id": "${sync_workflow_id}"
+                      }
+                    },
+                    "body": {
+                      "correlationId": "@{items('For_each_-_Incident')?['correlationId']}",
+                      "incidentArmId": "@{parameters('workspace_arm_id')}/providers/Microsoft.SecurityInsights/Incidents/@{items('For_each_-_Incident')?['correlationId']}",
+                      "workspaceId": "@{parameters('workspace_id')}",
+                      "decision": "deleted",
+                      "incident": {
+                        "id": "@{parameters('workspace_arm_id')}/providers/Microsoft.SecurityInsights/Incidents/@{items('For_each_-_Incident')?['correlationId']}",
+                        "name": "@{items('For_each_-_Incident')?['correlationId']}",
+                        "properties": {
+                          "title": "@{coalesce(items('For_each_-_Incident')?['title'], '')}",
+                          "severity": "@{coalesce(items('For_each_-_Incident')?['severity'], '')}",
+                          "status": "Deleted",
+                          "incidentNumber": "@items('For_each_-_Incident')?['incidentNumber']",
+                          "providerIncidentId": "@{coalesce(items('For_each_-_Incident')?['providerIncidentId'], '')}"
+                        }
+                      }
+                    }
+                  },
+                  "runAfter": {}
                 },
-                "body": {
-                  "logicAppsResourceId": "@{parameters('dispatcher_workflow_id')}",
-                  "tenantId": "@{parameters('tenant_id')}"
-                },
-                "authentication": {
-                  "type": "ManagedServiceIdentity",
-                  "audience": "https://management.azure.com/"
+                "Append_to_array_variable_-_Handed_to_sync": {
+                  "type": "AppendToArrayVariable",
+                  "description": "Keeps how the try ended, with the incident it was for and what sync said. It runs whatever the answer, which is what lets the loop go on to the next incident; the steps after the loop fail the run if any try did not succeed, so a failure here is put off, never lost.",
+                  "inputs": {
+                    "name": "drives",
+                    "value": {
+                      "incident": "@items('For_each_-_Incident')",
+                      "what": "hand the deleted incident to sync",
+                      "status": "@{actions('Workflow_-_Tell_sync_incident_deleted')?['status']}",
+                      "code": "@{coalesce(actions('Workflow_-_Tell_sync_incident_deleted')?['outputs']?['statusCode'], actions('Workflow_-_Tell_sync_incident_deleted')?['code'], 'no status')}",
+                      "message": "@{take(string(coalesce(actions('Workflow_-_Tell_sync_incident_deleted')?['outputs']?['body'], actions('Workflow_-_Tell_sync_incident_deleted')?['error'], '')), 300)}"
+                    }
+                  },
+                  "runAfter": {
+                    "Workflow_-_Tell_sync_incident_deleted": [
+                      "Succeeded",
+                      "Failed",
+                      "TimedOut"
+                    ]
+                  }
+                }
+              },
+              "else": {
+                "actions": {
+                  "HTTP_-_Run_dispatcher": {
+                    "type": "Http",
+                    "description": "Asks Sentinel to run the dispatcher on the incident, exactly as an analyst running the playbook by hand would. The dispatcher then decides from the ledger what the incident needs.",
+                    "inputs": {
+                      "method": "POST",
+                      "uri": "https://management.azure.com@{parameters('workspace_arm_id')}/providers/Microsoft.SecurityInsights/incidents/@{items('For_each_-_Incident')?['correlationId']}/runPlaybook",
+                      "queries": {
+                        "api-version": "@parameters('sentinel_api_version')"
+                      },
+                      "body": {
+                        "logicAppsResourceId": "@{parameters('dispatcher_workflow_id')}",
+                        "tenantId": "@{parameters('tenant_id')}"
+                      },
+                      "authentication": {
+                        "type": "ManagedServiceIdentity",
+                        "audience": "https://management.azure.com/"
+                      }
+                    },
+                    "runAfter": {}
+                  },
+                  "Append_to_array_variable_-_Drive": {
+                    "type": "AppendToArrayVariable",
+                    "description": "Keeps how the try ended, with the incident it was for and what Sentinel said. It runs whatever the answer, which is what lets the loop go on to the next incident; the steps after the loop fail the run if any try did not succeed, so a failure here is put off, never lost.",
+                    "inputs": {
+                      "name": "drives",
+                      "value": {
+                        "incident": "@items('For_each_-_Incident')",
+                        "what": "run the dispatcher on the incident",
+                        "status": "@{actions('HTTP_-_Run_dispatcher')?['status']}",
+                        "code": "@{coalesce(actions('HTTP_-_Run_dispatcher')?['outputs']?['statusCode'], actions('HTTP_-_Run_dispatcher')?['code'], 'no status')}",
+                        "message": "@{take(string(coalesce(actions('HTTP_-_Run_dispatcher')?['outputs']?['body'], actions('HTTP_-_Run_dispatcher')?['error'], '')), 300)}"
+                      }
+                    },
+                    "runAfter": {
+                      "HTTP_-_Run_dispatcher": [
+                        "Succeeded",
+                        "Failed",
+                        "TimedOut"
+                      ]
+                    }
+                  }
                 }
               },
               "runAfter": {}
-            },
-            "Append_to_array_variable_-_Drive": {
-              "type": "AppendToArrayVariable",
-              "description": "Keeps how the try ended, with the incident it was for and what Sentinel said. It runs whatever the answer, which is what lets the loop go on to the next incident; the steps after the loop fail the run if any try did not succeed, so a failure here is put off, never lost.",
-              "inputs": {
-                "name": "drives",
-                "value": {
-                  "incident": "@items('For_each_-_Incident')",
-                  "status": "@{actions('HTTP_-_Run_dispatcher')?['status']}",
-                  "code": "@{coalesce(actions('HTTP_-_Run_dispatcher')?['outputs']?['statusCode'], actions('HTTP_-_Run_dispatcher')?['code'], 'no status')}",
-                  "message": "@{take(string(coalesce(actions('HTTP_-_Run_dispatcher')?['outputs']?['body'], actions('HTTP_-_Run_dispatcher')?['error'], '')), 300)}"
-                }
-              },
-              "runAfter": {
-                "HTTP_-_Run_dispatcher": [
-                  "Succeeded",
-                  "Failed",
-                  "TimedOut"
-                ]
-              }
             }
           },
           "runtimeConfiguration": {
@@ -212,14 +288,14 @@
         },
         "Select_-_Redriven_rows": {
           "type": "Select",
-          "description": "One row per incident the sweep took up, for the incident table, with the reason the query gave. It is written whether or not the dispatcher could be run, because the query paces its tries by these rows. The rows that follow it in an incident's journey are the dispatcher's own.",
+          "description": "One row per incident the sweep took up, for the incident table, with the reason the query gave. It is written whether or not the incident could be taken up, because the query paces its tries by these rows. The rows that follow it in an incident's journey are the dispatcher's own, or sync's for a deleted incident.",
           "inputs": {
             "from": "@body('Select_-_Incidents')",
             "select": {
               "TimeGenerated": "@outputs('Compose_-_Taken_up_at')",
               "CorrelationId": "@item()?['correlationId']",
               "IncidentNumber": "@item()?['incidentNumber']",
-              "IncidentTitle": "",
+              "IncidentTitle": "@{coalesce(item()?['title'], '')}",
               "Severity": "@item()?['severity']",
               "Status": "@item()?['status']",
               "ProviderIncidentId": "@{item()?['providerIncidentId']}",
@@ -284,7 +360,7 @@
         },
         "Filter_-_Not_driven": {
           "type": "Query",
-          "description": "The incidents the dispatcher could not be run on: every try that did not end Succeeded.",
+          "description": "The incidents that could not be taken up: every try that did not end Succeeded, whether it was to run the dispatcher or to hand a deleted incident to sync.",
           "inputs": {
             "from": "@variables('drives')",
             "where": "@not(equals(item()?['status'], 'Succeeded'))"
@@ -297,7 +373,7 @@
         },
         "Condition_-_Any_not_driven": {
           "type": "If",
-          "description": "An incident the dispatcher could not be run on is recorded under its own correlation id, so its journey in the incident table says why nothing followed, and the run is then failed. The query takes the incident up again, after a longer wait each time.",
+          "description": "An incident that could not be taken up is recorded under its own correlation id, so its journey in the incident table says why nothing followed, and the run is then failed. The query takes the incident up again, after a longer wait each time.",
           "expression": {
             "and": [
               {
@@ -311,14 +387,14 @@
           "actions": {
             "Select_-_Not_driven_rows": {
               "type": "Select",
-              "description": "One failed row for each incident that could not be driven, with the status Sentinel answered and what it said.",
+              "description": "One failed row for each incident that could not be taken up, with what the sweep was trying to do, the status it was answered and what was said.",
               "inputs": {
                 "from": "@body('Filter_-_Not_driven')",
                 "select": {
                   "TimeGenerated": "@utcNow()",
                   "CorrelationId": "@item()?['incident']?['correlationId']",
                   "IncidentNumber": "@item()?['incident']?['incidentNumber']",
-                  "IncidentTitle": "",
+                  "IncidentTitle": "@{coalesce(item()?['incident']?['title'], '')}",
                   "Severity": "@item()?['incident']?['severity']",
                   "Status": "@item()?['incident']?['status']",
                   "ProviderIncidentId": "@{item()?['incident']?['providerIncidentId']}",
@@ -331,14 +407,14 @@
                   "TicketUrl": "",
                   "Workflow": "@workflow()?['name']",
                   "RunId": "@workflow()?['run']?['name']",
-                  "Detail": "@concat('The sweep could not run the dispatcher on the incident (', item()?['code'], '): ', item()?['message'])"
+                  "Detail": "@concat('The sweep could not ', item()?['what'], ' (', item()?['code'], '): ', item()?['message'])"
                 }
               },
               "runAfter": {}
             },
             "HTTP_-_Record_not_driven": {
               "type": "Http",
-              "description": "The rows for the incidents that could not be driven, in one call.",
+              "description": "The rows for the incidents that could not be taken up, in one call.",
               "inputs": {
                 "method": "POST",
                 "uri": "@parameters('logs_ingestion_uri')",
@@ -359,10 +435,10 @@
             },
             "Set_variable_-_Not_driven": {
               "type": "SetVariable",
-              "description": "Says how many incidents could not be driven and names the first, for the failure exit, which fails the run: every other incident was still driven, but a sweep that could not do all of its work did not succeed.",
+              "description": "Says how many incidents could not be taken up and names the first, with what the sweep was trying to do for it, for the failure exit, which fails the run: every other incident was still taken up, but a sweep that could not do all of its work did not succeed.",
               "inputs": {
                 "name": "fault",
-                "value": "@{concat(string(length(body('Filter_-_Not_driven'))), ' of ', string(length(body('Select_-_Incidents'))), ' incidents could not be run through the dispatcher. The first was incident ', string(coalesce(first(body('Filter_-_Not_driven'))?['incident']?['incidentNumber'], '')), ' (', first(body('Filter_-_Not_driven'))?['code'], '): ', first(body('Filter_-_Not_driven'))?['message'])}"
+                "value": "@{concat(string(length(body('Filter_-_Not_driven'))), ' of ', string(length(body('Select_-_Incidents'))), ' incidents could not be taken up. The first was incident ', string(coalesce(first(body('Filter_-_Not_driven'))?['incident']?['incidentNumber'], '')), ', where the sweep could not ', first(body('Filter_-_Not_driven'))?['what'], ' (', first(body('Filter_-_Not_driven'))?['code'], '): ', first(body('Filter_-_Not_driven'))?['message'])}"
               },
               "runAfter": {
                 "HTTP_-_Record_not_driven": [

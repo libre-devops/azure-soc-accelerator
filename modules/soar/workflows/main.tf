@@ -147,13 +147,45 @@ locals {
 # Sync --------------------------------------------------------------------------------------------
 
 locals {
+  # Sync takes an incident's ledger row for itself before it compares or tells anything. These are
+  # how long it holds the row, how often a run that finds it held looks again, and how many times it
+  # looks: a little longer than the lease lasts, so a waiting run always outlasts a lease whose
+  # holder ended without finishing. Ten minutes is far longer than a run takes (seconds), so a
+  # lease is never taken from a run that is still working.
+  sync_lease_minutes      = 10
+  sync_lease_wait_seconds = 10
+  sync_lease_turns        = floor((local.sync_lease_minutes * 60) / local.sync_lease_wait_seconds) + 15
+
+  # The responders marked confidential, and the products they take in small letters. Sync keeps the
+  # detail of an alert from one of these products off a ticket that none of these responders raised.
+  confidential_responders = sort([for k, h in var.responders : k if h.confidential])
+  confidential_products   = sort(distinct(flatten([for k, h in var.responders : [for p in h.products : lower(p)] if h.confidential])))
+
+  # The last words of the note a ticket is given when its ticket system will not close it. The
+  # sweep is what asks again, for as long as it reads the incident, so the note only says so when
+  # the sweep runs.
+  sync_held_closing_words = join("", [
+    "The ticket stays open until someone closes it here.",
+    var.sweep.enabled ? " The close is also asked for again from time to time over the next ${var.sweep.lookback_days == 1 ? "day" : "${var.sweep.lookback_days} days"}, and goes through once nothing holds the ticket open." : "",
+  ])
+
   sync_template = "${path.module}/templates/sync.json.tftpl"
   sync_tokens = {
-    ticket_systems = [for k in sort(keys(local.ids.tickets)) : { key = k, workflow_id = local.ids.tickets[k] }]
-    told_actions   = templatefile(local.told_fragment, { run_after = "Select_-_Change_lines" })
-    told_limit     = local.told_limit
+    ticket_systems     = [for k in sort(keys(local.ids.tickets)) : { key = k, workflow_id = local.ids.tickets[k] }]
+    told_actions       = templatefile(local.told_fragment, { run_after = "Select_-_Change_lines" })
+    told_limit         = local.told_limit
+    lease_minutes      = local.sync_lease_minutes
+    lease_wait_seconds = local.sync_lease_wait_seconds
+    lease_turns        = local.sync_lease_turns
+    held_closing_words = local.sync_held_closing_words
   }
-  sync_calls = distinct(flatten(regexall(local.call_pattern, templatefile(local.sync_template, merge(local.sync_tokens, local.no_failure)))))
+  # The calls inside the loop that takes the lease are left out of the calls the failure exit reads,
+  # as the sweep and watch leave theirs out: read from outside a loop a step gives one turn of it,
+  # not all of them. The loop hands a refusal on in words instead, which the exit reports.
+  sync_calls = [
+    for call in distinct(flatten(regexall(local.call_pattern, templatefile(local.sync_template, merge(local.sync_tokens, local.no_failure))))) :
+    call if !contains(["HTTP_-_Read_ledger_row", "HTTP_-_Take_sync_lease", "HTTP_-_Confirm_sync_lease"], call)
+  ]
   sync_definition = templatefile(local.sync_template, merge(local.sync_tokens, {
     failure_actions = templatefile("${path.module}/templates/fragments/failure.json.tftpl", {
       scope          = "Scope_-_Sync"
@@ -200,14 +232,14 @@ locals {
     } if d.system == "jira" && var.jira != null
   }
   # What the Forge app answers when it will not carry out a request, passed to the caller as it is:
-  # the same steps after the open and after the other operations, so they are written once. Jira's
-  # template alone uses them: ServiceNow has no app in between, and its template makes its own
-  # checks.
+  # the same steps after the call that is asked once (whatever may create an issue) and after the
+  # call that may be asked again, so they are written once. Jira's template alone uses them:
+  # ServiceNow has no app in between, and its template makes its own checks.
   app_refusal_fragment = "${path.module}/templates/fragments/app-refusal.json.tftpl"
   ticket_tokens = { for k, s in local.ticket_settings : k => {
     identity_id          = s.identity_id
     audience             = s.audience
-    open_refusal_actions = templatefile(local.app_refusal_fragment, { call = "HTTP_-_Open_ticket", step = "Open" })
+    once_refusal_actions = templatefile(local.app_refusal_fragment, { call = "HTTP_-_Ask_once", step = "Asked_once" })
     tell_refusal_actions = indent(2, templatefile(local.app_refusal_fragment, { call = "HTTP_-_Tell_ticket", step = "Tell" }))
   } }
   ticket_calls = {
@@ -231,7 +263,7 @@ locals {
   # verbose.
   alert_severity_map = { Sev0 = "High", Sev1 = "High", Sev2 = "Medium", Sev3 = "Low", Sev4 = "Informational" }
 
-  # How intake asks a ticket Logic App again when an alert's open or close fails. A responder never
+  # How intake asks a ticket Logic App again when an alert's open fails. A responder never
   # asks again, because it holds a claim that must not outlast its time, and the sweep takes its
   # incident up later. Intake holds no claim and nothing drives an alert through again, so it asks
   # again itself: twice more, ten minutes apart. The wait is what makes a second open safe. A ticket
@@ -284,6 +316,7 @@ locals {
   sweep_definition = templatefile("${path.module}/templates/sweep.json.tftpl", {
     interval_minutes = var.sweep.interval_minutes
     start_time       = var.sweep.start_time
+    sync_workflow_id = local.ids.sync
   })
 }
 
@@ -374,18 +407,22 @@ locals {
       }
 
       (local.names.sync) = {
-        title          = "Request - sync: tells an incident's ticket what changed, and closes or reopens it"
-        definition     = local.sync_definition
-        deploy_tier    = 1
-        parameters     = local.common_parameters
+        title       = "Request - sync: tells an incident's ticket what changed, and closes or reopens it"
+        definition  = local.sync_definition
+        deploy_tier = 1
+        parameters = merge(local.common_parameters, {
+          confidential_products   = { type = "Array", value = jsonencode(local.confidential_products) }
+          confidential_responders = { type = "Array", value = jsonencode(local.confidential_responders) }
+        })
         access_control = local.called_by_logic_apps_only
       }
 
       (local.names.sweep) = {
-        title       = "Recurrence - sweep: drives incidents whose ticket is missing or out of step through the dispatcher again"
-        definition  = local.sweep_definition
-        enabled     = var.sweep.enabled
-        deploy_tier = 0
+        title      = "Recurrence - sweep: drives incidents whose ticket is missing or out of step through the dispatcher again, and hands a deleted incident to sync"
+        definition = local.sweep_definition
+        enabled    = var.sweep.enabled
+        # The sweep calls sync, for an incident someone deleted, so it deploys after it.
+        deploy_tier = 2
         parameters = {
           dispatcher_workflow_id = { type = "String", value = local.ids.dispatcher }
           logs_ingestion_uri     = { type = "String", value = var.logs_ingestion_uri }
@@ -394,6 +431,7 @@ locals {
           sentinel_api_version   = { type = "String", value = var.sentinel_api_version }
           tenant_id              = { type = "String", value = var.tenant_id }
           workspace_arm_id       = { type = "String", value = var.workspace_arm_id }
+          workspace_id           = { type = "String", value = var.workspace_guid }
         }
       }
 

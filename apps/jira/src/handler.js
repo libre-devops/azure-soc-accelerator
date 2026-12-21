@@ -49,8 +49,12 @@ async function handle(request, { environment, jira, keyStore, now = Date.now, lo
 
     const ask = parseRequest(request.body, config);
     ({ operation, correlationId } = ask);
-    const result = await tickets.run(jira, ask, config);
-    log.info(`${operation} for ${correlationId}: ${result.ticketNumber} (${result.state}), asked by ${caller.objectId}`);
+    const result = await tickets.run(jira, ask, config, log);
+    // What the answer says beyond the issue and its state, in the same line: an issue reopened, an
+    // issue that carries another on, or a close Jira would not make. Jira's reason is in the answer
+    // and not in the log.
+    const more = [result.reopened ? ', reopened' : '', result.continues ? `, continues ${result.continues}` : '', result.refused ? ', close refused by Jira' : ''].join('');
+    log.info(`${operation} for ${correlationId}: ${result.ticketNumber} (${result.state}${more}), asked by ${caller.objectId}`);
     return respond(200, result);
   } catch (error) {
     if (error instanceof Refusal) {

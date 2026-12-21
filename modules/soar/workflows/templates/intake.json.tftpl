@@ -349,7 +349,7 @@
           "actions": {
             "Switch_-_Kind": {
               "type": "Switch",
-              "description": "A ticket request is passed on as it came and answered with what the ticket Logic App said. An alert is turned into a ticket first, then opened, and closed when it has resolved.",
+              "description": "A ticket request is passed on as it came and answered with what the ticket Logic App said. An alert is turned into a ticket first, then opened, and told once that it has resolved when it has. Intake never closes an alert's ticket: a person does.",
               "expression": "@outputs('Compose_-_Kind')",
               "cases": {
                 "Ticket_request": {
@@ -484,52 +484,91 @@
                 "Alert": {
                   "case": "alert",
                   "actions": {
+                    "Select_-_Alert_dimensions": {
+                      "type": "Select",
+                      "description": "What the alert is about, as facts for its ticket: one for each dimension its rule splits its rows by, with the dimension's name and value. A rule that splits by a column fires an alert of its own for each value, as A Logic App run failed does for each Logic App, so this is how the ticket says which one it is for. A log search alert gives them in its condition, and one of the earlier kind beside its other fields. An alert with none, or with none given, gives an empty list, and its ticket is as it would be without them.",
+                      "inputs": {
+                        "from": "@coalesce(first(coalesce(triggerBody()?['data']?['alertContext']?['condition']?['allOf'], json('[]')))?['dimensions'], triggerBody()?['data']?['alertContext']?['Dimensions'], json('[]'))",
+                        "select": {
+                          "name": "@{item()?['name']}",
+                          "value": "@{item()?['value']}"
+                        }
+                      },
+                      "runAfter": {}
+                    },
+                    "Select_-_Alert_dimension_text": {
+                      "type": "Select",
+                      "description": "The same dimensions as text, each its name and value, for the ticket's title, so two tickets from one rule can be told apart in a list of tickets without opening either.",
+                      "inputs": {
+                        "from": "@body('Select_-_Alert_dimensions')",
+                        "select": "@concat(item()?['name'], ': ', item()?['value'])"
+                      },
+                      "runAfter": {
+                        "Select_-_Alert_dimensions": [
+                          "Succeeded"
+                        ]
+                      }
+                    },
+                    "Compose_-_Alert_facts": {
+                      "type": "Compose",
+                      "description": "The facts every alert's ticket carries, whatever kind of alert it is. Kept apart from the ticket so the alert's own dimensions can be put in among them, after the alert rule.",
+                      "inputs": [
+                        {
+                          "name": "Alert rule",
+                          "value": "@{triggerBody()?['data']?['essentials']?['alertRule']}"
+                        },
+                        {
+                          "name": "Severity",
+                          "value": "@{triggerBody()?['data']?['essentials']?['severity']}"
+                        },
+                        {
+                          "name": "Monitoring service",
+                          "value": "@{triggerBody()?['data']?['essentials']?['monitoringService']}"
+                        },
+                        {
+                          "name": "Signal type",
+                          "value": "@{triggerBody()?['data']?['essentials']?['signalType']}"
+                        },
+                        {
+                          "name": "Fired (UTC)",
+                          "value": "@{triggerBody()?['data']?['essentials']?['firedDateTime']}"
+                        },
+                        {
+                          "name": "Affected resources",
+                          "value": "@{join(coalesce(triggerBody()?['data']?['essentials']?['configurationItems'], json('[]')), ', ')}"
+                        },
+                        {
+                          "name": "Alert id",
+                          "value": "@{triggerBody()?['data']?['essentials']?['alertId']}"
+                        },
+                        {
+                          "name": "Correlation id",
+                          "value": "@{outputs('Compose_-_Correlation_id')}"
+                        }
+                      ],
+                      "runAfter": {
+                        "Select_-_Alert_dimension_text": [
+                          "Succeeded"
+                        ]
+                      }
+                    },
                     "Compose_-_Alert_ticket": {
                       "type": "Compose",
-                      "description": "The alert as a ticket in the form no ticket system owns, the form the responders use: a title from the alert rule, a severity from the alert's, a summary, a link, facts and the affected resources. The link is the first Azure Monitor sent: the rows a log search alert found, the alert's investigation page, and failing those the alert in the Azure portal.",
+                      "description": "The alert as a ticket in the form no ticket system owns, the form the responders use: a title from the alert rule and the dimensions the alert is for, a severity from the alert's, a summary, a link, facts and the affected resources. The link is the first Azure Monitor sent: the rows a log search alert found, the alert's investigation page, and failing those the alert in the Azure portal.",
                       "inputs": {
-                        "title": "@{concat('Azure Monitor alert: ', if(empty(coalesce(triggerBody()?['data']?['essentials']?['alertRule'], '')), 'an unnamed alert rule', triggerBody()?['data']?['essentials']?['alertRule']))}",
+                        "title": "@{concat('Azure Monitor alert: ', if(empty(coalesce(triggerBody()?['data']?['essentials']?['alertRule'], '')), 'an unnamed alert rule', triggerBody()?['data']?['essentials']?['alertRule']), if(empty(body('Select_-_Alert_dimension_text')), '', concat(' (', join(body('Select_-_Alert_dimension_text'), ', '), ')')))}",
                         "severity": "@{coalesce(parameters('severity_map')?[coalesce(triggerBody()?['data']?['essentials']?['severity'], '')], '')}",
                         "category": "alert",
                         "summary": "@{if(empty(coalesce(triggerBody()?['data']?['essentials']?['description'], '')), 'The alert rule gives no description.', triggerBody()?['data']?['essentials']?['description'])}",
                         "sourceUrl": "@{coalesce(first(coalesce(triggerBody()?['data']?['alertContext']?['condition']?['allOf'], json('[]')))?['linkToFilteredSearchResultsUI'], first(coalesce(triggerBody()?['data']?['alertContext']?['condition']?['allOf'], json('[]')))?['linkToSearchResultsUI'], triggerBody()?['data']?['alertContext']?['LinkToFilteredSearchResultsUI'], triggerBody()?['data']?['alertContext']?['LinkToSearchResults'], triggerBody()?['data']?['essentials']?['investigationLink'], concat('https://portal.azure.com/#blade/Microsoft_Azure_Monitoring/AlertDetailsTemplateBlade/alertId/', encodeUriComponent(coalesce(triggerBody()?['data']?['essentials']?['alertId'], ''))))}",
-                        "facts": [
-                          {
-                            "name": "Alert rule",
-                            "value": "@{triggerBody()?['data']?['essentials']?['alertRule']}"
-                          },
-                          {
-                            "name": "Severity",
-                            "value": "@{triggerBody()?['data']?['essentials']?['severity']}"
-                          },
-                          {
-                            "name": "Monitoring service",
-                            "value": "@{triggerBody()?['data']?['essentials']?['monitoringService']}"
-                          },
-                          {
-                            "name": "Signal type",
-                            "value": "@{triggerBody()?['data']?['essentials']?['signalType']}"
-                          },
-                          {
-                            "name": "Fired (UTC)",
-                            "value": "@{triggerBody()?['data']?['essentials']?['firedDateTime']}"
-                          },
-                          {
-                            "name": "Affected resources",
-                            "value": "@{join(coalesce(triggerBody()?['data']?['essentials']?['configurationItems'], json('[]')), ', ')}"
-                          },
-                          {
-                            "name": "Alert id",
-                            "value": "@{triggerBody()?['data']?['essentials']?['alertId']}"
-                          },
-                          {
-                            "name": "Correlation id",
-                            "value": "@{outputs('Compose_-_Correlation_id')}"
-                          }
-                        ],
+                        "facts": "@union(take(outputs('Compose_-_Alert_facts'), 1), body('Select_-_Alert_dimensions'), skip(outputs('Compose_-_Alert_facts'), 1))",
                         "sections": "@if(empty(coalesce(triggerBody()?['data']?['essentials']?['alertTargetIDs'], json('[]'))), json('[]'), createArray(setProperty(setProperty(json('{}'), 'heading', 'Affected resource ids'), 'lines', triggerBody()?['data']?['essentials']?['alertTargetIDs'])))"
                       },
-                      "runAfter": {}
+                      "runAfter": {
+                        "Compose_-_Alert_facts": [
+                          "Succeeded"
+                        ]
+                      }
                     },
                     "Switch_-_Ticket_system_for_alert": {
                       "type": "Switch",
@@ -566,7 +605,7 @@
                             },
                             "Set_variable_-_Opened_in_${s.key}": {
                               "type": "SetVariable",
-                              "description": "Keeps the answer, which names the ticket the close below goes to.",
+                              "description": "Keeps the answer, which names the ticket a resolved alert's note goes to and says whether someone has closed it already.",
                               "inputs": {
                                 "name": "answer",
                                 "value": {
@@ -596,7 +635,7 @@
                     },
                     "Condition_-_Alert_ticket_has_an_id": {
                       "type": "If",
-                      "description": "An answer without a ticket id breaks what every ticket Logic App promises, and leaves nothing to close, so it is handed to the failure exit.",
+                      "description": "An answer without a ticket id breaks what every ticket Logic App promises, and leaves no ticket to note when the alert resolves, so it is handed to the failure exit.",
                       "expression": {
                         "and": [
                           {
@@ -612,7 +651,7 @@
                       "actions": {
                         "Condition_-_Alert_resolved": {
                           "type": "If",
-                          "description": "A resolved alert closes its ticket, unless the ticket is closed already: closing it again would write over the notes of whoever closed it.",
+                          "description": "A resolved alert's ticket is told so, once, and left open: an alert clears when its condition stops, which does not mean its cause was dealt with, so a person closes the ticket. A ticket someone has closed already is left as they left it, with nothing added: the note would ask them to close what they have closed.",
                           "expression": {
                             "and": [
                               {
@@ -632,24 +671,18 @@
                             ]
                           },
                           "actions": {
-                            "Compose_-_Ticket_to_close": {
-                              "type": "Compose",
-                              "description": "The ticket the open found or made: its id, which the close and any note name it by, and its number. Kept here because the steps below put how the close ended where the open's answer was.",
-                              "inputs": "@variables('answer')?['body']",
-                              "runAfter": {}
-                            },
-                            "Switch_-_Ticket_system_for_close": {
+                            "Switch_-_Ticket_system_for_resolved_note": {
                               "type": "Switch",
-                              "description": "The close goes to the ticket Logic App that opened the ticket. One case per ticket system deployed.",
+                              "description": "The note goes to the ticket Logic App that found or opened the ticket. One case per ticket system deployed.",
                               "expression": "@outputs('Compose_-_Ticket_system')",
                               "cases": {
 %{ for i, s in ticket_systems ~}
-                                "Close_in_${s.key}": {
+                                "Resolved_note_in_${s.key}": {
                                   "case": "${s.key}",
                                   "actions": {
-                                    "Workflow_-_Close_alert_ticket_${s.key}": {
+                                    "Workflow_-_Note_alert_resolved_${s.key}": {
                                       "type": "Workflow",
-                                      "description": "Asks the ${s.key} ticket Logic App to close the ticket, saying Azure Monitor resolved the alert, and when it did if the alert says. Closing a closed ticket changes nothing, and nothing asks again for an alert once this run ends, so a call that fails is made again as the open is: ${alert_tries.count} more times, ${alert_tries.minutes} minutes apart. A refusal is not asked again: the steps below deal with it.",
+                                      "description": "Asks the ${s.key} ticket Logic App to note on the ticket that Azure Monitor resolved the alert, and when, and that the ticket is left open for a person to close. It is asked once, so the note is never written twice: the ticket Logic App tries a note three times itself, and the open just before has shown the ticket system is answering. A note that still fails fails this run, which is how people hear of it. It never asks for a closed ticket to be carried on in a new one: the note belongs on the alert's own ticket or nowhere.",
                                       "inputs": {
                                         "host": {
                                           "triggerName": "When_called",
@@ -658,38 +691,17 @@
                                           }
                                         },
                                         "body": {
-                                          "operation": "close",
+                                          "operation": "note",
                                           "correlationId": "@{outputs('Compose_-_Correlation_id')}",
                                           "destination": "@{outputs('Compose_-_Destination')}",
-                                          "ticketId": "@{outputs('Compose_-_Ticket_to_close')?['ticketId']}",
-                                          "resolution": "@{concat('Azure Monitor resolved the alert', if(empty(coalesce(triggerBody()?['data']?['essentials']?['resolvedDateTime'], '')), '', concat(' at ', triggerBody()?['data']?['essentials']?['resolvedDateTime'], ' (UTC)')), '.')}"
+                                          "ticketId": "@{variables('answer')?['body']?['ticketId']}",
+                                          "note": "@{concat(if(empty(coalesce(triggerBody()?['data']?['essentials']?['resolvedDateTime'], '')), concat('Azure Monitor told intake at ', utcNow(), ' (UTC) that the alert had resolved, and gave no time of its own.'), concat('Azure Monitor resolved the alert at ', triggerBody()?['data']?['essentials']?['resolvedDateTime'], ' (UTC).')), ' This ticket is left open for a person to close: an alert resolves when its condition stops, which does not mean its cause has been dealt with.', if(equals(variables('answer')?['body']?['created'], true), ' Intake had no ticket for this alert until it resolved, so this one was raised then, for the record.', ''))}"
                                         },
                                         "retryPolicy": {
-                                          "type": "fixed",
-                                          "count": ${alert_tries.count},
-                                          "interval": "PT${alert_tries.minutes}M"
+                                          "type": "none"
                                         }
                                       },
                                       "runAfter": {}
-                                    },
-                                    "Set_variable_-_Close_answer_from_${s.key}": {
-                                      "type": "SetVariable",
-                                      "description": "Keeps how the close ended, a refusal included, for the steps below. It runs however the close ended, so a close that did not happen is dealt with there. When the ticket Logic App could not answer at all, a 502 stands in for its answer.",
-                                      "inputs": {
-                                        "name": "answer",
-                                        "value": {
-                                          "status": "@{actions('Workflow_-_Close_alert_ticket_${s.key}')?['status']}",
-                                          "statusCode": "@coalesce(actions('Workflow_-_Close_alert_ticket_${s.key}')?['outputs']?['statusCode'], 502)",
-                                          "body": "@coalesce(actions('Workflow_-_Close_alert_ticket_${s.key}')?['outputs']?['body'], json('{\"error\":{\"code\":\"TicketFailed\",\"message\":\"The ticket Logic App did not answer.\"}}'))"
-                                        }
-                                      },
-                                      "runAfter": {
-                                        "Workflow_-_Close_alert_ticket_${s.key}": [
-                                          "Succeeded",
-                                          "Failed",
-                                          "TimedOut"
-                                        ]
-                                      }
                                     }
                                   }
                                 }%{ if i < length(ticket_systems) - 1 },%{ endif }
@@ -698,113 +710,7 @@
                               "default": {
                                 "actions": {}
                               },
-                              "runAfter": {
-                                "Compose_-_Ticket_to_close": [
-                                  "Succeeded"
-                                ]
-                              }
-                            },
-                            "Condition_-_Close_not_done": {
-                              "type": "If",
-                              "description": "A close that did not happen is never left unsaid. Nothing asks again for an alert once this run ends, so without this a ticket the ticket system kept open would stay open with no word, on the ticket or anywhere else, that its alert had resolved.",
-                              "expression": {
-                                "and": [
-                                  {
-                                    "not": {
-                                      "equals": [
-                                        "@variables('answer')?['status']",
-                                        "Succeeded"
-                                      ]
-                                    }
-                                  }
-                                ]
-                              },
-                              "actions": {
-                                "Condition_-_Close_refused": {
-                                  "type": "If",
-                                  "description": "A 409 is the ticket system refusing the close, as ServiceNow does for a security incident that still has open response tasks. The ticket is there and takes a note, so it is told that the alert resolved: whoever works the ticket then knows, and closes it once what held it open is done. Any other failure is the ticket system not answering, when a note would fail as the close did.",
-                                  "expression": {
-                                    "and": [
-                                      {
-                                        "equals": [
-                                          "@coalesce(variables('answer')?['statusCode'], 502)",
-                                          409
-                                        ]
-                                      }
-                                    ]
-                                  },
-                                  "actions": {
-                                    "Switch_-_Ticket_system_for_resolved_note": {
-                                      "type": "Switch",
-                                      "description": "The note goes to the ticket Logic App that refused the close. One case per ticket system deployed.",
-                                      "expression": "@outputs('Compose_-_Ticket_system')",
-                                      "cases": {
-%{ for i, s in ticket_systems ~}
-                                        "Resolved_note_in_${s.key}": {
-                                          "case": "${s.key}",
-                                          "actions": {
-                                            "Workflow_-_Note_alert_resolved_${s.key}": {
-                                              "type": "Workflow",
-                                              "description": "Asks the ${s.key} ticket Logic App to note on the ticket that Azure Monitor resolved the alert, that the ticket was left open, and what the ticket system said when it refused the close. It is asked once: the ticket Logic App tries a note three times itself.",
-                                              "inputs": {
-                                                "host": {
-                                                  "triggerName": "When_called",
-                                                  "workflow": {
-                                                    "id": "${s.workflow_id}"
-                                                  }
-                                                },
-                                                "body": {
-                                                  "operation": "note",
-                                                  "correlationId": "@{outputs('Compose_-_Correlation_id')}",
-                                                  "destination": "@{outputs('Compose_-_Destination')}",
-                                                  "ticketId": "@{outputs('Compose_-_Ticket_to_close')?['ticketId']}",
-                                                  "note": "@{concat('Azure Monitor resolved the alert', if(empty(coalesce(triggerBody()?['data']?['essentials']?['resolvedDateTime'], '')), '', concat(' at ', triggerBody()?['data']?['essentials']?['resolvedDateTime'], ' (UTC)')), '. This ticket was left open, because the ticket system refused to close it. Close it by hand once what holds it open is dealt with. What the ticket system said: ', take(string(coalesce(variables('answer')?['body']?['error']?['message'], 'it gave no reason')), 600))}"
-                                                },
-                                                "retryPolicy": {
-                                                  "type": "none"
-                                                }
-                                              },
-                                              "runAfter": {}
-                                            }
-                                          }
-                                        }%{ if i < length(ticket_systems) - 1 },%{ endif }
-%{ endfor ~}
-                                      },
-                                      "default": {
-                                        "actions": {}
-                                      },
-                                      "runAfter": {}
-                                    }
-                                  },
-                                  "else": {
-                                    "actions": {}
-                                  },
-                                  "runAfter": {}
-                                },
-                                "Set_variable_-_Close_not_done": {
-                                  "type": "SetVariable",
-                                  "description": "Hands the close that did not happen to the failure exit, whether or not the note landed: the run fails, and the failed run is how people hear that a resolved alert's ticket is still open.",
-                                  "inputs": {
-                                    "name": "fault",
-                                    "value": "@{concat('Azure Monitor resolved the alert, and its ticket ', coalesce(outputs('Compose_-_Ticket_to_close')?['ticketNumber'], ''), ' could not be closed (', string(coalesce(variables('answer')?['statusCode'], 502)), '): ', take(string(coalesce(variables('answer')?['body'], '')), 300))}"
-                                  },
-                                  "runAfter": {
-                                    "Condition_-_Close_refused": [
-                                      "Succeeded",
-                                      "Failed",
-                                      "TimedOut"
-                                    ]
-                                  }
-                                }
-                              },
-                              "else": {
-                                "actions": {}
-                              },
-                              "runAfter": {
-                                "Switch_-_Ticket_system_for_close": [
-                                  "Succeeded"
-                                ]
-                              }
+                              "runAfter": {}
                             }
                           },
                           "else": {

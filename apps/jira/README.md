@@ -19,9 +19,9 @@ Deploying it, installing it on a site and joining it to the SOAR stack is in
 | `src/config.js` | The settings, read from the app's environment variables. |
 | `src/auth.js` | The token check, and the tenant's signing keys it is checked against. |
 | `src/contract.js` | Reads and checks the request body. |
-| `src/tickets.js` | The four operations, in Jira's terms. |
+| `src/tickets.js` | The four operations, in Jira's terms, and what becomes of a closed issue an incident still needs. |
 | `src/client.js` | The Jira REST calls, made as the app. |
-| `src/adf.js` | Builds a description or a comment in Atlassian Document Format. |
+| `src/adf.js` | Builds a description or a comment in Atlassian Document Format, and copies a closed issue's description into the issue that carries it on. |
 | `src/errors.js` | A refusal: the status to answer with, a code and a sentence. |
 | `test/` | The tests, with stand-ins for Microsoft Entra ID's keys and for Jira. |
 
@@ -74,10 +74,11 @@ is called with, and a `jira` object that carries the deployment's settings for t
 | `jira.project` | all | The project key. The only member of `jira` that must be there. |
 | `jira.issueType`, `jira.priorityMap`, `jira.labels` | `open` | The issue type (`Task` when it is left out), the priority for each severity, and the labels. |
 | `jira.closeStatus`, `jira.closeResolution` | `close` | A status to close into and a resolution to send, when the workflow's own are not wanted. |
-| `jira.reopenStatus` | `reopen` | A status to reopen into. |
+| `jira.reopenStatus` | `reopen`, and a `note` that carries on | A status to reopen into. |
 | `ticket` | `open` | The ticket, in a form no ticket system owns. The app reads the members shown and nothing else. |
 | `ticketId` | `note`, `close`, `reopen` | The issue's id or its key. |
 | `note` | `note`, `reopen` | The text of the comment. |
+| `carryOnIfClosed` | `note` | `true` when the caller knows the incident is still open. An issue someone closed in Jira is then brought back with the note (see below). Left out or `false`, the note is added to the issue whatever state it is in. Anything but `true` or `false` is refused. |
 | `resolution` | `close` | The text of the closing comment. |
 
 What identifies something is held to a strict form and refused otherwise. What is only shown to a
@@ -86,7 +87,8 @@ ticket.
 
 ## The answer
 
-200, and the same six members whatever the operation:
+200, and the same six members whatever the operation, with up to three more that say what Jira
+would not do:
 
 ```json
 {
@@ -101,6 +103,39 @@ ticket.
 
 `state` is `closed` when the issue's status is in the Done category and `open` otherwise. `created`
 is true only when this request created the issue.
+
+| Member | When it is there | What it says |
+| --- | --- | --- |
+| `refused` | A `close` Jira would not make. | Why, in a sentence: the workflow offers no transition to a closed status from where the issue stands (and what it does offer), or Jira refused the transition itself with a 400, a 403 or a 422 (a validator, a field the transition's screen requires, a permission, a workflow set up wrongly), with Jira's status and reason. `state` is `open`, the issue is not told it was closed, and asking again later is safe. |
+| `reopened` | A `reopen`, or a `note` that carries on, for an issue that was closed and is now open again. | `true`. |
+| `continues` | A `reopen`, or a `note` that carries on, for a closed issue Jira would not reopen. | The key of the closed issue. The six members then describe the issue that carries the incident on, and `created` says whether this request made it. |
+
+Jira declining to close or to reopen an issue is answered and not refused, because nothing the caller
+could send differently would change it. The caller decides what it means.
+
+## A closed issue the incident still needs
+
+A `reopen`, and a `note` with `carryOnIfClosed`, both bring a closed issue back:
+
+1. The issue is moved to an open status, then told why in a comment (the note, under a line saying
+   the incident is still open when it was a note that brought it back).
+2. Where the workflow offers no transition to an open status, or Jira refuses it, the incident is
+   carried on in a new issue. It goes to the project and issue type the request names, takes the
+   closed issue's summary and priority, and carries the same correlation id. Its description names
+   the closed issue with a link, says why it was not reopened in Jira's words, then repeats what the
+   closed issue said. The note is its first comment, and the closed issue is told where the incident
+   went.
+
+What the closed issue said is copied, not passed on as it stands: a description people have edited
+can hold pictures, tables and mentions that belong to the issue they were added to, and Jira refuses
+a new issue that repeats them. Paragraphs, headings, lists, the usual marks and links are kept, and
+of anything else its text. If Jira still refuses the copy (a 400), the issue is made once more
+without it: no priority, and a description that only names the closed issue.
+
+Asking twice gives the same issue. An open issue that carries the correlation id and is not the
+closed one is taken to be the one that already carries the incident on, and nothing is created.
+Jira's search trails a new issue by a moment, so the caller must not ask again at once for anything
+that may create an issue: the `ticket-jira` Logic App never does.
 
 A refusal is the status below and a body of the same shape every time:
 
@@ -118,8 +153,6 @@ A refusal is the status below and a body of the same shape every time:
 | 404 | `TicketNotFound` | Jira has no such issue, or the app may not see it. |
 | 405 | `MethodNotAllowed` | Anything but a POST. |
 | 409 | `TicketMismatch` | The issue does not carry the request's correlation id. |
-| 409 | `NoTransition` | The workflow offers no transition to a closed status, or to an open one for a reopen. |
-| 409 | `TicketNotClosed`, `TicketNotReopened` | Jira refused the move itself (a 400, a 403 or a 422): a validator, a field the transition's screen requires, a permission, or a workflow that is set up wrongly. The message carries Jira's status and reason. |
 | 500 | `Unexpected` | A fault in the app. Its log has the detail. |
 | 502 | `JiraFailed` | Jira refused any other call or could not be reached. The message carries Jira's status and reason. |
 | 503 | `NotConfigured` | A setting below is missing or malformed. The log says which. |

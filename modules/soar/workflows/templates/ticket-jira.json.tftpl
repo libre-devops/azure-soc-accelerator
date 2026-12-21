@@ -17,7 +17,7 @@
     "When_called": {
       "type": "Request",
       "kind": "Http",
-      "description": "The contract every ticket Logic App answers, whatever the ticket system: open a ticket from a ticket in a form no system owns, add a note, close, or reopen, and answer with the ticket's id, number, link and state. Callers know this contract and nothing about Jira. A caller may name a destination the deployment has set up, which puts the issue in that destination's project; with none, it goes where new tickets go. The body is checked against the schema before a run starts. The client tracking id is the correlation id.",
+      "description": "The contract every ticket Logic App answers, whatever the ticket system: open a ticket from a ticket in a form no system owns, add a note, close, or reopen, and answer with the ticket's id, number, link and state. Callers know this contract and nothing about Jira. A caller may name a destination the deployment has set up, which puts the issue in that destination's project; with none, it goes where new tickets go. A caller that knows its incident is still open says so with a note (carryOnIfClosed), and an issue someone closed in Jira is then reopened, or carried on in a new one. The body is checked against the schema before a run starts. The client tracking id is the correlation id.",
       "inputs": {
         "schema": {
           "type": "object",
@@ -50,6 +50,9 @@
             },
             "note": {
               "type": "string"
+            },
+            "carryOnIfClosed": {
+              "type": "boolean"
             },
             "resolution": {
               "type": "string"
@@ -140,23 +143,45 @@
             ]
           }
         },
-        "Condition_-_Open": {
+        "Condition_-_May_create_an_issue": {
           "type": "If",
-          "description": "An open is kept apart from the other operations for one reason: it is never tried twice in a row (see the step itself).",
+          "description": "Whatever may create an issue is kept apart from what cannot, for one reason: it is never tried twice in a row (see the step itself). An open may create one. So may a reopen, and a note that asked for a closed issue to be carried on: where Jira's workflow will not reopen the closed issue, the app carries the incident on in a new one.",
           "expression": {
-            "and": [
+            "or": [
               {
                 "equals": [
                   "@triggerBody()?['operation']",
                   "open"
                 ]
+              },
+              {
+                "equals": [
+                  "@triggerBody()?['operation']",
+                  "reopen"
+                ]
+              },
+              {
+                "and": [
+                  {
+                    "equals": [
+                      "@triggerBody()?['operation']",
+                      "note"
+                    ]
+                  },
+                  {
+                    "equals": [
+                      "@triggerBody()?['carryOnIfClosed']",
+                      true
+                    ]
+                  }
+                ]
               }
             ]
           },
           "actions": {
-            "HTTP_-_Open_ticket": {
+            "HTTP_-_Ask_once": {
               "type": "Http",
-              "description": "Asks the Forge app in Jira to open the issue, signed in as this workflow's managed identity: the app checks the token Microsoft Entra issues for it, so no password, key or API token exists anywhere. The app looks for an issue that already carries this correlation id before it creates one. It is not retried: Jira's search trails a new issue by a moment, so asking again at once could find nothing and create a second. A failure goes to the caller, and by the time the incident is tried again the search has caught up. A request the app refuses is not a failure, and the steps below pass it on.",
+              "description": "Asks the Forge app in Jira to open the issue, to reopen it, or to add a note and carry a closed issue on, signed in as this workflow's managed identity: the app checks the token Microsoft Entra issues for it, so no password, key or API token exists anywhere. The app looks for an issue that already carries this correlation id before it creates one, for an open and for an issue that carries a closed one on alike. It is not retried: Jira's search trails a new issue by a moment, so asking again at once could find nothing and create a second. A failure goes to the caller, and by the time the incident is tried again the search has caught up. A request the app refuses is not a failure, and the steps below pass it on.",
               "inputs": {
                 "method": "POST",
                 "uri": "@parameters('web_trigger_url')",
@@ -176,10 +201,10 @@
               },
               "runAfter": {}
             },
-            "Response_-_Opened": {
+            "Response_-_Asked_once": {
               "type": "Response",
               "kind": "Http",
-              "description": "The answer every ticket Logic App gives, in the same form whatever the ticket system: which system, the ticket's id, the number a person reads, a link, whether it is open or closed, and whether this call created it. It is built field by field from what the app said, so nothing else the app might send reaches the caller.",
+              "description": "The answer every ticket Logic App gives, in the same form whatever the ticket system: which system, the ticket's id, the number a person reads, a link, whether it is open or closed, and whether this call created it. Two more say what became of a closed issue: continues names the closed issue when the incident is carried on in another (the issue answered here is then the new one), and reopened is true when the closed issue was reopened. Both are always sent, empty and false when neither happened. It is built field by field from what the app said, so nothing else the app might send reaches the caller.",
               "inputs": {
                 "statusCode": 200,
                 "headers": {
@@ -187,26 +212,28 @@
                 },
                 "body": {
                   "ticketSystem": "jira",
-                  "ticketId": "@{body('HTTP_-_Open_ticket')?['ticketId']}",
-                  "ticketNumber": "@{body('HTTP_-_Open_ticket')?['ticketNumber']}",
-                  "ticketUrl": "@{body('HTTP_-_Open_ticket')?['ticketUrl']}",
-                  "state": "@{if(equals(body('HTTP_-_Open_ticket')?['state'], 'closed'), 'closed', 'open')}",
-                  "created": "@equals(body('HTTP_-_Open_ticket')?['created'], true)"
+                  "ticketId": "@{body('HTTP_-_Ask_once')?['ticketId']}",
+                  "ticketNumber": "@{body('HTTP_-_Ask_once')?['ticketNumber']}",
+                  "ticketUrl": "@{body('HTTP_-_Ask_once')?['ticketUrl']}",
+                  "state": "@{if(equals(body('HTTP_-_Ask_once')?['state'], 'closed'), 'closed', 'open')}",
+                  "created": "@equals(body('HTTP_-_Ask_once')?['created'], true)",
+                  "continues": "@{take(string(coalesce(body('HTTP_-_Ask_once')?['continues'], '')), 100)}",
+                  "reopened": "@equals(body('HTTP_-_Ask_once')?['reopened'], true)"
                 }
               },
               "runAfter": {
-                "HTTP_-_Open_ticket": [
+                "HTTP_-_Ask_once": [
                   "Succeeded"
                 ]
               }
             },
-${open_refusal_actions}
+${once_refusal_actions}
           },
           "else": {
             "actions": {
               "HTTP_-_Tell_ticket": {
                 "type": "Http",
-                "description": "Asks the Forge app to add a note to the issue, close it or reopen it, signed in the same way. The app touches an issue only if it carries this correlation id. Closing a closed issue and reopening an open one change nothing, so these are safe to try again: three times, ten seconds apart, and no more, since the caller asks once and waits for the answer. A refusal is never tried again: the app refuses with a 400, a 404 or a 409, and the steps below pass it on.",
+                "description": "Asks the Forge app to add a note to the issue or to close it, signed in the same way. The app touches an issue only if it carries this correlation id. Neither can create an issue, and closing a closed issue changes nothing, so these are safe to try again: three times, ten seconds apart, and no more, since the caller asks once and waits for the answer. A refusal is never tried again: the app refuses with a 400, a 404 or a 409, and the steps below pass it on. A close Jira's workflow will not make is not a refusal of the app's and not a failure: the app answers 200, says the issue is still open and says why.",
                 "inputs": {
                   "method": "POST",
                   "uri": "@parameters('web_trigger_url')",
@@ -231,7 +258,7 @@ ${open_refusal_actions}
               "Response_-_Told": {
                 "type": "Response",
                 "kind": "Http",
-                "description": "The same answer, for the issue that was noted, closed or reopened.",
+                "description": "The same answer, for the issue that was noted or closed. One more says what became of a close: refused carries Jira's own reason when its workflow would not close the issue, which is then answered open, and is empty otherwise. The caller decides what a close that did not happen means; here it is an answer, so the run does not fail and nobody is paged for a rule of the workflow doing its job.",
                 "inputs": {
                   "statusCode": 200,
                   "headers": {
@@ -243,7 +270,8 @@ ${open_refusal_actions}
                     "ticketNumber": "@{body('HTTP_-_Tell_ticket')?['ticketNumber']}",
                     "ticketUrl": "@{body('HTTP_-_Tell_ticket')?['ticketUrl']}",
                     "state": "@{if(equals(body('HTTP_-_Tell_ticket')?['state'], 'closed'), 'closed', 'open')}",
-                    "created": false
+                    "created": false,
+                    "refused": "@{take(string(coalesce(body('HTTP_-_Tell_ticket')?['refused'], '')), 600)}"
                   }
                 },
                 "runAfter": {

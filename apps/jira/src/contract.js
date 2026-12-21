@@ -1,8 +1,9 @@
 'use strict';
 
 // The request the ticket-jira Logic App sends: the contract every ticket Logic App is called with
-// (an operation, a correlation id, and a ticket, a ticket id, a note or a resolution), plus a
-// "jira" object with the deployment's settings for the project. What identifies something is held
+// (an operation, a correlation id, and a ticket, a ticket id, a note or a resolution, and whether a
+// closed ticket is to be carried on), plus a "jira" object with the deployment's settings for the
+// project. What identifies something is held
 // to a strict form and refused otherwise. What is only shown to a person is taken as it comes and
 // trimmed to a sensible size, so an odd title never costs an incident its ticket.
 
@@ -94,6 +95,11 @@ function parseRequest(body, config) {
   if (typeof given.correlationId !== 'string' || !CORRELATION_ID.test(given.correlationId)) {
     throw bad('correlationId must be 1 to 128 letters, digits, dots, colons, underscores and hyphens.');
   }
+  // It decides whether a note may reopen an issue or create one, so it is true, false or left out,
+  // and nothing that only looks like one of them.
+  if (given.carryOnIfClosed !== undefined && typeof given.carryOnIfClosed !== 'boolean') {
+    throw bad('carryOnIfClosed must be true or false.');
+  }
 
   const ask = {
     operation: given.operation,
@@ -103,6 +109,7 @@ function parseRequest(body, config) {
     ticketId: words(given.ticketId, 40),
     note: words(given.note, 20000),
     resolution: words(given.resolution, 20000),
+    carryOnIfClosed: given.carryOnIfClosed === true,
   };
   if (ask.operation !== 'open' && !ISSUE.test(ask.ticketId)) {
     throw bad(`ticketId must be the issue's id or key for a ${ask.operation}.`);

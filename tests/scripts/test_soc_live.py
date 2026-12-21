@@ -429,17 +429,18 @@ class FakeAlertAzure(FakeAzure):
 
     The action group's test starts an intake run for the test alert's id, and each wait moves the
     story on. An alert posted to intake starts its runs at once, under the correlation id intake
-    gives it, alert- and the last part of its id: a fired one opens a ticket, a resolved one closes
-    the ticket its id holds.
+    gives it, alert- and the last part of its id: a fired one opens a ticket, a resolved one finds
+    the ticket its id holds and adds a note to it, leaving it open.
     """
 
-    def __init__(self, receivers=None, raised=None, fresh=None, close_state="closed", story=()):
+    def __init__(self, receivers=None, raised=None, fresh=None, note_state="open", noted=True, story=()):
         super().__init__(story=story)
         intake = {"name": "soc-intake", "resourceId": INTAKE_ID, "callbackUrl": CALLBACK, "useCommonAlertSchema": True}
         self.receivers = [intake] if receivers is None else receivers
         self.tickets = {ALERT_TRACKING: raised or RAISED}
         self.fresh = fresh or FRESH
-        self.close_state = close_state
+        self.note_state = note_state
+        self.noted = noted
         self.fresh_status = "Succeeded"
         self.notifications = []
         self.posted = []
@@ -482,9 +483,9 @@ class FakeAlertAzure(FakeAzure):
     def signed(self, method, url, what, body=None):
         if url.startswith("signed:open:"):
             return {"statusCode": 200, "body": self.tickets[url[len("signed:open:"):]]}
-        if url.startswith("signed:close:"):
-            ticket = self.tickets[url[len("signed:close:"):]]
-            return {"statusCode": 200, "body": {**ticket, "state": self.close_state, "created": False}}
+        if url.startswith("signed:note:"):
+            ticket = self.tickets[url[len("signed:note:"):]]
+            return {"statusCode": 200, "body": {**ticket, "state": self.note_state, "created": False}}
         if url == "signed:trigger":
             return {"headers": {}, "body": copy.deepcopy(TEST_ALERT)}
         if method == "POST" and url == CALLBACK:
@@ -499,7 +500,7 @@ class FakeAlertAzure(FakeAzure):
             else:
                 self.add_run("intake", "Succeeded", [
                     ("Workflow_-_Open_alert_ticket_servicenow", f"signed:open:{tracking}"),
-                    ("Workflow_-_Close_alert_ticket_servicenow", f"signed:close:{tracking}"),
+                    *([("Workflow_-_Note_alert_resolved_servicenow", f"signed:note:{tracking}")] if self.noted else []),
                 ], tracking=tracking)
             self.add_run("ticket-servicenow", "Succeeded", tracking=tracking)
             return {"correlationId": tracking}
@@ -512,12 +513,13 @@ def answered(fake):
 
 
 class AlertTests(unittest.TestCase):
-    def test_the_test_alert_raises_a_ticket_and_resolving_it_closes_the_ticket(self):
+    def test_the_test_alert_raises_a_ticket_and_resolving_it_adds_a_note_and_leaves_it_open(self):
         fake = FakeAlertAzure(story=[answered])
         code, out, err = main(fake, "alert")
         self.assertEqual(code, 0, err)
         self.assertIn(f"Ticket SIR0010010 (servicenow) holds {ALERT_TRACKING}", out)
-        self.assertIn("PASS: the test alert raised ticket SIR0010010, and resolving the alert closed it.", out)
+        self.assertIn("Ticket SIR0010010 has the note that the alert resolved, and is open for a person to close.", out)
+        self.assertIn("PASS: the test alert raised ticket SIR0010010, and resolving the alert added the note and left the ticket open.", out)
         # The test goes to intake alone, in the common alert schema: no email address is sent it.
         self.assertEqual(fake.notifications, [{
             "alertType": "logalertv2",
@@ -529,7 +531,14 @@ class AlertTests(unittest.TestCase):
         self.assertRegex(essentials["resolvedDateTime"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
         self.assertNotIn("not-to-be-printed", out + err)
 
-    def test_once_an_earlier_run_closed_the_test_ticket_the_alert_is_sent_again_under_a_new_id(self):
+    def test_a_later_run_finds_the_test_ticket_still_open_and_notes_it_again(self):
+        fake = FakeAlertAzure(raised={**RAISED, "created": False}, story=[answered])
+        code, out, err = main(fake, "alert")
+        self.assertEqual(code, 0, err)
+        self.assertEqual([posted["data"]["essentials"]["monitorCondition"] for posted in fake.posted], ["Resolved"])
+        self.assertIn("PASS: the test alert found ticket SIR0010010, and resolving the alert added the note and left the ticket open.", out)
+
+    def test_once_someone_closed_the_test_ticket_the_alert_is_sent_again_under_a_new_id(self):
         fake = FakeAlertAzure(raised={**RAISED, "state": "closed", "created": False}, story=[answered])
         code, out, err = main(fake, "alert")
         self.assertEqual(code, 0, err)
@@ -542,12 +551,12 @@ class AlertTests(unittest.TestCase):
         self.assertEqual((fired["monitorCondition"], fired["alertRule"]), ("Fired", "test-logAlertRule-v2"))
         self.assertRegex(fired["firedDateTime"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
         self.assertNotIn("resolvedDateTime", fired)
-        # Then that alert resolved, so the ticket it raised is the one closed.
+        # Then that alert resolved, so the ticket it raised is the one noted.
         self.assertEqual((resolved["monitorCondition"], resolved["alertId"]), ("Resolved", fired["alertId"]))
         tracking = "alert-" + fired["alertId"].rsplit("/", 1)[1]
-        self.assertIn(f"Ticket SIR0010010 was closed by an earlier run", out)
+        self.assertIn("Ticket SIR0010010 has been closed since an earlier run", out)
         self.assertIn(f"Ticket SIR0010011 (servicenow) holds {tracking}", out)
-        self.assertIn("PASS: the test alert reached intake, which found ticket SIR0010010; the alert under a new id raised ticket SIR0010011, and resolving it closed it.", out)
+        self.assertIn("PASS: the test alert reached intake, which found ticket SIR0010010; the alert under a new id raised ticket SIR0010011, and resolving it added the note and left the ticket open.", out)
         self.assertNotIn("not-to-be-printed", out + err)
 
     def test_the_alert_under_a_new_id_fails_and_nothing_is_resolved(self):
@@ -565,11 +574,17 @@ class AlertTests(unittest.TestCase):
         self.assertIn("with ticket SIR0010011, which is closed.", err)
         self.assertEqual(len(fake.posted), 1)
 
-    def test_a_close_the_ticket_logic_app_answers_open_fails(self):
-        fake = FakeAlertAzure(close_state="open", story=[answered])
+    def test_a_resolve_that_adds_no_note_fails(self):
+        fake = FakeAlertAzure(noted=False, story=[answered])
         code, _, err = main(fake, "alert")
         self.assertEqual(code, 1)
-        self.assertIn("answered the close of ticket SIR0010010 with the ticket open.", err)
+        self.assertIn("for the resolved alert finished without noting on the ticket that the alert resolved.", err)
+
+    def test_a_note_answered_with_the_ticket_closed_fails(self):
+        fake = FakeAlertAzure(note_state="closed", story=[answered])
+        code, _, err = main(fake, "alert")
+        self.assertEqual(code, 1)
+        self.assertIn("answered the note on ticket SIR0010010 with the ticket closed: intake leaves an alert's ticket open.", err)
 
     def test_an_action_group_with_no_receiver_for_intake_is_said_so(self):
         fake = FakeAlertAzure(receivers=[])

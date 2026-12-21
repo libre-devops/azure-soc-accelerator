@@ -33,8 +33,13 @@ give it a table and an assignment group only the people cleared to see it can re
 [A destination for confidential tickets](../../modules/soar/README.md#a-destination-for-confidential-tickets)
 shows.
 
-Once the SIR exists, a change of status or severity, or an alert added to the incident, reaches it
-through `sync`, and the sweep drives any incident whose SIR is missing or out of step:
+Once the SIR exists, a change of status, severity or owner, or an alert added to the incident,
+reaches it through `sync`, and the sweep drives any incident whose SIR is missing or out of step.
+A close ServiceNow will not make (a SIR with an open response task, say) is noted on the SIR once
+and asked for again later, and a SIR someone closed while its incident was open is carried on in a
+new one, since a closed SIR is final.
+[What sync does with a change](../../modules/soar/README.md#what-sync-does-with-a-change) has each
+case:
 
 ![Libre DevOps - SOAR with ServiceNow Sync and Sweep Diagram](docs/diagrams/export/soar-servicenow-oidc-Sync-and-sweep.svg)
 
@@ -67,8 +72,8 @@ The two timers are set the same way: `sweep`, and `watch`, which runs every 5 mi
 incident through 5, 15, 35 and 75 minutes after its SIR opened (`interval_minutes` and
 `offsets_minutes`). `dispatcher_allowed_caller_ips` and `intake_allowed_caller_ips` narrow the
 addresses that may call the dispatcher and intake; empty, the default, leaves each trigger's signed
-URL as the gate. `automation_rule_order` places the four automation rules among the workspace's
-others: they take that number and the three after it.
+URL as the gate. `automation_rule_order` places the two automation rules among the workspace's
+others: the rule for a new incident takes that number, and the rule for a changed one the next.
 
 `ticket-servicenow` signs in as the ticket identity, which ServiceNow maps to a user, and which is
 fenced to Logic Apps in its own region and holds no Azure role:

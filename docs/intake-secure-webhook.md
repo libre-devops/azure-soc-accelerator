@@ -4,8 +4,9 @@ By default, the first action group in `03-observability` calls the SOAR's `intak
 signed URL of its trigger, and the signature is the only key. The action group API does not treat a
 receiver's URL as a secret, so anyone who can read the action group (Reader on the platform resource
 group, for example) can read the URL too. With it they could raise tickets through intake, post a
-made-up alert, or post a made-up resolution that closes a real alert's ticket. They could never
-reach a Microsoft Sentinel incident's ticket, because intake refuses an incident's correlation id.
+made-up alert, or post a made-up resolution that adds a note to a real alert's ticket. They could
+never reach a Microsoft Sentinel incident's ticket, because intake refuses an incident's correlation
+id.
 
 For most estates it is enough to keep Reader on the platform resource group, and on the state
 account, to the people who run the SOC, and that is what this repository does. Once the action

@@ -426,68 +426,59 @@ module "automation_rules" {
     }
 
     # The dispatcher is the one way in for changes as well. It reads the ledger, sees the incident has a
-    # ticket, and hands it to sync, which tells the ticket what changed.
-    "${var.name_prefix}-status-changed" = {
-      display_name  = "Ticket automation: incident status changed"
+    # ticket, and hands it to sync, which tells the ticket what changed. One rule covers every change
+    # the ticket is told of, as a Boolean Or, so a change that is two of them at once (a close that
+    # also sets the severity, say) starts one run and not two.
+    #
+    # A change of status or severity is written as changed to any of its values, which is every
+    # change there can be. A change of owner cannot be written that way, since its values are people,
+    # so it names the property alone: any change of owner. An alert added changes none of those
+    # three, so without its condition the ticket would hear of it only when something else changed;
+    # sync names the new alert on the ticket, and any entities that came with it. Entities that
+    # arrive on their own start no rule at all, which is what watch is for.
+    "${var.name_prefix}-incident-updated" = {
+      display_name  = "Ticket automation: incident status, severity or owner changed, or alerts added"
       order         = var.automation_rule_order + 1
       triggers_on   = "Incidents"
       triggers_when = "Updated"
 
       condition_json = jsonencode([{
-        conditionType = "PropertyChanged"
+        conditionType = "Boolean"
         conditionProperties = {
-          propertyName   = "IncidentStatus"
-          changeType     = "ChangedTo"
-          operator       = "Equals"
-          propertyValues = ["New", "Active", "Closed"]
-        }
-      }])
-
-      action_playbook = [{
-        order        = 1
-        logic_app_id = module.workflows.ids[local.names.dispatcher]
-        tenant_id    = data.azurerm_client_config.current.tenant_id
-      }]
-    }
-
-    "${var.name_prefix}-severity-changed" = {
-      display_name  = "Ticket automation: incident severity changed"
-      order         = var.automation_rule_order + 2
-      triggers_on   = "Incidents"
-      triggers_when = "Updated"
-
-      condition_json = jsonencode([{
-        conditionType = "PropertyChanged"
-        conditionProperties = {
-          propertyName   = "IncidentSeverity"
-          changeType     = "ChangedTo"
-          operator       = "Equals"
-          propertyValues = ["High", "Medium", "Low", "Informational"]
-        }
-      }])
-
-      action_playbook = [{
-        order        = 1
-        logic_app_id = module.workflows.ids[local.names.dispatcher]
-        tenant_id    = data.azurerm_client_config.current.tenant_id
-      }]
-    }
-
-    # An alert added to an incident changes nothing the other rules watch, so without this rule the
-    # ticket hears of it only when something else changes. Sync names the new alert on the ticket,
-    # and any entities that came with it. Entities that arrive on their own start no rule at all,
-    # which is what watch is for.
-    "${var.name_prefix}-alerts-added" = {
-      display_name  = "Ticket automation: alerts added to an incident"
-      order         = var.automation_rule_order + 3
-      triggers_on   = "Incidents"
-      triggers_when = "Updated"
-
-      condition_json = jsonencode([{
-        conditionType = "PropertyArrayChanged"
-        conditionProperties = {
-          arrayType  = "Alerts"
-          changeType = "Added"
+          operator = "Or"
+          innerConditions = [
+            {
+              conditionType = "PropertyChanged"
+              conditionProperties = {
+                propertyName   = "IncidentStatus"
+                changeType     = "ChangedTo"
+                operator       = "Equals"
+                propertyValues = ["New", "Active", "Closed"]
+              }
+            },
+            {
+              conditionType = "PropertyChanged"
+              conditionProperties = {
+                propertyName   = "IncidentSeverity"
+                changeType     = "ChangedTo"
+                operator       = "Equals"
+                propertyValues = ["High", "Medium", "Low", "Informational"]
+              }
+            },
+            {
+              conditionType = "PropertyChanged"
+              conditionProperties = {
+                propertyName = "IncidentOwner"
+              }
+            },
+            {
+              conditionType = "PropertyArrayChanged"
+              conditionProperties = {
+                arrayType  = "Alerts"
+                changeType = "Added"
+              }
+            },
+          ]
         }
       }])
 

@@ -8,7 +8,9 @@
 // the incident's status, and nothing has told that ticket to close), or when a run for it failed after
 // that row: a note that could not be given is as much out of step as a status. The rows that count as
 // dealt with are opened, noted, closed, skipped and linked. A duplicate row does not count: it only
-// says another run held the incident at the time.
+// says another run held the incident at the time. Nor does a held row: it says the ticket system
+// would not close the ticket of a closed incident, so the two still differ, and the close is asked
+// for again at the pace below.
 //
 // Lookback bounds how far back incidents are read. Grace is how long an incident may sit after its
 // last change before it counts, so the dispatcher and the responder have time to finish. Batch caps how many
@@ -31,23 +33,30 @@
 // rather than an error while either table has no rows yet.
 //
 // An incident someone deleted has a last row whose status is Deleted. Sentinel will run nothing on an
-// incident it no longer has, so the dispatcher can never be driven for one, and it is left out: its
-// ticket, if it has one, stays as it was, for a person to close.
+// incident it no longer has, so the dispatcher can never be driven for one. It is returned for one
+// thing only, which the sweep hands to sync and not to the dispatcher: its ticket to be told. That is
+// when the rows name a ticket for it, the latest of them leaves that ticket open (opened, noted or
+// held), and none says the ticket was told (deleted). A deleted incident with no ticket, or whose
+// ticket is closed, is left out. It waits out Grace from the moment it was deleted, and only the
+// tries since then count towards its pace, so an incident the sweep had long stopped asking about
+// is still told.
 let Lookback = 7d;
 let Grace = 20m;
 let Batch = 20;
 let RetryCap = 4h;
 let Incidents = union isfuzzy=true
-    (datatable (TimeGenerated: datetime, IncidentName: string, IncidentNumber: int, ProviderIncidentId: string, Severity: string, Status: string, LastModifiedTime: datetime) []),
+    (datatable (TimeGenerated: datetime, IncidentName: string, IncidentNumber: int, ProviderIncidentId: string, Title: string, Severity: string, Status: string, LastModifiedTime: datetime) []),
     (SecurityIncident)
     | where TimeGenerated > ago(Lookback) and isnotempty(IncidentName)
-    | summarize arg_max(TimeGenerated, IncidentNumber, ProviderIncidentId, Severity, Status, LastModifiedTime) by IncidentName
-    | where Status != "Deleted" and LastModifiedTime < ago(Grace);
+    | summarize arg_max(TimeGenerated, IncidentNumber, ProviderIncidentId, Title, Severity, Status, LastModifiedTime) by IncidentName
+    | extend Deleted = Status == "Deleted"
+    | extend Since = iff(Deleted, TimeGenerated, LastModifiedTime)
+    | where Since < ago(Grace);
 let Rows = union isfuzzy=true
-    (datatable (TimeGenerated: datetime, CorrelationId: string, Stage: string, Severity: string, Status: string) []),
+    (datatable (TimeGenerated: datetime, CorrelationId: string, Stage: string, Severity: string, Status: string, TicketId: string) []),
     (SocIncidents_CL)
     | where isnotempty(CorrelationId)
-    | project TimeGenerated, CorrelationId, Stage, Severity, Status;
+    | project TimeGenerated, CorrelationId, Stage, Severity, Status, TicketId;
 let Told = Rows
     | where Stage in ("opened", "noted", "closed", "skipped", "linked")
     | summarize arg_max(TimeGenerated, Stage, Severity, Status) by CorrelationId
@@ -58,10 +67,17 @@ let Failed = Rows
 let Tried = Rows
     | where Stage == "redriven"
     | project TriedId = CorrelationId, TriedAt = TimeGenerated;
+let Ticket = Rows
+    | where isnotempty(TicketId) and Stage in ("opened", "noted", "closed", "held", "deleted")
+    | summarize arg_max(TimeGenerated, Stage) by CorrelationId
+    | project TicketOf = CorrelationId, TicketStage = Stage;
 Incidents
 | join kind=leftouter Told on $left.IncidentName == $right.ToldId
 | join kind=leftouter Failed on $left.IncidentName == $right.FailedId
+| join kind=leftouter Ticket on $left.IncidentName == $right.TicketOf
 | extend Reason = case(
+    Deleted and TicketStage in ("opened", "noted", "held"), "The incident was deleted in Microsoft Sentinel, and its ticket has not been told",
+    Deleted, "",
     isnull(ToldAt) and Status != "Closed", "The incident has no ticket",
     isnotnull(ToldAt) and Status != ToldStatus, strcat("The incident's status is ", Status, " and its ticket was last told ", ToldStatus),
     isnotnull(ToldAt) and Status == "Closed" and ToldStage == "opened", "The incident was closed when its ticket was raised, and the ticket has not been told to close",
@@ -70,10 +86,10 @@ Incidents
     "")
 | where isnotempty(Reason)
 | join kind=leftouter Tried on $left.IncidentName == $right.TriedId
-| extend Counts = isnotnull(TriedAt) and (isnull(ToldAt) or TriedAt > ToldAt)
+| extend Counts = isnotnull(TriedAt) and (isnull(ToldAt) or TriedAt > ToldAt) and (not(Deleted) or TriedAt > Since)
 | summarize Tries = countif(Counts), FirstTry = minif(TriedAt, Counts), LastTry = maxif(TriedAt, Counts)
-    by IncidentName, IncidentNumber, ProviderIncidentId, Severity, Status, LastModifiedTime, Reason
+    by IncidentName, IncidentNumber, ProviderIncidentId, Title, Severity, Status, Since, Reason
 | extend Wait = min_of(Grace * pow(2, min_of(Tries - 1, 10)), RetryCap)
 | where Tries == 0 or (FirstTry > ago(Lookback) and LastTry < ago(Wait))
-| top Batch by LastModifiedTime asc
-| project Incident = bag_pack("correlationId", IncidentName, "incidentNumber", IncidentNumber, "providerIncidentId", ProviderIncidentId, "severity", Severity, "status", Status, "reason", strcat(Reason, iff(Tries > 0, strcat(" (try ", Tries + 1, ")"), "")))
+| top Batch by Since asc
+| project Incident = bag_pack("correlationId", IncidentName, "incidentNumber", IncidentNumber, "providerIncidentId", ProviderIncidentId, "title", Title, "severity", Severity, "status", Status, "reason", strcat(Reason, iff(Tries > 0, strcat(" (try ", Tries + 1, ")"), "")))

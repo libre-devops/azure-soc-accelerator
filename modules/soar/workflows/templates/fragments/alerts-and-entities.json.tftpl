@@ -1,11 +1,12 @@
     "Select_-_Alerts_on_incident": {
       "type": "Select",
-      "description": "Each alert on the incident, as the key the ledger remembers it by and the line a note names it with: its name, product and severity. The key is the alert's own id, the same in every payload Microsoft Sentinel sends for the incident, or for an alert that comes without one, its name, product and time. Keys are lower-cased, carry no backslash or double quote, and are at most 100 characters, so the ledger's list stays small.",
+      "description": "Each alert on the incident, as the key the ledger remembers it by, the line a note names it with (its name, product and severity), and its product in small letters, which is how sync tells an alert from a confidential product. The key is the alert's own id, the same in every payload Microsoft Sentinel sends for the incident, or for an alert that comes without one, its name, product and time. Keys are lower-cased, carry no backslash or double quote, and are at most 100 characters, so the ledger's list stays small.",
       "inputs": {
         "from": "@coalesce(triggerBody()?['incident']?['properties']?['alerts'], json('[]'))",
         "select": {
           "key": "@toLower(take(replace(replace(string(if(not(empty(coalesce(item()?['properties']?['systemAlertId'], ''))), item()?['properties']?['systemAlertId'], if(not(empty(coalesce(item()?['name'], ''))), item()?['name'], if(not(empty(coalesce(item()?['id'], ''))), last(split(string(item()?['id']), '/')), concat(coalesce(item()?['properties']?['alertDisplayName'], ''), '|', coalesce(item()?['properties']?['productName'], ''), '|', coalesce(item()?['properties']?['timeGenerated'], item()?['properties']?['startTimeUtc'], '')))))), '\\', '/'), '\"', ''), 100))",
-          "line": "@concat('New alert: ', coalesce(item()?['properties']?['alertDisplayName'], 'Unnamed alert'), ' (', coalesce(item()?['properties']?['productName'], 'unknown product'), ', ', coalesce(item()?['properties']?['severity'], 'no severity'), ')')"
+          "line": "@concat('New alert: ', coalesce(item()?['properties']?['alertDisplayName'], 'Unnamed alert'), ' (', coalesce(item()?['properties']?['productName'], 'unknown product'), ', ', coalesce(item()?['properties']?['severity'], 'no severity'), ')')",
+          "product": "@toLower(coalesce(item()?['properties']?['productName'], ''))"
         }
       },
       "runAfter": {

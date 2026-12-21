@@ -172,7 +172,27 @@ class Run:
 SCENARIOS = []
 
 
+LEASE_UNTIL = "2026-01-10T00:10:05.0000000Z"
+LEASED_ETAG = 'W/"leased"'
+
+
+def leased(mocks):
+    """Sync takes its incident's ledger row for itself before it does anything else. Unless a scenario
+    says how that goes, the row is free, the write that takes it is accepted, and the read-back shows
+    this run holding it, with the row version that write gave it."""
+    read = mocks.get("HTTP_-_Read_ledger_row")
+    found = ((read.get("outputs") or {}).get("body") or {}).get("value") if isinstance(read, dict) else None
+    lease = {}
+    if "HTTP_-_Take_sync_lease" not in mocks:
+        lease["HTTP_-_Take_sync_lease"] = ok(204)
+    if "HTTP_-_Confirm_sync_lease" not in mocks and found:
+        lease["HTTP_-_Confirm_sync_lease"] = rows({**found[0], "odata.etag": LEASED_ETAG, "SyncLeaseRun": "offline", "SyncLeaseUntil": LEASE_UNTIL})
+    return {**lease, **mocks}
+
+
 def scenario(title, workflow, trigger, mocks, expect, checks, parameters=None, exit=False, fits=True):
+    if workflow == "sync":
+        mocks = leased(mocks)
     SCENARIOS.append({"title": title, "workflow": workflow, "trigger": trigger, "mocks": mocks, "expect": expect, "checks": checks, "parameters": parameters or {}, "exit": exit, "fits": fits})
 
 
@@ -802,6 +822,7 @@ scenario("the ticket already existed: the opened row says so", "responder-identi
 # The ServiceNow ticket Logic App -------------------------------------------------------------------
 
 SID = "9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b"
+LINK = "https://example.service-now.com/nav_to.do?uri=%2Fsn_si_incident.do%3Fsys_id%3D"
 RECORD = {"sys_id": SID, "number": "SIR0010042", "active": "true", "correlation_id": CID}
 ASKED = {
     "title": 'Incident 7001: Unfamiliar sign-in properties for "alex"',
@@ -880,28 +901,51 @@ scenario("close", "ticket-servicenow", ask(operation="close", ticketId="9f3c0a1b
 # ServiceNow refuses a close in one of two ways. A write rule on a field drops the change and the
 # answer is 200 with the record as it was; a business rule that stops the update answers 403, as the
 # stock rule that keeps a security incident open while it has open response tasks did when tried
-# live on 21 Dec 2026. Both are answered 409, which a caller does not ask again at once.
-scenario("close: ServiceNow keeps the ticket open, so the caller is told with a 409 and the run fails", "ticket-servicenow",
+# live on 21 Dec 2026. Neither is a fault of this workflow: both are answered with the ticket, still
+# open, and what refused the close, and the run does not fail, so no alert is raised for a ticket
+# that only needs someone to act on it.
+scenario("close: ServiceNow keeps the ticket open, so the caller is given the ticket, still open, and why, and the run does not fail", "ticket-servicenow",
     ask(operation="close", ticketId="9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b", resolution="The incident was closed."),
-    {**held(), "HTTP_-_Close_ticket": ok(200, {"result": {**RECORD, "state": "16"}})}, "Failed", [
-    ("refused", lambda run: same((run.sent("Response_-_Not_closed")["statusCode"], run.body("Response_-_Not_closed")["error"]["code"]), (409, "TicketNotClosed"))),
-    ("why", lambda run: starts(run.body("Response_-_Not_closed")["error"]["message"], "ServiceNow kept SIR0010042 in state 16 rather than close it")),
+    {**held(), "HTTP_-_Close_ticket": ok(200, {"result": {**RECORD, "state": "16"}})}, "Succeeded", [
+    ("answer", lambda run: same((run.sent("Response_-_Not_closed")["statusCode"], run.body("Response_-_Not_closed")),
+        (200, {"ticketSystem": "servicenow", "ticketId": SID, "ticketNumber": "SIR0010042", "ticketUrl": f"{LINK}{SID}", "state": "open", "created": False,
+               "refused": "ServiceNow kept the ticket in state 16 rather than close it: a write rule or a business rule kept the change from landing."}))),
     ("no answer says closed", lambda run: idle(run, "Response_-_Closed")),
 ])
 
 ABORTED = {"error": {"message": "Operation Failed", "detail": "Operation against file 'sn_si_incident' was aborted by Business Rule "
            "'Disallow closure with open response task^0a1b'. Business Rule Stack:Disallow closure with open response task"}, "status": "failure"}
+CLOSE = ask(operation="close", ticketId="9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b", resolution="The incident was closed.")
 
-scenario("close: ServiceNow refuses out loud (403), so the caller is told with a 409 and the run fails", "ticket-servicenow",
-    ask(operation="close", ticketId="9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b", resolution="The incident was closed."),
-    {**held(), "HTTP_-_Close_ticket": refused(403, ABORTED)}, "Failed", [
-    ("refused", lambda run: same((run.sent("Response_-_Close_refused")["statusCode"], run.body("Response_-_Close_refused")["error"]["code"]), (409, "TicketNotClosed"))),
-    ("why", lambda run: starts(run.body("Response_-_Close_refused")["error"]["message"], "ServiceNow refused to close the ticket (403): ")),
-    ("in ServiceNow's words", lambda run: holds(run.body("Response_-_Close_refused")["error"]["message"],
-        "Operation against file 'sn_si_incident' was aborted by Business Rule 'Disallow closure with open response task^0a1b'")),
-    ("and when it can be", lambda run: holds(run.body("Response_-_Close_refused")["error"]["message"], "It can be closed once whatever holds it open is done.")),
+scenario("close: ServiceNow refuses out loud (403), so the caller is given the ticket, still open, and ServiceNow's own words, and the run does not fail", "ticket-servicenow",
+    CLOSE, {**held(), "HTTP_-_Close_ticket": refused(403, ABORTED)}, "Succeeded", [
+    ("answer", lambda run: same((run.sent("Response_-_Close_refused")["statusCode"], run.body("Response_-_Close_refused")),
+        (200, {"ticketSystem": "servicenow", "ticketId": SID, "ticketNumber": "SIR0010042", "ticketUrl": f"{LINK}{SID}", "state": "open", "created": False,
+               "refused": "ServiceNow refused to close the ticket (403): Operation against file 'sn_si_incident' was aborted by Business Rule "
+                          "'Disallow closure with open response task^0a1b'. Business Rule Stack:Disallow closure with open response task"}))),
     ("no answer says closed", lambda run: idle(run, "Response_-_Closed")),
     ("nor that the close failed", lambda run: idle(run, "Response_-_Close_failed")),
+])
+
+# The refusal goes onto the ticket for a person to read, so it is ServiceNow's words and not the
+# whole of its answer, whatever form the answer takes.
+for title, answer, words in [
+    ("an error with a message and no detail gives the message", {"error": {"message": "Operation Failed"}, "status": "failure"}, "Operation Failed"),
+    ("an error that is one line of text gives the line", {"error": "Forbidden by policy"}, "Forbidden by policy"),
+    ("an answer that is not JSON is quoted as it came", "<html>Forbidden</html>", "<html>Forbidden</html>"),
+    ("an answer with no error in it is quoted as it came", {"status": "failure"}, None),
+    ("no answer at all says no reason was given", None, "no reason was given"),
+]:
+    scenario(f"close: a refusal out loud (403) is told in ServiceNow's words: {title}", "ticket-servicenow", CLOSE,
+        {**held(), "HTTP_-_Close_ticket": refused(403, answer)}, "Succeeded", [
+        ("refused", (lambda words: lambda run: starts(run.body("Response_-_Close_refused")["refused"], "ServiceNow refused to close the ticket (403): ") if words is None
+            else same(run.body("Response_-_Close_refused")["refused"], f"ServiceNow refused to close the ticket (403): {words}"))(words)),
+        ("the ticket is still the caller's own", lambda run: same((run.body("Response_-_Close_refused")["ticketNumber"], run.body("Response_-_Close_refused")["state"]), ("SIR0010042", "open"))),
+    ])
+
+scenario("close: a long refusal is cut to 300 characters", "ticket-servicenow", CLOSE,
+    {**held(), "HTTP_-_Close_ticket": refused(403, {"error": {"message": "Operation Failed", "detail": "x" * 900}})}, "Succeeded", [
+    ("refused", lambda run: same(run.body("Response_-_Close_refused")["refused"], "ServiceNow refused to close the ticket (403): " + "x" * 300)),
 ])
 
 scenario("close: any other failure of the close is answered 502, and the run fails", "ticket-servicenow",
@@ -1025,14 +1069,13 @@ scenario("note: square brackets in a note with no code tag are left as they are"
 scenario("reopen", "ticket-servicenow", ask(operation="reopen", ticketId="9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b", note="The incident was reopened."),
     {**held(active="false", state="3"), "HTTP_-_Reopen_ticket": ok(200, {"result": {**RECORD, "state": "16"}})}, "Succeeded", [
     ("fields", lambda run: same(run.body("HTTP_-_Reopen_ticket"), {"state": "16", "work_notes": "The incident was reopened."})),
-    ("answer", lambda run: same((run.body("Response_-_Reopened")["state"], run.body("Response_-_Reopened")["created"]), ("open", False))),
+    ("answer", lambda run: same(run.body("Response_-_Reopened"), {**TICKET, "created": False, "reopened": True})),
     ("nothing else is called", lambda run: same(called(run), ["HTTP_-_Read_ticket", "HTTP_-_Reopen_ticket"])),
 ])
 
 CLOSED = {**RECORD, "active": "false", "state": "3"}
 CONTINUATION = {"sys_id": "a1b2", "number": "SIR0010050", "active": "true", "state": "10"}
 WAS = {"number": "SIR0010042", "short_description": ASKED["title"], "description": "A sign-in from an unfamiliar location.", "severity": "1"}
-LINK = "https://example.service-now.com/nav_to.do?uri=%2Fsn_si_incident.do%3Fsys_id%3D"
 REOPENED = "The incident was reopened.\n- Status: Closed to Active"
 KEPT_CLOSED = {**held(active="false", state="3"), "HTTP_-_Reopen_ticket": ok(200, {"result": CLOSED}), "HTTP_-_Find_open_ticket": ok(200, {"result": []}),
                "HTTP_-_Read_closed_ticket": ok(200, {"result": WAS}), "HTTP_-_Create_continuation": ok(201, {"result": CONTINUATION}),
@@ -1071,6 +1114,114 @@ scenario("reopen: the closed ticket cannot be read, so nothing is made and the r
     ("nothing made", lambda run: idle(run, "HTTP_-_Create_continuation")),
     ("what failed", lambda run: starts(run.body("Response_-_Failed")["error"]["message"], "HTTP_-_Read_closed_ticket failed (401): ")),
 ], exit=True)
+
+# ServiceNow can also refuse a reopen out loud: a table whose rules make a closed ticket read-only
+# answers 403. That is the same refusal as a ticket kept closed without a word, and the incident is
+# carried on the same way. Any other failure of the reopen is a fault, and makes nothing.
+READ_ONLY = {"error": {"message": "Operation Failed", "detail": "ACL Exception Update Failed due to security constraints"}, "status": "failure"}
+
+scenario("reopen: ServiceNow refuses out loud (403), so a new ticket carries the incident on, named from the ticket as it was read", "ticket-servicenow",
+    ask(operation="reopen", ticketId=SID, note=REOPENED), {**KEPT_CLOSED, "HTTP_-_Reopen_ticket": refused(403, READ_ONLY)}, "Succeeded", [
+    ("not answered as a failure", lambda run: idle(run, "Response_-_Reopen_failed")),
+    ("the new ticket takes the note the closed one refused", lambda run: same(run.body("HTTP_-_Create_continuation")["work_notes"], REOPENED)),
+    ("answer", lambda run: same(run.body("Response_-_Continued"),
+        {"ticketSystem": "servicenow", "ticketId": "a1b2", "ticketNumber": "SIR0010050", "ticketUrl": f"{LINK}a1b2", "state": "open", "created": True, "continues": "SIR0010042"})),
+])
+
+scenario("reopen: refused out loud (403) and an open ticket already carries the incident on, so none is made", "ticket-servicenow",
+    ask(operation="reopen", ticketId=SID, note=REOPENED), {**KEPT_CLOSED, "HTTP_-_Reopen_ticket": refused(403, READ_ONLY), "HTTP_-_Find_open_ticket": ok(200, {"result": [CONTINUATION]})}, "Succeeded", [
+    ("nothing made", lambda run: idle(run, "HTTP_-_Create_continuation")),
+    ("answer", lambda run: same((run.body("Response_-_Carried_on")["ticketNumber"], run.body("Response_-_Carried_on")["continues"], run.body("Response_-_Carried_on")["created"]), ("SIR0010050", "SIR0010042", False))),
+])
+
+scenario("reopen: any other failure of the reopen is answered 502, nothing is made, and the run fails", "ticket-servicenow",
+    ask(operation="reopen", ticketId=SID, note=REOPENED), {**KEPT_CLOSED, "HTTP_-_Reopen_ticket": refused(500, {"error": {"message": "Internal error"}})}, "Failed", [
+    ("answer", lambda run: same((run.sent("Response_-_Reopen_failed")["statusCode"], run.body("Response_-_Reopen_failed")["error"]["code"]), (502, "TicketFailed"))),
+    ("what failed", lambda run: starts(run.body("Response_-_Reopen_failed")["error"]["message"], "HTTP_-_Reopen_ticket failed (500): ")),
+    ("no ticket is looked for or made", lambda run: same((idle(run, "HTTP_-_Find_open_ticket"), idle(run, "HTTP_-_Create_continuation")), (True, True))),
+])
+
+# A ticket someone closed in ServiceNow while its incident was still open. A note sync sends for an
+# incident that is still open asks for such a ticket to be carried on (carryOnIfClosed), and is then
+# carried out as a reopen with that note. Without the ask, a note is added to the ticket whatever
+# its state: a ticket request through intake, or the note that says an incident was deleted.
+GREW = "The incident changed.\n- Alerts: 2 to 3\n- New alert: Suspicious inbox forwarding rule (Microsoft Defender for Office 365, Medium)"
+ASKED_TO_REOPEN = "The incident of this ticket is still open in Microsoft Sentinel, so the ticket is asked to reopen."
+
+scenario("note that asks to be carried on, for a ticket that is open: the note is added, and nothing else happens", "ticket-servicenow",
+    ask(operation="note", ticketId=SID, note=GREW, carryOnIfClosed=True), {**held(), "HTTP_-_Add_note": ok(200, {"result": RECORD})}, "Succeeded", [
+    ("carried out as a note", lambda run: same(run.gave("Compose_-_Operation"), "note")),
+    ("fields", lambda run: same(run.body("HTTP_-_Add_note"), {"work_notes": GREW})),
+    ("nothing is reopened", lambda run: idle(run, "HTTP_-_Reopen_ticket")),
+    ("answer", lambda run: same((run.body("Response_-_Noted")["state"], run.body("Response_-_Noted")["created"]), ("open", False))),
+])
+
+scenario("note that asks to be carried on, for a ticket someone closed: ServiceNow keeps it closed, so a new ticket carries the incident on and says why", "ticket-servicenow",
+    ask(operation="note", ticketId=SID, note=GREW, carryOnIfClosed=True), KEPT_CLOSED, "Succeeded", [
+    ("carried out as a reopen", lambda run: same(run.gave("Compose_-_Operation"), "reopen")),
+    ("the note is not added on its own", lambda run: idle(run, "HTTP_-_Add_note")),
+    ("the reopen carries the note, under a line that says why a closed ticket is asked to reopen", lambda run: same(run.body("HTTP_-_Reopen_ticket"), {"state": "16", "work_notes": f"{ASKED_TO_REOPEN}\n{GREW}"})),
+    ("the new ticket takes the note as its first", lambda run: same(run.body("HTTP_-_Create_continuation")["work_notes"], GREW)),
+    ("its description says the ticket was closed while the incident was open", lambda run: same(run.body("HTTP_-_Create_continuation")["description"],
+        f"Continues SIR0010042 ({LINK}{SID}), which was closed in ServiceNow while the incident was still open in Microsoft Sentinel, and which ServiceNow would not reopen.\n\nA sign-in from an unfamiliar location.")),
+    ("the closed ticket points on to it, in the same words", lambda run: same(run.body("HTTP_-_Note_closed_ticket"),
+        {"work_notes": f"The incident is still open in Microsoft Sentinel and this ticket could not be reopened, so it is carried on in SIR0010050: {LINK}a1b2"})),
+    ("answer", lambda run: same(run.body("Response_-_Continued"),
+        {"ticketSystem": "servicenow", "ticketId": "a1b2", "ticketNumber": "SIR0010050", "ticketUrl": f"{LINK}a1b2", "state": "open", "created": True, "continues": "SIR0010042"})),
+])
+
+scenario("note that asks to be carried on, for a closed ticket ServiceNow will reopen: it is reopened with the note, and nothing is made", "ticket-servicenow",
+    ask(operation="note", ticketId=SID, note=GREW, carryOnIfClosed=True), {**held(active="false", state="3"), "HTTP_-_Reopen_ticket": ok(200, {"result": {**RECORD, "state": "16"}})}, "Succeeded", [
+    ("the ticket is told why it is reopened, then what changed", lambda run: same(run.body("HTTP_-_Reopen_ticket")["work_notes"], f"{ASKED_TO_REOPEN}\n{GREW}")),
+    ("the answer says the ticket was reopened, so the caller can record that it had been closed", lambda run: same(run.body("Response_-_Reopened"), {**TICKET, "created": False, "reopened": True})),
+    ("nothing else is called", lambda run: same(called(run), ["HTTP_-_Read_ticket", "HTTP_-_Reopen_ticket"])),
+])
+
+scenario("note that asks to be carried on and gives no words: the closed ticket is told the incident is still open", "ticket-servicenow",
+    ask(operation="note", ticketId=SID, carryOnIfClosed=True), {**held(active="false", state="3"), "HTTP_-_Reopen_ticket": ok(200, {"result": {**RECORD, "state": "16"}})}, "Succeeded", [
+    ("fields", lambda run: same(run.body("HTTP_-_Reopen_ticket"), {"state": "16", "work_notes": ASKED_TO_REOPEN})),
+])
+
+for asks, title in [({}, "does not ask"), ({"carryOnIfClosed": False}, "says not to")]:
+    scenario(f"note for a ticket someone closed, which {title} to be carried on: the note is added to the closed ticket, and it stays closed", "ticket-servicenow",
+        ask(operation="note", ticketId=SID, note=GREW, **asks), {**held(active="false", state="3"), "HTTP_-_Add_note": ok(200, {"result": CLOSED})}, "Succeeded", [
+        ("carried out as a note", lambda run: same(run.gave("Compose_-_Operation"), "note")),
+        ("nothing is reopened", lambda run: idle(run, "HTTP_-_Reopen_ticket")),
+        ("answer", lambda run: same((run.body("Response_-_Noted")["state"], run.body("Response_-_Noted")["ticketNumber"]), ("closed", "SIR0010042"))),
+    ])
+
+scenario("note with a destination that asks to be carried on: a ticket resolved in that table reads as closed, and is reopened there", "ticket-servicenow",
+    ask(operation="note", ticketId=SID, destination="platform-outages", note=GREW, carryOnIfClosed=True),
+    {**held(active="true", state="6"), "HTTP_-_Reopen_ticket": ok(200, {"result": {**RECORD, "state": "2"}})}, "Succeeded", [
+    ("carried out as a reopen", lambda run: same(run.gave("Compose_-_Operation"), "reopen")),
+    ("in that destination's table", lambda run: same(run.sent("HTTP_-_Reopen_ticket")["uri"], f"https://example.service-now.com/api/now/table/incident/{SID}")),
+    ("answer", lambda run: same(run.body("Response_-_Reopened")["state"], "open")),
+])
+
+# A ticket's severity is set when the ticket is raised and never written again: an analyst may have
+# changed it since, and a change of the incident's severity is told in a note. Nothing a caller
+# sends after the open reaches the severity field.
+RAISED_SEVERITY = {**ASKED, "severity": "Low"}
+
+scenario("a ticket's severity is set once: a note that carries a ticket with another severity writes the note and no other field", "ticket-servicenow",
+    ask(operation="note", ticketId=SID, note="The incident changed.\n- Severity: High to Low", ticket=RAISED_SEVERITY), {**held(), "HTTP_-_Add_note": ok(200, {"result": RECORD})}, "Succeeded", [
+    ("fields", lambda run: same(run.body("HTTP_-_Add_note"), {"work_notes": "The incident changed.\n- Severity: High to Low"})),
+])
+
+scenario("a ticket's severity is set once: a reopen writes the reopen fields and its note, and a close the close fields and its resolution", "ticket-servicenow",
+    ask(operation="reopen", ticketId=SID, note=REOPENED, ticket=RAISED_SEVERITY), {**held(active="false", state="3"), "HTTP_-_Reopen_ticket": ok(200, {"result": {**RECORD, "state": "16"}})}, "Succeeded", [
+    ("reopen fields", lambda run: same(sorted(run.body("HTTP_-_Reopen_ticket")), ["state", "work_notes"])),
+])
+
+scenario("a ticket's severity is set once: a close writes the close fields and its resolution", "ticket-servicenow",
+    ask(operation="close", ticketId=SID, resolution="The incident was closed.", ticket=RAISED_SEVERITY), {**held(), "HTTP_-_Close_ticket": ok(200, {"result": CLOSED})}, "Succeeded", [
+    ("close fields", lambda run: same(sorted(run.body("HTTP_-_Close_ticket")), ["close_notes", "state"])),
+])
+
+scenario("a ticket's severity is set once: a ticket that carries an incident on takes the closed ticket's severity, not the incident's", "ticket-servicenow",
+    ask(operation="reopen", ticketId=SID, note=REOPENED, ticket=RAISED_SEVERITY), {**KEPT_CLOSED, "HTTP_-_Read_closed_ticket": ok(200, {"result": {**WAS, "severity": "2"}})}, "Succeeded", [
+    ("severity", lambda run: same(run.body("HTTP_-_Create_continuation")["severity"], "2")),
+])
 
 scenario("ServiceNow refuses the create (403): the caller is told why and the run fails", "ticket-servicenow", ask(operation="open", ticket=ASKED),
     {"HTTP_-_Find_ticket": ok(200, {"result": []}), "HTTP_-_Create_ticket": refused(403, {"error": {"message": "User Not Authorized"}})}, "Failed", [
@@ -1115,7 +1266,7 @@ scenario("close with a destination: a resolved ticket is still active, and its s
     ("answer", lambda run: same(run.body("Response_-_Closed")["state"], "closed")),
 ])
 
-scenario("open with a destination: a resolved ticket found again reads as closed, so intake does not close it twice", "ticket-servicenow",
+scenario("open with a destination: a resolved ticket found again reads as closed, so intake leaves it as it was closed", "ticket-servicenow",
     ask(operation="open", ticket=ASKED, destination="platform-outages"),
     {"HTTP_-_Find_ticket": ok(200, {"result": [{**RECORD, "active": "true", "state": "6"}]})}, "Succeeded", [
     ("answer", lambda run: same((run.body("Response_-_Found")["state"], run.body("Response_-_Found")["created"]), ("closed", False))),
@@ -1167,46 +1318,102 @@ JIRA = {
 }
 APP = "https://00000000-0000-0000-0000-000000000000.hello.atlassian-dev.net/x1/made-up"
 
-scenario("open: the app is asked once, with this deployment's settings, and only its six answers are passed on", "ticket-jira", ask(operation="open", ticket=ASKED),
-    {"HTTP_-_Open_ticket": ok(200, {**ISSUE, "somethingElse": "never passed on"})}, "Succeeded", [
-    ("address", lambda run: same((run.sent("HTTP_-_Open_ticket")["method"], run.sent("HTTP_-_Open_ticket")["uri"]), ("POST", APP))),
+# What the Logic App answers for a call that may create an issue, and for one that cannot: the six
+# every ticket Logic App gives, and what became of a closed issue or of a close.
+ONCE = {"continues": "", "reopened": False}
+TOLD_JIRA = {**ISSUE, "created": False, "refused": ""}
+
+scenario("open: the app is asked once, with this deployment's settings, and only what the contract names is passed on", "ticket-jira", ask(operation="open", ticket=ASKED),
+    {"HTTP_-_Ask_once": ok(200, {**ISSUE, "somethingElse": "never passed on", "refused": "not an answer to an open"})}, "Succeeded", [
+    ("address", lambda run: same((run.sent("HTTP_-_Ask_once")["method"], run.sent("HTTP_-_Ask_once")["uri"]), ("POST", APP))),
     ("signed in as Jira's ticket identity, for Jira's audience", lambda run: same(
-        (run.sent("HTTP_-_Open_ticket")["authentication"]["type"], run.sent("HTTP_-_Open_ticket")["authentication"]["identity"].rsplit("/", 1)[1], run.sent("HTTP_-_Open_ticket")["authentication"]["audience"]),
+        (run.sent("HTTP_-_Ask_once")["authentication"]["type"], run.sent("HTTP_-_Ask_once")["authentication"]["identity"].rsplit("/", 1)[1], run.sent("HTTP_-_Ask_once")["authentication"]["audience"]),
         ("ManagedServiceIdentity", "id-ldo-uks-dev-002", "api://00000000-0000-0000-0000-000000000001"))),
-    ("the open is never sent twice", lambda run: same(run.sent("HTTP_-_Open_ticket").get("retryPolicy"), {"type": "none"})),
-    ("request", lambda run: same(run.body("HTTP_-_Open_ticket"), {"correlationId": CID, "operation": "open", "ticket": ASKED, "jira": JIRA})),
-    ("answer", lambda run: same(run.body("Response_-_Opened"), ISSUE)),
+    ("the open is never sent twice", lambda run: same(run.sent("HTTP_-_Ask_once").get("retryPolicy"), {"type": "none"})),
+    ("request", lambda run: same(run.body("HTTP_-_Ask_once"), {"correlationId": CID, "operation": "open", "ticket": ASKED, "jira": JIRA})),
+    ("answer", lambda run: same(run.body("Response_-_Asked_once"), {**ISSUE, **ONCE})),
     ("the other step did not run", lambda run: idle(run, "HTTP_-_Tell_ticket")),
 ])
 
 scenario("open: an issue already carries the correlation id, so the app made none", "ticket-jira", ask(operation="open", ticket=ASKED),
-    {"HTTP_-_Open_ticket": ok(200, {**ISSUE, "state": "closed", "created": False})}, "Succeeded", [
-    ("answer", lambda run: same({key: run.body("Response_-_Opened")[key] for key in ("ticketNumber", "state", "created")}, {"ticketNumber": "SOC-7", "state": "closed", "created": False})),
+    {"HTTP_-_Ask_once": ok(200, {**ISSUE, "state": "closed", "created": False})}, "Succeeded", [
+    ("answer", lambda run: same({key: run.body("Response_-_Asked_once")[key] for key in ("ticketNumber", "state", "created")}, {"ticketNumber": "SOC-7", "state": "closed", "created": False})),
 ])
 
 scenario("note: sent by the step that may be tried again", "ticket-jira", ask(operation="note", ticketId="10042", note="The incident changed.\n- Status: New to Active"),
     {"HTTP_-_Tell_ticket": ok(200, {**ISSUE, "created": False})}, "Succeeded", [
     ("request", lambda run: same(run.body("HTTP_-_Tell_ticket"), {"correlationId": CID, "operation": "note", "ticketId": "10042", "note": "The incident changed.\n- Status: New to Active", "jira": JIRA})),
     ("it is tried three times at most", lambda run: same(run.sent("HTTP_-_Tell_ticket").get("retryPolicy"), {"type": "fixed", "count": 2, "interval": "PT10S"})),
-    ("answer", lambda run: same(run.body("Response_-_Told"), {**ISSUE, "created": False})),
-    ("the open step did not run", lambda run: idle(run, "HTTP_-_Open_ticket")),
+    ("answer", lambda run: same(run.body("Response_-_Told"), TOLD_JIRA)),
+    ("the step that is asked once did not run", lambda run: idle(run, "HTTP_-_Ask_once")),
+])
+
+scenario("a note that says nothing of carrying on, or says not to, cannot create an issue, so it may be tried again", "ticket-jira",
+    ask(operation="note", ticketId="10042", note="The alert was resolved.", carryOnIfClosed=False), {"HTTP_-_Tell_ticket": ok(200, {**ISSUE, "state": "closed", "created": False})}, "Succeeded", [
+    ("the app is told not to carry on", lambda run: same(run.body("HTTP_-_Tell_ticket")["carryOnIfClosed"], False)),
+    ("the issue was closed, and is answered closed", lambda run: same(run.body("Response_-_Told")["state"], "closed")),
+    ("the step that is asked once did not run", lambda run: idle(run, "HTTP_-_Ask_once")),
 ])
 
 scenario("close: the resolution is sent and the answer says closed", "ticket-jira", ask(operation="close", ticketId="10042", resolution="The incident was closed. Classification: TruePositive."),
     {"HTTP_-_Tell_ticket": ok(200, {**ISSUE, "state": "closed", "created": False})}, "Succeeded", [
     ("request", lambda run: same((run.body("HTTP_-_Tell_ticket")["operation"], run.body("HTTP_-_Tell_ticket")["resolution"]), ("close", "The incident was closed. Classification: TruePositive."))),
-    ("answer", lambda run: same((run.body("Response_-_Told")["state"], run.body("Response_-_Told")["created"]), ("closed", False))),
+    ("answer", lambda run: same(run.body("Response_-_Told"), {**TOLD_JIRA, "state": "closed"})),
 ])
 
-scenario("reopen", "ticket-jira", ask(operation="reopen", ticketId="10042", note="The incident was reopened."),
-    {"HTTP_-_Tell_ticket": ok(200, {**ISSUE, "created": False})}, "Succeeded", [
-    ("request", lambda run: same((run.body("HTTP_-_Tell_ticket")["operation"], run.body("HTTP_-_Tell_ticket")["note"]), ("reopen", "The incident was reopened."))),
-    ("answer", lambda run: same(run.body("Response_-_Told")["state"], "open")),
+# A close Jira's workflow will not make is an answer: the issue is still open, and the caller is
+# told why in Jira's words. The run does not fail, since nothing here is broken and nobody is to be
+# paged for a rule of the workflow doing its job. The caller tells the people who work the issue.
+for said in ("Jira refused to close SOC-7 (400): resolution: Resolution is required.",
+             "The workflow has no transition from where SOC-7 stands to a closed status. It offers: To Do, In Progress."):
+    scenario(f"Jira's workflow will not close the issue ({said[:34]}...): answered open with Jira's reason, and the run does not fail", "ticket-jira",
+        ask(operation="close", ticketId="10042", resolution="The incident was closed."), {"HTTP_-_Tell_ticket": ok(200, {**ISSUE, "created": False, "refused": said})}, "Succeeded", [
+        ("answer", lambda run, said=said: same((run.sent("Response_-_Told")["statusCode"], run.body("Response_-_Told")), (200, {**TOLD_JIRA, "refused": said}))),
+        ("not answered as a refusal or a failure", lambda run: same((idle(run, "Response_-_Tell_refused"), idle(run, "Response_-_Tell_failed"), idle(run, "Response_-_Failed")), (True, True, True))),
+    ])
+
+scenario("a reason of Jira's that runs long is cut, so one answer never carries a page of it", "ticket-jira", ask(operation="close", ticketId="10042"),
+    {"HTTP_-_Tell_ticket": ok(200, {**ISSUE, "created": False, "refused": "x" * 2000})}, "Succeeded", [
+    ("600 characters", lambda run: same(run.body("Response_-_Told")["refused"], "x" * 600)),
+])
+
+# Whatever may create an issue is asked once. A reopen may: an issue Jira will not reopen is carried
+# on in a new one. So may a note that asked for a closed issue to be carried on.
+scenario("reopen: asked once, since it may create an issue, and the answer says the issue was reopened", "ticket-jira", ask(operation="reopen", ticketId="10042", note="The incident was reopened."),
+    {"HTTP_-_Ask_once": ok(200, {**ISSUE, "created": False, "reopened": True})}, "Succeeded", [
+    ("request", lambda run: same(run.body("HTTP_-_Ask_once"), {"correlationId": CID, "operation": "reopen", "ticketId": "10042", "note": "The incident was reopened.", "jira": JIRA})),
+    ("never sent twice", lambda run: same(run.sent("HTTP_-_Ask_once").get("retryPolicy"), {"type": "none"})),
+    ("answer", lambda run: same(run.body("Response_-_Asked_once"), {**ISSUE, "created": False, "continues": "", "reopened": True})),
+    ("the step that may be tried again did not run", lambda run: idle(run, "HTTP_-_Tell_ticket")),
+])
+
+NEW_ISSUE = {"ticketSystem": "jira", "ticketId": "10050", "ticketNumber": "SOC-9", "ticketUrl": "https://example.atlassian.net/browse/SOC-9", "state": "open", "created": True}
+scenario("reopen: Jira will not reopen the issue, so the app carried the incident on in a new one, which the answer names with the one it continues", "ticket-jira",
+    ask(operation="reopen", ticketId="10042", note="The incident was reopened."), {"HTTP_-_Ask_once": ok(200, {**NEW_ISSUE, "continues": "SOC-7"})}, "Succeeded", [
+    ("answer", lambda run: same(run.body("Response_-_Asked_once"), {**NEW_ISSUE, "continues": "SOC-7", "reopened": False})),
+])
+
+scenario("a note that asks for a closed issue to be carried on: asked once, and the app is told to carry on", "ticket-jira",
+    ask(operation="note", ticketId="10042", note="The incident changed.\n- Alerts: 2 to 3", carryOnIfClosed=True), {"HTTP_-_Ask_once": ok(200, {**NEW_ISSUE, "continues": "SOC-7"})}, "Succeeded", [
+    ("request", lambda run: same(run.body("HTTP_-_Ask_once"), {"correlationId": CID, "operation": "note", "ticketId": "10042", "note": "The incident changed.\n- Alerts: 2 to 3", "carryOnIfClosed": True, "jira": JIRA})),
+    ("never sent twice", lambda run: same(run.sent("HTTP_-_Ask_once").get("retryPolicy"), {"type": "none"})),
+    ("answer", lambda run: same(run.body("Response_-_Asked_once"), {**NEW_ISSUE, "continues": "SOC-7", "reopened": False})),
+    ("the step that may be tried again did not run", lambda run: idle(run, "HTTP_-_Tell_ticket")),
+])
+
+scenario("a note that asks to be carried on, for an issue that is open: the app adds the note, and the answer says nothing else happened", "ticket-jira",
+    ask(operation="note", ticketId="10042", note="The incident changed.", carryOnIfClosed=True), {"HTTP_-_Ask_once": ok(200, {**ISSUE, "created": False})}, "Succeeded", [
+    ("answer", lambda run: same(run.body("Response_-_Asked_once"), {**ISSUE, "created": False, **ONCE})),
+])
+
+scenario("what the app says of a closed issue is passed on in the contract's own form, whatever form the app gave it in", "ticket-jira",
+    ask(operation="reopen", ticketId="10042"), {"HTTP_-_Ask_once": ok(200, {**NEW_ISSUE, "created": "yes", "continues": "S" * 300, "reopened": "true"})}, "Succeeded", [
+    ("answer", lambda run: same({key: run.body("Response_-_Asked_once")[key] for key in ("created", "continues", "reopened")}, {"created": False, "continues": "S" * 100, "reopened": False})),
 ])
 
 # What the app says when it will not carry out a request is an answer, and the caller is given it
 # as it is. Answered 502 like an outage, a wrong ticket id sent to intake failed two runs and raised
-# the failure alerts, and a close Jira's workflow refuses was asked three times over.
+# the failure alerts.
 MISMATCH = {"error": {"code": "TicketMismatch", "message": "The issue SOC-7 does not carry this correlation id, so it is left alone."}}
 
 
@@ -1224,37 +1431,50 @@ scenario("the issue is not this caller's (409, TicketMismatch): the caller is to
     ("no answer of success", lambda run: idle(run, "Response_-_Told")),
 ])
 
+scenario("a reopen for an issue that is not this caller's (409, TicketMismatch): passed on by the step that is asked once", "ticket-jira",
+    ask(operation="reopen", ticketId="10042"), {"HTTP_-_Ask_once": refused(409, MISMATCH)}, "Succeeded", passed_on("Asked_once", 409, MISMATCH) + [
+    ("no answer of success", lambda run: idle(run, "Response_-_Asked_once")),
+])
+
 NO_ISSUE = {"error": {"code": "TicketNotFound", "message": "Jira has no issue 10042, or this app may not see it."}}
 scenario("Jira has no such issue (404, TicketNotFound): passed on, and the run ends as a check that worked", "ticket-jira",
     ask(operation="note", ticketId="10042", note="x"), {"HTTP_-_Tell_ticket": refused(404, NO_ISSUE)}, "Succeeded", passed_on("Tell", 404, NO_ISSUE))
 
 NOT_TAKEN = {"error": {"code": "InvalidRequest", "message": "ticket.title is missing."}}
 scenario("an open the app does not take (400, InvalidRequest): passed on, and the run ends as a check that worked", "ticket-jira",
-    ask(operation="open", ticket=ASKED), {"HTTP_-_Open_ticket": refused(400, NOT_TAKEN)}, "Succeeded", passed_on("Open", 400, NOT_TAKEN) + [
-    ("no answer of success", lambda run: idle(run, "Response_-_Opened")),
+    ask(operation="open", ticket=ASKED), {"HTTP_-_Ask_once": refused(400, NOT_TAKEN)}, "Succeeded", passed_on("Asked_once", 400, NOT_TAKEN) + [
+    ("no answer of success", lambda run: idle(run, "Response_-_Asked_once")),
 ])
 
-for code, said in (("TicketNotClosed", "Jira refused to close SOC-7 (400): resolution: Resolution is required."),
-                   ("NoTransition", "The workflow has no transition from where SOC-7 stands to a closed status. It offers: To Do, In Progress.")):
-    scenario(f"Jira's workflow will not close the issue (409, {code}): the caller is told in Jira's words, and the run fails, since someone has to act", "ticket-jira",
-        ask(operation="close", ticketId="10042"), {"HTTP_-_Tell_ticket": refused(409, {"error": {"code": code, "message": said}})}, "Failed",
-        passed_on("Tell", 409, {"error": {"code": code, "message": said}}) + [
-        ("the run's error", lambda run, code=code, said=said: same(run.sent("Terminate_-_Tell_not_done")["runError"], {"code": code, "message": said})),
+# An app that has not been deployed since a close or a reopen Jira refuses became an answer still
+# says so with a 409 and a code. That is no longer a refusal this Logic App passes on: it is
+# answered as a failure, which is what tells someone the app is behind the Logic App.
+for code, operation in (("TicketNotClosed", "close"), ("NoTransition", "close")):
+    scenario(f"an app that has not been deployed since still refuses a {operation} with a 409 ({code}): answered 502, and the run fails", "ticket-jira",
+        ask(operation=operation, ticketId="10042"), {"HTTP_-_Tell_ticket": refused(409, {"error": {"code": code, "message": "x"}})}, "Failed", [
+        ("answer", lambda run: same((run.sent("Response_-_Tell_failed")["statusCode"], run.body("Response_-_Tell_failed")["error"]["code"]), (502, "TicketFailed"))),
+        ("not passed on as a refusal", lambda run: idle(run, "Response_-_Tell_refused")),
     ])
 
-scenario("Jira's workflow will not reopen the issue (409, TicketNotReopened): passed on, and the run fails", "ticket-jira",
-    ask(operation="reopen", ticketId="10042"), {"HTTP_-_Tell_ticket": refused(409, {"error": {"code": "TicketNotReopened", "message": "Jira refused to reopen SOC-7 (400): Only the reporter may reopen."}})}, "Failed", [
-    ("answer", lambda run: same((run.sent("Response_-_Tell_refused")["statusCode"], run.body("Response_-_Tell_refused")["error"]["code"]), (409, "TicketNotReopened"))),
-    ("the run's error", lambda run: same(run.sent("Terminate_-_Tell_not_done")["runError"]["code"], "TicketNotReopened")),
+scenario("an app that has not been deployed since still refuses a reopen with a 409 (TicketNotReopened): answered 502, and the run fails", "ticket-jira",
+    ask(operation="reopen", ticketId="10042"), {"HTTP_-_Ask_once": refused(409, {"error": {"code": "TicketNotReopened", "message": "x"}})}, "Failed", [
+    ("answer", lambda run: same((run.sent("Response_-_Asked_once_failed")["statusCode"], run.body("Response_-_Asked_once_failed")["error"]["code"]), (502, "TicketFailed"))),
+    ("not passed on as a refusal", lambda run: idle(run, "Response_-_Asked_once_refused")),
 ])
 
 scenario("the app cannot check a token for an open (503): answered 502, the run fails, and the open is not sent again", "ticket-jira", ask(operation="open", ticket=ASKED),
-    {"HTTP_-_Open_ticket": refused(503, {"error": {"code": "KeysUnavailable", "message": "Microsoft Entra ID's signing keys could not be read, so no token can be checked."}})}, "Failed", [
-    ("answer", lambda run: same((run.sent("Response_-_Open_failed")["statusCode"], run.body("Response_-_Open_failed")["error"]["code"]), (502, "TicketFailed"))),
-    ("what failed", lambda run: starts(run.body("Response_-_Open_failed")["error"]["message"], "HTTP_-_Open_ticket failed (503): ")),
-    ("not passed on as a refusal", lambda run: idle(run, "Response_-_Open_refused")),
-    ("no answer of success", lambda run: idle(run, "Response_-_Opened")),
-    ("the run's error", lambda run: same(run.sent("Terminate_-_Open_failed")["runError"]["code"], "TicketFailed")),
+    {"HTTP_-_Ask_once": refused(503, {"error": {"code": "KeysUnavailable", "message": "Microsoft Entra ID's signing keys could not be read, so no token can be checked."}})}, "Failed", [
+    ("answer", lambda run: same((run.sent("Response_-_Asked_once_failed")["statusCode"], run.body("Response_-_Asked_once_failed")["error"]["code"]), (502, "TicketFailed"))),
+    ("what failed", lambda run: starts(run.body("Response_-_Asked_once_failed")["error"]["message"], "HTTP_-_Ask_once failed (503): ")),
+    ("not passed on as a refusal", lambda run: idle(run, "Response_-_Asked_once_refused")),
+    ("no answer of success", lambda run: idle(run, "Response_-_Asked_once")),
+    ("the run's error", lambda run: same(run.sent("Terminate_-_Asked_once_failed")["runError"]["code"], "TicketFailed")),
+])
+
+scenario("Jira is down while an issue is carried on (502 from the app): answered 502, the run fails, and nothing is asked twice, since the first try may have made the issue", "ticket-jira",
+    ask(operation="note", ticketId="10042", note="x", carryOnIfClosed=True), {"HTTP_-_Ask_once": refused(502, {"error": {"code": "JiraFailed", "message": "Jira answered 503 to add the comment: no reason was given"}})}, "Failed", [
+    ("asked once", lambda run: same((len(run.each("HTTP_-_Ask_once")), run.sent("HTTP_-_Ask_once")["retryPolicy"]), (1, {"type": "none"}))),
+    ("answer", lambda run: same((run.sent("Response_-_Asked_once_failed")["statusCode"], run.body("Response_-_Asked_once_failed")["error"]["code"]), (502, "TicketFailed"))),
 ])
 
 # Only the app's own refusals are passed on. A 404 can also be the app's address being wrong, and a
@@ -1281,8 +1501,13 @@ for title, code, body, read in (("a 404 that is a page and not the app's answer"
 
 # A named destination: the render sets up service-desk, the OPS project with its own issue type.
 scenario("open with a destination: the issue goes in that destination's project, and the app is not sent the destination's name", "ticket-jira",
-    ask(operation="open", ticket=ASKED, destination="service-desk"), {"HTTP_-_Open_ticket": ok(200, ISSUE)}, "Succeeded", [
-    ("request", lambda run: same(run.body("HTTP_-_Open_ticket"), {"correlationId": CID, "operation": "open", "ticket": ASKED, "jira": {**JIRA, "project": "OPS", "issueType": "Incident"}})),
+    ask(operation="open", ticket=ASKED, destination="service-desk"), {"HTTP_-_Ask_once": ok(200, ISSUE)}, "Succeeded", [
+    ("request", lambda run: same(run.body("HTTP_-_Ask_once"), {"correlationId": CID, "operation": "open", "ticket": ASKED, "jira": {**JIRA, "project": "OPS", "issueType": "Incident"}})),
+])
+
+scenario("a reopen with a destination: an issue that carries the closed one on goes in that destination's project too", "ticket-jira",
+    ask(operation="reopen", ticketId="10042", destination="service-desk"), {"HTTP_-_Ask_once": ok(200, {**NEW_ISSUE, "continues": "OPS-7"})}, "Succeeded", [
+    ("request", lambda run: same(run.body("HTTP_-_Ask_once")["jira"], {**JIRA, "project": "OPS", "issueType": "Incident"})),
 ])
 
 scenario("a destination the deployment has not set up: refused with a 400, and nothing is sent to the app", "ticket-jira",
@@ -1321,6 +1546,8 @@ OLDER = {key: value for key, value in LEDGER.items() if key not in ("SyncedAlert
 TOLD = {"Workflow_-_Ticket_servicenow": ok(200, TICKET), "HTTP_-_Record_sync_on_ledger": ok(204), "HTTP_-_Record_synced": ok(204)}
 # A close is recorded only once the ticket Logic App answers that the ticket is closed.
 TOLD_CLOSED = {**TOLD, "Workflow_-_Ticket_servicenow": ok(200, {**TICKET, "state": "closed", "created": False})}
+# A run with nothing to tell still gives the incident's ledger row back, and writes its row.
+NOTHING = {"HTTP_-_Record_nothing_told_on_ledger": ok(204), "HTTP_-_Record_nothing_to_tell": ok(204)}
 
 
 def changed(**properties):
@@ -1337,6 +1564,35 @@ scenario("status and owner changed: one note that lists both", "sync", changed(s
     ("row", lambda run: same({key: run.body("HTTP_-_Record_synced")[0][key] for key in ("Stage", "Detail", "TicketNumber", "Status")},
         {"Stage": "noted", "Detail": "Status: New to Active; Owner: nobody to sam@example.com", "TicketNumber": "SIR0010042", "Status": "Active"})),
     ("the same ticket carries the incident, so nothing is written to the incident", lambda run: idle(run, "HTTP_-_Comment_new_ticket_on_incident")),
+    ("the incident is still open, so the note asks for a ticket someone closed to be carried on", lambda run: same(run.gave("Compose_-_Request")["carryOnIfClosed"], True)),
+])
+
+# The rule for a changed incident runs on a change of owner too, so the ticket hears who has the
+# incident without waiting for something else to change.
+scenario("the owner alone changed: one note that says who has the incident now", "sync", changed(owner={"userPrincipalName": "sam@example.com"}),
+    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), **TOLD}, "Succeeded", [
+    ("request", lambda run: same({key: run.gave("Compose_-_Request")[key] for key in ("operation", "ticketId", "note")},
+        {"operation": "note", "ticketId": "9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b", "note": "The incident changed.\n- Owner: nobody to sam@example.com"})),
+    ("ledger", lambda run: same({key: run.body("HTTP_-_Record_sync_on_ledger")[key] for key in ("State", "SyncedStatus", "SyncedSeverity", "SyncedOwner")},
+        {"State": "open", "SyncedStatus": "New", "SyncedSeverity": "High", "SyncedOwner": "sam@example.com"})),
+    ("row", lambda run: same({key: run.body("HTTP_-_Record_synced")[0][key] for key in ("Stage", "Detail", "Status")},
+        {"Stage": "noted", "Detail": "Owner: nobody to sam@example.com", "Status": "New"})),
+])
+
+scenario("the owner was taken off: one note that says nobody has the incident", "sync",
+    changed(owner={"objectId": None, "email": None, "assignedTo": None, "userPrincipalName": None}),
+    {"HTTP_-_Read_ledger_row": rows(row(**{**LEDGER, "SyncedOwner": "sam@example.com"})), **TOLD}, "Succeeded", [
+    ("request", lambda run: same({key: run.gave("Compose_-_Request")[key] for key in ("operation", "note")},
+        {"operation": "note", "note": "The incident changed.\n- Owner: sam@example.com to nobody"})),
+    ("ledger", lambda run: same(run.body("HTTP_-_Record_sync_on_ledger")["SyncedOwner"], "")),
+    ("row", lambda run: same({key: run.body("HTTP_-_Record_synced")[0][key] for key in ("Stage", "Detail")},
+        {"Stage": "noted", "Detail": "Owner: sam@example.com to nobody"})),
+])
+
+scenario("the owner is the one the ticket was told: nothing to tell", "sync", changed(owner={"userPrincipalName": "sam@example.com"}),
+    {"HTTP_-_Read_ledger_row": rows(row(**{**LEDGER, "SyncedOwner": "sam@example.com"})), **NOTHING}, "Succeeded", [
+    ("no ticket call", lambda run: idle(run, "Workflow_-_Ticket_servicenow")),
+    ("row", lambda run: same(run.body("HTTP_-_Record_nothing_to_tell")[0]["Stage"], "skipped")),
 ])
 
 scenario("the incident was closed: the ticket is closed with the classification", "sync",
@@ -1347,6 +1603,7 @@ scenario("the incident was closed: the ticket is closed with the classification"
     ("ledger", lambda run: same(run.body("HTTP_-_Record_sync_on_ledger")["State"], "closed")),
     ("row", lambda run: same(run.body("HTTP_-_Record_synced")[0]["Stage"], "closed")),
     ("nothing is written to the incident", lambda run: idle(run, "HTTP_-_Comment_new_ticket_on_incident")),
+    ("a close asks for nothing to be carried on", lambda run: same(run.gave("Compose_-_Request")["carryOnIfClosed"], False)),
 ])
 
 scenario("a closing comment that already ends a sentence keeps its own full stop", "sync",
@@ -1380,6 +1637,7 @@ scenario("the incident was reopened: the ticket is reopened", "sync", changed(st
     ("ledger", lambda run: same(run.body("HTTP_-_Record_sync_on_ledger")["State"], "open")),
     ("row", lambda run: same((run.body("HTTP_-_Record_synced")[0]["Stage"], run.body("HTTP_-_Record_synced")[0]["Detail"]), ("noted", "Reopened. Status: Closed to Active"))),
     ("the ticket itself was reopened, so the incident's comment still names the right one", lambda run: idle(run, "HTTP_-_Comment_new_ticket_on_incident")),
+    ("a reopen carries on by itself, so it does not ask", lambda run: same(run.gave("Compose_-_Request")["carryOnIfClosed"], False)),
 ])
 
 CARRIED_ON = {"ticketSystem": "servicenow", "ticketId": "a1b2", "ticketNumber": "SIR0010050", "ticketUrl": f"{LINK}a1b2", "state": "open", "created": True, "continues": "SIR0010042"}
@@ -1421,17 +1679,20 @@ scenario("a reopen the ticket system answers closed: nothing is recorded, and th
     ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "The servicenow ticket SIR0010042 answered closed when it was asked to reopen")),
 ], exit=True)
 
-scenario("a note is recorded whatever state the ticket is in: only a close or a reopen is checked", "sync", changed(status="Active"),
-    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), **TOLD_CLOSED}, "Succeeded", [
-    ("ledger", lambda run: same(run.body("HTTP_-_Record_sync_on_ledger")["State"], "open")),
-    ("row", lambda run: same(run.body("HTTP_-_Record_synced")[0]["Stage"], "noted")),
-])
+# A note for an incident that is still open asks for a closed ticket to be carried on, so an answer
+# that says closed is a ticket Logic App that did not: the incident would be open with no open ticket.
+scenario("a note that asked for the ticket to be carried on is answered closed: nothing is recorded, and the run fails", "sync", changed(status="Active"),
+    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), **TOLD_CLOSED, **EXIT}, "Failed", [
+    ("the ledger is not written", lambda run: idle(run, "HTTP_-_Record_sync_on_ledger")),
+    ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "The servicenow ticket SIR0010042 answered closed when it was asked to note")),
+], exit=True)
 
 scenario("nothing the ticket shows has changed: skipped, and the ticket system is not called", "sync", changed(),
-    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), "HTTP_-_Record_nothing_to_tell": ok(204)}, "Succeeded", [
+    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), **NOTHING}, "Succeeded", [
     ("no call", lambda run: idle(run, "Workflow_-_Ticket_servicenow")),
     ("row", lambda run: same((run.body("HTTP_-_Record_nothing_to_tell")[0]["Stage"], run.body("HTTP_-_Record_nothing_to_tell")[0]["Detail"]), ("skipped", "Nothing changed that the ticket shows"))),
-    ("the ledger is not written", lambda run: idle(run, "HTTP_-_Record_told_on_ledger")),
+    ("the ledger row is given back with its lists as they were", lambda run: same((told(run, "HTTP_-_Record_nothing_told_on_ledger"), run.body("HTTP_-_Record_nothing_told_on_ledger")["SyncLeaseUntil"]), ((ALERT_KEYS, ENTITY_KEYS), ""))),
+    ("the ledger is written before the row, so a run whose row is lost has still given the incident back", lambda run: same(waits_for("sync", "HTTP_-_Record_nothing_to_tell"), [["HTTP_-_Record_nothing_told_on_ledger"]])),
 ])
 
 scenario("an alert was added: a note", "sync", changed(additionalData={"alertsCount": 3}),
@@ -1480,7 +1741,7 @@ scenario("alerts and entities that arrived after the ticket opened: each named o
         ["The incident changed.", "- Alerts: 2 to 3", "- New alert: Suspicious inbox forwarding rule (Microsoft Defender for Office 365, Medium)"] + [f"- {line}" for _, _, line in LATE_ENTITIES])),
     ("the ledger keeps them all, in the same write as the values", lambda run: same(told(run, "HTTP_-_Record_sync_on_ledger"),
         (ALERT_KEYS + ["b2c3"], [ENTITY_KEYS[2], ENTITY_KEYS[1], ENTITY_KEYS[0], ENTITY_KEYS[3]] + [key for _, key, _ in LATE_ENTITIES]))),
-    ("the ledger write updates only a row that is there", lambda run: same(run.sent("HTTP_-_Record_sync_on_ledger")["headers"]["If-Match"], "*")),
+    ("the ledger write carries the row version read under the lease, so it is refused if anything else wrote the row meanwhile", lambda run: same(run.sent("HTTP_-_Record_sync_on_ledger")["headers"]["If-Match"], LEASED_ETAG)),
     ("row", lambda run: same((run.body("HTTP_-_Record_synced")[0]["Stage"], run.body("HTTP_-_Record_synced")[0]["Detail"]),
         ("noted", f"Alerts: 2 to 3; New alerts: 1, new entities: {len(LATE_ENTITIES)}"))),
 ])
@@ -1492,10 +1753,10 @@ scenario("only an entity arrived: a note that names it, and nothing else", "sync
 ])
 
 scenario("the same alerts and entities sent again, reordered and in other capitals: nothing is named", "sync", late(alerts=[], count=2),
-    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), "HTTP_-_Record_nothing_to_tell": ok(204)}, "Succeeded", [
+    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), **NOTHING}, "Succeeded", [
     ("nothing to tell", lambda run: same(run.gave("Compose_-_Operation"), "none")),
     ("no call", lambda run: idle(run, "Workflow_-_Ticket_servicenow")),
-    ("the ledger is not written", lambda run: idle(run, "HTTP_-_Record_told_on_ledger")),
+    ("the ledger keeps the same keys, the incident's own first", lambda run: same(told(run, "HTTP_-_Record_nothing_told_on_ledger"), (ALERT_KEYS, [ENTITY_KEYS[2], ENTITY_KEYS[1], ENTITY_KEYS[0], ENTITY_KEYS[3]]))),
 ])
 
 scenario("a ticket raised with no entities: the first entities to arrive are named", "sync", late(LATE_ENTITIES[2], alerts=[], count=2),
@@ -1531,11 +1792,11 @@ scenario("a row from before the ledger kept them: what is there now is recorded,
 ])
 
 scenario("a row from before the ledger kept them, and nothing changed: recorded with nothing said", "sync", changed(),
-    {"HTTP_-_Read_ledger_row": rows(row(**OLDER)), "HTTP_-_Record_nothing_to_tell": ok(204), "HTTP_-_Record_told_on_ledger": ok(204)}, "Succeeded", [
+    {"HTTP_-_Read_ledger_row": rows(row(**OLDER)), **NOTHING}, "Succeeded", [
     ("no call", lambda run: idle(run, "Workflow_-_Ticket_servicenow")),
     ("skipped", lambda run: same(run.body("HTTP_-_Record_nothing_to_tell")[0]["Stage"], "skipped")),
-    ("recorded", lambda run: same(told(run, "HTTP_-_Record_told_on_ledger"), (ALERT_KEYS, ENTITY_KEYS))),
-    ("only a row that is there is written", lambda run: same(run.sent("HTTP_-_Record_told_on_ledger")["headers"]["If-Match"], "*")),
+    ("recorded", lambda run: same(told(run, "HTTP_-_Record_nothing_told_on_ledger"), (ALERT_KEYS, ENTITY_KEYS))),
+    ("with the row version read under the lease", lambda run: same(run.sent("HTTP_-_Record_nothing_told_on_ledger")["headers"]["If-Match"], LEASED_ETAG)),
 ])
 
 scenario("a close names nothing, so what arrived stays untold on the ledger", "sync", late(*LATE_ENTITIES[:2], alerts=[], count=2, status="Closed", classification="TruePositive"),
@@ -1627,11 +1888,390 @@ scenario("the ledger's ticket is gone from the ticket system (409 TicketMismatch
     ("what failed", lambda run: holds(run.gave("Compose_-_Failure_detail"), "TicketMismatch")),
 ], exit=True)
 
+# The lease. Sync takes its incident's ledger row for itself before it compares or tells anything, so
+# two runs for one incident never tell the ticket the same change twice. The row says which run
+# holds it and until when; the write that takes it carries the row version just read, and the row
+# read back afterwards says whether this run got it.
+ANOTHER = {"SyncLeaseRun": "another-run", "SyncLeaseUntil": "2026-01-10T00:05:00.0000000Z"}
+RAN_OUT = {"SyncLeaseRun": "another-run", "SyncLeaseUntil": "2026-01-09T23:55:00.0000000Z"}
+ACTIVE = {**LEDGER, "SyncedStatus": "Active"}
+WAIT = "Wait_-_For_the_run_that_holds_the_incident"
+
+
+def ours(**ledger):
+    """The ledger's answer to the read-back when this run holds the row."""
+    return rows(row(LEASED_ETAG, **ledger, SyncLeaseRun="offline", SyncLeaseUntil=LEASE_UNTIL))
+
+
+scenario("the lease: taken with the row version just read, for ten minutes, and given back by the write that ends the run", "sync", changed(status="Active"),
+    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), **TOLD}, "Succeeded", [
+    ("the row is read with its version", lambda run: same(run.sent("HTTP_-_Read_ledger_row")["headers"]["Accept"], "application/json;odata=fullmetadata")),
+    ("taken with that version", lambda run: same(run.sent("HTTP_-_Take_sync_lease")["headers"]["If-Match"], 'W/"e1"')),
+    ("for this run, for ten minutes", lambda run: same(run.body("HTTP_-_Take_sync_lease"), {"SyncLeaseRun": "offline", "SyncLeaseUntil": LEASE_UNTIL})),
+    ("the row is read back whether the write was accepted or refused", lambda run: same(waits_for("sync", "HTTP_-_Confirm_sync_lease", statuses=True), [{"HTTP_-_Take_sync_lease": ["Succeeded", "Failed", "TimedOut"]}])),
+    ("one turn is enough", lambda run: same(len(run.each("HTTP_-_Read_ledger_row")), 1)),
+    ("nothing waited", lambda run: idle(run, WAIT)),
+    ("the write that ends the run carries the version read back, and gives the lease back", lambda run: same(
+        (run.sent("HTTP_-_Record_sync_on_ledger")["headers"]["If-Match"], run.body("HTTP_-_Record_sync_on_ledger")["SyncLeaseUntil"]), (LEASED_ETAG, ""))),
+])
+
+scenario("another run is telling the ticket: this run waits, takes the incident once it is given back, and tells nothing that run already told", "sync", changed(status="Active"),
+    {"HTTP_-_Read_ledger_row": [rows(row(**LEDGER, **ANOTHER)), rows(row('W/"e2"', **ACTIVE, SyncLeaseRun="another-run", SyncLeaseUntil=""))],
+     "HTTP_-_Confirm_sync_lease": ours(**ACTIVE), **NOTHING}, "Succeeded", [
+    ("it waited once", lambda run: same(len(run.each(WAIT)), 1)),
+    ("ten seconds", lambda run: same(rendered("sync", WAIT)["inputs"], {"interval": {"count": 10, "unit": "Second"}})),
+    ("it took nothing while the row was held", lambda run: same(len(run.each("HTTP_-_Take_sync_lease")), 1)),
+    ("with the version the other run left", lambda run: same(run.sent("HTTP_-_Take_sync_lease")["headers"]["If-Match"], 'W/"e2"')),
+    ("the other run told the ticket, so this one has nothing to tell", lambda run: same(run.gave("Compose_-_Operation"), "none")),
+    ("the ticket system is not called a second time", lambda run: idle(run, "Workflow_-_Ticket_servicenow")),
+])
+
+scenario("a lease whose time has passed belongs to a run that never finished, and is taken over", "sync", changed(status="Active"),
+    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER, **RAN_OUT)), **TOLD}, "Succeeded", [
+    ("nothing waited", lambda run: idle(run, WAIT)),
+    ("taken", lambda run: same(run.body("HTTP_-_Take_sync_lease")["SyncLeaseRun"], "offline")),
+    ("and the ticket is told", lambda run: same(run.gave("Compose_-_Request")["operation"], "note")),
+])
+
+scenario("two runs take the incident at once and the ledger accepts the other (412): this run waits its turn", "sync", changed(status="Active"),
+    {"HTTP_-_Read_ledger_row": [rows(row(**LEDGER)), rows(row('W/"e2"', **LEDGER, **ANOTHER)), rows(row('W/"e3"', **ACTIVE, SyncLeaseRun="another-run", SyncLeaseUntil=""))],
+     "HTTP_-_Take_sync_lease": [refused(412, {"odata.error": {"code": "UpdateConditionNotSatisfied"}}), ok(204)],
+     "HTTP_-_Confirm_sync_lease": [rows(row('W/"e2"', **LEDGER, **ANOTHER)), ours(**ACTIVE)], **NOTHING}, "Succeeded", [
+    ("three turns: refused, held, taken", lambda run: same((len(run.each("HTTP_-_Read_ledger_row")), len(run.each("HTTP_-_Take_sync_lease")), len(run.each(WAIT))), (3, 2, 1))),
+    ("a refusal of that kind is not a fault", lambda run: same(run.gave("Compose_-_Operation"), "none")),
+    ("the ticket system is not called a second time", lambda run: idle(run, "Workflow_-_Ticket_servicenow")),
+])
+
+scenario("the write that takes the incident lands and its answer is lost, so the retry is refused (412): the row names this run, and it goes on", "sync", changed(status="Active"),
+    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), "HTTP_-_Take_sync_lease": refused(412, {"odata.error": {"code": "UpdateConditionNotSatisfied"}}),
+     "HTTP_-_Confirm_sync_lease": ours(**LEDGER), **TOLD}, "Succeeded", [
+    ("read from the row, not from the write's answer", lambda run: same(run.gave("Compose_-_Lease_after"), "ours")),
+    ("the ticket is told", lambda run: same(run.gave("Compose_-_Request")["operation"], "note")),
+])
+
+scenario("the ledger will not let this run take the incident (403): nothing is told, the loop does not ask again, and the run fails with what the ledger said", "sync", changed(status="Active"),
+    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), "HTTP_-_Take_sync_lease": refused(403, {"odata.error": {"code": "AuthorizationPermissionMismatch"}}),
+     "HTTP_-_Confirm_sync_lease": rows(row(**LEDGER)), **EXIT}, "Failed", [
+    ("asked once", lambda run: same(len(run.each("HTTP_-_Take_sync_lease")), 1)),
+    ("the ticket system is not called", lambda run: idle(run, "Workflow_-_Ticket_servicenow")),
+    ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "The ledger row could not be taken for this run (403): ")),
+    ("in the ledger's words", lambda run: holds(run.gave("Compose_-_Failure_detail"), "AuthorizationPermissionMismatch")),
+    ("failed row", lambda run: same(run.body("HTTP_-_Record_failure")[0]["Stage"], "failed")),
+], exit=True)
+
+scenario("the ledger cannot be read (403): nothing is told, the loop does not ask again, and the run fails", "sync", changed(status="Active"),
+    {"HTTP_-_Read_ledger_row": refused(403, {"odata.error": {"code": "AuthorizationFailure"}}), **EXIT}, "Failed", [
+    ("read once", lambda run: same(len(run.each("HTTP_-_Read_ledger_row")), 1)),
+    ("nothing is taken", lambda run: idle(run, "HTTP_-_Take_sync_lease")),
+    ("the ticket system is not called", lambda run: idle(run, "Workflow_-_Ticket_servicenow")),
+    ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "The ledger row could not be read (403): ")),
+], exit=True)
+
+scenario("the row cannot be read back after the lease was asked for (500): this run cannot know it holds the incident, tells nothing, and fails", "sync", changed(status="Active"),
+    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), "HTTP_-_Confirm_sync_lease": refused(500, {"odata.error": {"code": "InternalError"}}), **EXIT}, "Failed", [
+    ("one turn", lambda run: same(len(run.each("HTTP_-_Read_ledger_row")), 1)),
+    ("the ticket system is not called", lambda run: idle(run, "Workflow_-_Ticket_servicenow")),
+    ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "The ledger row could not be read back after the lease was asked for (500): ")),
+], exit=True)
+
+scenario("another run holds the incident for the whole of the wait: this run tells nothing, and fails", "sync", changed(status="Active"),
+    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER, **ANOTHER)), **EXIT}, "Failed", [
+    ("it looked 75 times, ten seconds apart, which outlasts a lease of ten minutes", lambda run: same(
+        (len(run.each("HTTP_-_Read_ledger_row")), len(run.each(WAIT)), rendered("sync", "Until_-_Lease_settled")["limit"]), (75, 75, {"count": 75, "timeout": "PT20M"}))),
+    ("it never took the row", lambda run: idle(run, "HTTP_-_Take_sync_lease")),
+    ("the ticket system is not called", lambda run: idle(run, "Workflow_-_Ticket_servicenow")),
+    ("what failed", lambda run: same(run.gave("Compose_-_Failure_detail"), "Another run held this incident for the whole of the wait, so this run told the ticket nothing")),
+], exit=True)
+
+scenario("a ledger row that names no ticket: there is nothing to take, and the run fails", "sync", changed(status="Active"),
+    {"HTTP_-_Read_ledger_row": rows(row(State="claimed", ClaimedBy="a-dispatcher-run")), **EXIT}, "Failed", [
+    ("nothing is taken", lambda run: idle(run, "HTTP_-_Take_sync_lease")),
+    ("what failed", lambda run: same(run.gave("Compose_-_Failure_detail"), "The ledger holds no ticket for this incident, so there is nothing to tell")),
+], exit=True)
+
+scenario("something else wrote the row while this run held it (412 on the write that ends the run): the run fails, and no row says the ticket was told", "sync", changed(status="Active"),
+    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), **TOLD, "HTTP_-_Record_sync_on_ledger": refused(412, {"odata.error": {"code": "UpdateConditionNotSatisfied"}}), **EXIT}, "Failed", [
+    ("no row says the ticket was told", lambda run: idle(run, "HTTP_-_Record_synced")),
+    ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "HTTP_-_Record_sync_on_ledger failed (412): ")),
+], exit=True)
+
+# Runs for one incident can finish out of order. A run that carries an older picture of the incident
+# than the ticket has been told tells nothing: compared with the newer record it would undo it.
+NEWER = {**LEDGER, "State": "closed", "SyncedStatus": "Closed", "SyncedSeverity": "Low", "SyncedModified": "2026-01-09T23:30:00.0000000Z"}
+STALE = {"HTTP_-_Release_lease_stale": ok(204), "HTTP_-_Record_stale": ok(204)}
+
+scenario("an older picture of the incident than its ticket has been told: nothing is told, so the ticket of an incident closed a moment later is not reopened", "sync",
+    changed(status="Active", lastModifiedTimeUtc="2026-01-09T23:29:59.5Z"), {"HTTP_-_Read_ledger_row": rows(row(**NEWER)), **STALE}, "Succeeded", [
+    ("stale", lambda run: same(run.gave("Compose_-_Operation"), "stale")),
+    ("the ticket system is not called", lambda run: idle(run, "Workflow_-_Ticket_servicenow")),
+    ("the lease is given back, and nothing else on the row changes", lambda run: same(sorted(run.body("HTTP_-_Release_lease_stale")), ["LastTouched", "SyncLeaseUntil"])),
+    ("with the row version read under the lease", lambda run: same(run.sent("HTTP_-_Release_lease_stale")["headers"]["If-Match"], LEASED_ETAG)),
+    ("the row says why, and carries what the ticket knows, not the older picture", lambda run: same(
+        {key: run.body("HTTP_-_Record_stale")[0][key] for key in ("Stage", "Status", "Severity", "Detail")},
+        {"Stage": "skipped", "Status": "Closed", "Severity": "Low", "Detail": "This run carried an older picture of the incident than its ticket has been told, so it told the ticket nothing"})),
+])
+
+scenario("the same picture of the incident sent again is not older: it is compared as usual, and has nothing to tell", "sync",
+    changed(status="Closed", severity="Low", lastModifiedTimeUtc="2026-01-09T23:30:00Z"),
+    {"HTTP_-_Read_ledger_row": rows(row(**NEWER)), **NOTHING}, "Succeeded", [
+    ("not stale", lambda run: same(run.gave("Compose_-_Stale"), False)),
+    ("nothing to tell", lambda run: same(run.gave("Compose_-_Operation"), "none")),
+])
+
+scenario("times are compared as times, however many decimal places Microsoft Sentinel gives: half a second later is later", "sync",
+    changed(status="Active", lastModifiedTimeUtc="2026-01-09T23:30:00.5Z"), {"HTTP_-_Read_ledger_row": rows(row(**NEWER)), **TOLD}, "Succeeded", [
+    ("not stale", lambda run: same(run.gave("Compose_-_Stale"), False)),
+    ("the incident was opened again after it was closed, so its ticket is reopened", lambda run: same(run.gave("Compose_-_Request")["operation"], "reopen")),
+    ("the ledger records how recent the picture was", lambda run: same(run.body("HTTP_-_Record_sync_on_ledger")["SyncedModified"], "2026-01-09T23:30:00.5Z")),
+])
+
+scenario("a time with no decimal places is older than the same second and a half", "sync",
+    changed(status="Active", lastModifiedTimeUtc="2026-01-09T23:30:00Z"),
+    {"HTTP_-_Read_ledger_row": rows(row(**{**NEWER, "SyncedModified": "2026-01-09T23:30:00.5Z"})), **STALE}, "Succeeded", [
+    ("stale", lambda run: same(run.gave("Compose_-_Operation"), "stale")),
+])
+
+scenario("a picture with no time on it is never read as stale, and leaves the ledger's time as it was", "sync", changed(status="Active"),
+    {"HTTP_-_Read_ledger_row": rows(row(**{**LEDGER, "SyncedModified": "2026-01-09T23:30:00.0000000Z"})), **TOLD}, "Succeeded", [
+    ("not stale", lambda run: same(run.gave("Compose_-_Stale"), False)),
+    ("the ledger's time stays", lambda run: same(run.body("HTTP_-_Record_sync_on_ledger")["SyncedModified"], "2026-01-09T23:30:00.0000000Z")),
+])
+
+# A ticket's severity is set when the ticket is raised and never written again. A change of the
+# incident's severity is told in a note, and the field is left to the people working the ticket.
+scenario("the incident's severity changed: told in a note, and nothing in the request can set the ticket's severity", "sync", changed(severity="Low"),
+    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), **TOLD}, "Succeeded", [
+    ("note", lambda run: same(run.gave("Compose_-_Request")["note"], "The incident changed.\n- Severity: High to Low")),
+    ("the request has no part of a ticket in it", lambda run: same(sorted(run.body("Workflow_-_Ticket_servicenow")), ["carryOnIfClosed", "correlationId", "destination", "note", "operation", "resolution", "ticketId"])),
+    ("the ledger records what the ticket was told", lambda run: same(run.body("HTTP_-_Record_sync_on_ledger")["SyncedSeverity"], "Low")),
+])
+
+# Someone closed the ticket in the ticket system while its incident was still open. The next note
+# asks for it to be carried on, and the ticket Logic App reopens it or raises a new ticket.
+scenario("someone closed the ticket while the incident was open, and it could not be reopened: the ticket that carries the incident on is recorded, and named on the incident with why", "sync",
+    changed(status="Active"), {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), **TOLD, "Workflow_-_Ticket_servicenow": ok(200, CARRIED_ON), "HTTP_-_Comment_new_ticket_on_incident": ok(201)}, "Succeeded", [
+    ("asked as a note", lambda run: same((run.body("Workflow_-_Ticket_servicenow")["operation"], run.body("Workflow_-_Ticket_servicenow")["carryOnIfClosed"]), ("note", True))),
+    ("the incident is told which ticket carries it now, and why", lambda run: same(run.body("HTTP_-_Comment_new_ticket_on_incident")["properties"]["message"],
+        f"Ticket SIR0010050 (servicenow) holds this incident: {LINK}a1b2. Correlation id: {CID}. It carries on from SIR0010042, which was closed while this incident was still open, and could not be reopened.")),
+    ("ledger", lambda run: same({key: run.body("HTTP_-_Record_sync_on_ledger")[key] for key in ("State", "TicketId", "TicketNumber", "TicketUrl")},
+        {"State": "open", "TicketId": "a1b2", "TicketNumber": "SIR0010050", "TicketUrl": f"{LINK}a1b2"})),
+    ("row", lambda run: same({key: run.body("HTTP_-_Record_synced")[0][key] for key in ("Stage", "Detail", "TicketNumber")},
+        {"Stage": "noted", "Detail": "The ticket was closed while the incident was still open. SIR0010050 continues SIR0010042, which could not be reopened. Status: New to Active", "TicketNumber": "SIR0010050"})),
+])
+
+scenario("someone closed the ticket while the incident was open, and the ticket system reopened it: the row says so, and the incident's comment still names the right ticket", "sync",
+    changed(status="Active"), {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), **TOLD, "Workflow_-_Ticket_servicenow": ok(200, {**TICKET, "created": False, "reopened": True})}, "Succeeded", [
+    ("nothing is written to the incident", lambda run: idle(run, "HTTP_-_Comment_new_ticket_on_incident")),
+    ("ledger", lambda run: same((run.body("HTTP_-_Record_sync_on_ledger")["State"], run.body("HTTP_-_Record_sync_on_ledger")["TicketNumber"]), ("open", "SIR0010042"))),
+    ("row", lambda run: same(run.body("HTTP_-_Record_synced")[0]["Detail"], "The ticket was closed while the incident was still open, and was reopened. Status: New to Active")),
+])
+
+# A close the ticket system will not make is an answer, not a fault: the ticket is told once, the
+# ledger keeps the ticket open and remembers the close is held, and the run does not fail. The sweep
+# sees a closed incident whose ticket was last told it was open, and asks again.
+REFUSAL = "ServiceNow refused to close the ticket (403): Operation against file 'sn_si_incident' was aborted by Business Rule 'Disallow closure with open response task^0a1b'."
+KEPT_OPEN = {"Workflow_-_Ticket_servicenow": ok(200, {**TICKET, "created": False, "refused": REFUSAL}), "HTTP_-_Record_close_held_on_ledger": ok(204), "HTTP_-_Record_held": ok(204)}
+HELD_SINCE = {**LEDGER, "SyncedStatus": "Closed", "CloseHeldSince": "2026-01-09T22:00:00.0000000Z", "CloseHeldReason": REFUSAL}
+CLOSING = dict(status="Closed", classification="TruePositive", classificationReason="SuspiciousActivity", classificationComment="Confirmed with the user", owner={"userPrincipalName": "sam@example.com"})
+
+scenario("the ticket system will not close the ticket: the ticket is told once, with why and the resolution, the ledger holds the close, and the run does not fail", "sync", changed(**CLOSING),
+    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), **KEPT_OPEN, "Workflow_-_Note_close_held_servicenow": ok(200, {**TICKET, "created": False})}, "Succeeded", [
+    ("held", lambda run: same(run.gave("Compose_-_Outcome"), "held")),
+    ("the ticket is told", lambda run: same(run.body("Workflow_-_Note_close_held_servicenow"), {"operation": "note", "correlationId": CID, "destination": "", "ticketId": SID, "note": "\n".join([
+        "The incident was closed in Microsoft Sentinel, and this ticket could not be closed with it.",
+        f"- {REFUSAL}",
+        "- The incident was closed. Classification: TruePositive. Reason: SuspiciousActivity. Comment: Confirmed with the user.",
+        "- Status: New to Closed",
+        "- Owner: nobody to sam@example.com",
+        "The ticket stays open until someone closes it here. The close is also asked for again from time to time over the next 7 days, and goes through once nothing holds the ticket open."])})),
+    ("asked once", lambda run: same(run.sent("Workflow_-_Note_close_held_servicenow").get("retryPolicy"), {"type": "none"})),
+    ("the ledger keeps the ticket open, remembers the close is held and why, records what the ticket was told, and gives the lease back", lambda run: same(
+        {key: value for key, value in run.body("HTTP_-_Record_close_held_on_ledger").items() if key not in ("LastSyncedAt", "LastTouched")},
+        {"CloseHeldSince": "2026-01-10T00:00:05.0000000Z", "CloseHeldReason": REFUSAL, "SyncedStatus": "Closed", "SyncedSeverity": "High", "SyncedOwner": "sam@example.com", "SyncedAlertCount": "2", "SyncedModified": "", "SyncLeaseUntil": ""})),
+    ("the ticket is told before the ledger says it was, so a note that fails is tried again", lambda run: same(
+        waits_for("sync", "HTTP_-_Record_close_held_on_ledger", "HTTP_-_Record_held"), [["Condition_-_Ticket_not_yet_told_the_close_is_held"], ["HTTP_-_Record_close_held_on_ledger"]])),
+    ("a held row, not a closed one", lambda run: same({key: run.body("HTTP_-_Record_held")[0][key] for key in ("Stage", "Status", "TicketNumber", "Detail")},
+        {"Stage": "held", "Status": "Closed", "TicketNumber": "SIR0010042", "Detail": f"The ticket could not be closed, and was told so. {REFUSAL}"})),
+    ("nothing says the ticket was closed", lambda run: same((idle(run, "HTTP_-_Record_sync_on_ledger"), idle(run, "HTTP_-_Record_synced")), (True, True))),
+])
+
+scenario("the close is still refused at a later try: the ticket is not told a second time, and the ledger keeps when it was first held", "sync", changed(**CLOSING),
+    {"HTTP_-_Read_ledger_row": rows(row(**HELD_SINCE)), **KEPT_OPEN}, "Succeeded", [
+    ("asked to close again", lambda run: same(run.body("Workflow_-_Ticket_servicenow")["operation"], "close")),
+    ("no second note", lambda run: idle(run, "Workflow_-_Note_close_held_servicenow")),
+    ("first held", lambda run: same(run.body("HTTP_-_Record_close_held_on_ledger")["CloseHeldSince"], "2026-01-09T22:00:00.0000000Z")),
+    ("row", lambda run: same((run.body("HTTP_-_Record_held")[0]["Stage"], run.body("HTTP_-_Record_held")[0]["Detail"]), ("held", f"The ticket still could not be closed. {REFUSAL}"))),
+])
+
+scenario("a held close goes through at a later try: recorded closed, and no longer held", "sync", changed(**CLOSING),
+    {"HTTP_-_Read_ledger_row": rows(row(**HELD_SINCE)), **TOLD_CLOSED}, "Succeeded", [
+    ("ledger", lambda run: same({key: run.body("HTTP_-_Record_sync_on_ledger")[key] for key in ("State", "CloseHeldSince", "CloseHeldReason")}, {"State": "closed", "CloseHeldSince": "", "CloseHeldReason": ""})),
+    ("row", lambda run: same(run.body("HTTP_-_Record_synced")[0]["Stage"], "closed")),
+])
+
+scenario("the incident is opened again while its close is held: the ticket hears of it, and the close is no longer held", "sync", changed(status="Active", owner={"userPrincipalName": "sam@example.com"}),
+    {"HTTP_-_Read_ledger_row": rows(row(**{**HELD_SINCE, "SyncedOwner": "sam@example.com"})), **TOLD}, "Succeeded", [
+    ("note", lambda run: same((run.gave("Compose_-_Request")["operation"], run.gave("Compose_-_Request")["note"]), ("note", "The incident changed.\n- Status: Closed to Active"))),
+    ("ledger", lambda run: same({key: run.body("HTTP_-_Record_sync_on_ledger")[key] for key in ("State", "SyncedStatus", "CloseHeldSince")}, {"State": "open", "SyncedStatus": "Active", "CloseHeldSince": ""})),
+])
+
+scenario("the note that says the close is held cannot be written (502): the run fails, and the ledger does not say the ticket was told, so the next try tells it", "sync", changed(**CLOSING),
+    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), **KEPT_OPEN, "Workflow_-_Note_close_held_servicenow": refused(502, {"error": {"code": "TicketFailed", "message": "HTTP_-_Add_note failed (503)"}}), **EXIT}, "Failed", [
+    ("the ledger is not written", lambda run: idle(run, "HTTP_-_Record_close_held_on_ledger")),
+    ("no held row", lambda run: idle(run, "HTTP_-_Record_held")),
+    ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "Workflow_-_Note_close_held_servicenow failed (502): ")),
+], exit=True)
+
+scenario("a Jira issue that will not close is told through Jira's ticket Logic App, in the destination it was raised in", "sync", changed(**CLOSING),
+    {"HTTP_-_Read_ledger_row": rows(row(**{**LEDGER, "TicketSystem": "jira", "TicketDestination": "service-desk", "TicketId": "10042", "TicketNumber": "OPS-7"})),
+     "Workflow_-_Ticket_jira": ok(200, {**ISSUE, "created": False, "refused": "Jira would not move OPS-7 to Done: a field the workflow asks for is not set."}),
+     "Workflow_-_Note_close_held_jira": ok(200, {**ISSUE, "created": False}), "HTTP_-_Record_close_held_on_ledger": ok(204), "HTTP_-_Record_held": ok(204)}, "Succeeded", [
+    ("the note", lambda run: same({key: run.body("Workflow_-_Note_close_held_jira")[key] for key in ("operation", "destination", "ticketId")}, {"operation": "note", "destination": "service-desk", "ticketId": "10042"})),
+    ("ServiceNow is not called", lambda run: same((idle(run, "Workflow_-_Ticket_servicenow"), idle(run, "Workflow_-_Note_close_held_servicenow")), (True, True))),
+    ("row", lambda run: same((run.body("HTTP_-_Record_held")[0]["Stage"], run.body("HTTP_-_Record_held")[0]["TicketSystem"]), ("held", "jira"))),
+])
+
+# An alert from a confidential product (data loss prevention, insider risk) names a person and what
+# they did with the organisation's data. The first responder to take an incident keeps it, so such
+# an alert can join an incident whose ticket is read by people who are not cleared for it. That
+# ticket is told only that a confidential alert arrived and where it can be read.
+DLP = {"id": f"{ARM}/alerts/D1P0", "name": "D1P0", "properties": {"systemAlertId": "D1P0", "alertDisplayName": "Payroll figures shared outside the organisation by alex", "productName": "Microsoft Data Loss Prevention", "severity": "High"}}
+SHARED = ({"kind": "File", "properties": {"fileName": "payroll-2026.xlsx", "directory": "/sites/finance/Shared Documents", "friendlyName": "payroll-2026.xlsx"}},
+          "file:/sites/finance/shared documents|payroll-2026.xlsx", "New file: payroll-2026.xlsx | /sites/finance/Shared Documents")
+WHERE = f"- Those cleared to see them can read them on the incident: {DEFENDER}"
+
+
+def joined(*alerts, entities=(SHARED,), products=("Microsoft Data Loss Prevention",), **properties):
+    """The incident after these alerts and entities joined it, with the products its alerts come from."""
+    return changed(alerts=INCIDENT["properties"]["alerts"] + list(alerts), relatedEntities=AGAIN + [entity for entity, _, _ in entities],
+                   additionalData={"alertsCount": 2 + len(alerts), "alertProductNames": [PRODUCT, *products], "providerIncidentUrl": DEFENDER}, **properties)
+
+
+scenario("a confidential alert joins an incident whose ticket is not confidential: the ticket is told only that it arrived, and where to read it", "sync", joined(DLP),
+    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER, Responder="identity")), **TOLD}, "Succeeded", [
+    ("detail is kept off the ticket", lambda run: same(run.gave("Compose_-_Withhold"), True)),
+    ("the note counts, and names neither the alert, its product nor the entity", lambda run: same(run.gave("Compose_-_Request")["note"].split("\n"), [
+        "The incident changed.", "- Alerts: 2 to 3",
+        "- Confidential alerts that arrived, not described on this ticket: 1",
+        "- Entities that arrived, not named on this ticket because the incident holds a confidential alert: 1", WHERE])),
+    ("nothing of the alert or the file is in the request", lambda run: same([word for word in ("Payroll", "payroll", "Data Loss", "alex") if word in json.dumps(run.body("Workflow_-_Ticket_servicenow"))], [])),
+    ("the ledger keeps their keys, so neither is ever named later", lambda run: same(
+        (told(run, "HTTP_-_Record_sync_on_ledger")[0][-1], told(run, "HTTP_-_Record_sync_on_ledger")[1][-1]), ("d1p0", SHARED[1]))),
+    ("the row counts them", lambda run: same(run.body("HTTP_-_Record_synced")[0]["Detail"], "Alerts: 2 to 3; New alerts: 1, new entities: 1; kept off the ticket as confidential: alerts 1, entities 1")),
+])
+
+scenario("the same alert on a ticket a confidential responder raised: named in full, as the people who read that ticket are cleared for it", "sync", joined(DLP),
+    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER, Responder="purview")), **TOLD}, "Succeeded", [
+    ("nothing is kept off", lambda run: same(run.gave("Compose_-_Withhold"), False)),
+    ("note", lambda run: same(run.gave("Compose_-_Request")["note"].split("\n"), ["The incident changed.", "- Alerts: 2 to 3",
+        "- New alert: Payroll figures shared outside the organisation by alex (Microsoft Data Loss Prevention, High)", f"- {SHARED[2]}"])),
+    ("row", lambda run: same(run.body("HTTP_-_Record_synced")[0]["Detail"], "Alerts: 2 to 3; New alerts: 1, new entities: 1")),
+])
+
+scenario("a confidential alert and an ordinary one arrive together: the ordinary one is named, the confidential one counted, and no entity is named", "sync", joined(DLP, LATE_ALERT),
+    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER, Responder="identity")), **TOLD}, "Succeeded", [
+    ("note", lambda run: same(run.gave("Compose_-_Request")["note"].split("\n"), [
+        "The incident changed.", "- Alerts: 2 to 4", "- New alert: Suspicious inbox forwarding rule (Microsoft Defender for Office 365, Medium)",
+        "- Confidential alerts that arrived, not described on this ticket: 1",
+        "- Entities that arrived, not named on this ticket because the incident holds a confidential alert: 1", WHERE])),
+])
+
+scenario("an incident that already holds a confidential alert: an entity that arrives later is counted, not named, since nothing says which alert it came with", "sync", joined(DLP),
+    {"HTTP_-_Read_ledger_row": rows(row(**{**LEDGER, "SyncedAlertCount": "3", "SyncedAlertIds": json.dumps(ALERT_KEYS + ["d1p0"])}, Responder="identity")), **TOLD}, "Succeeded", [
+    ("note", lambda run: same(run.gave("Compose_-_Request")["note"].split("\n"), [
+        "The incident changed.", "- Entities that arrived, not named on this ticket because the incident holds a confidential alert: 1", WHERE])),
+    ("row", lambda run: same(run.body("HTTP_-_Record_synced")[0]["Detail"], "New alerts: 0, new entities: 1; kept off the ticket as confidential: alerts 0, entities 1")),
+])
+
+scenario("the incident's list of products names a confidential one, in other capitals, though no alert in the payload does: detail is still kept off", "sync",
+    joined(products=("MICROSOFT INSIDER RISK MANAGEMENT",)), {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), **TOLD}, "Succeeded", [
+    ("a row that names no responder is read as not confidential", lambda run: same(run.gave("Compose_-_Withhold"), True)),
+    ("note", lambda run: same(run.gave("Compose_-_Request")["note"].split("\n"), [
+        "The incident changed.", "- Entities that arrived, not named on this ticket because the incident holds a confidential alert: 1", WHERE])),
+])
+
+scenario("an incident with no confidential alert names what arrives, whoever raised its ticket", "sync", joined(LATE_ALERT, products=("Microsoft Defender for Office 365",)),
+    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER, Responder="identity")), **TOLD}, "Succeeded", [
+    ("nothing is kept off", lambda run: same(run.gave("Compose_-_Withhold"), False)),
+    ("note", lambda run: same(run.gave("Compose_-_Request")["note"].split("\n"), ["The incident changed.", "- Alerts: 2 to 3",
+        "- New alert: Suspicious inbox forwarding rule (Microsoft Defender for Office 365, Medium)", f"- {SHARED[2]}"])),
+])
+
+scenario("an incident with no link in the Defender portal: the note sends its readers to the incident's link in the Azure portal", "sync",
+    changed(alerts=INCIDENT["properties"]["alerts"] + [DLP], additionalData={"alertsCount": 3}), {"HTTP_-_Read_ledger_row": rows(row(**LEDGER, Responder="identity")), **TOLD}, "Succeeded", [
+    ("note", lambda run: same(run.gave("Compose_-_Request")["note"].split("\n")[-1], f"- Those cleared to see them can read them on the incident: {INCIDENT['properties']['incidentUrl']}")),
+])
+
+scenario("an incident that holds a confidential alert is closed: the analyst's comment sums up the whole incident, so it is kept off an ordinary ticket", "sync",
+    joined(DLP, status="Closed", classification="TruePositive", classificationReason="SuspiciousActivity", classificationComment="alex sent the payroll figures to a personal mailbox"),
+    {"HTTP_-_Read_ledger_row": rows(row(**{**LEDGER, "SyncedAlertCount": "3"}, Responder="identity")), **TOLD_CLOSED}, "Succeeded", [
+    ("resolution", lambda run: same(run.gave("Compose_-_Request")["resolution"],
+        "The incident was closed. Classification: TruePositive. Reason: SuspiciousActivity. Comment: kept off this ticket, because the incident holds a confidential alert. "
+        f"Those cleared to see it can read it on the incident: {DEFENDER}")),
+    ("row", lambda run: same((run.body("HTTP_-_Record_synced")[0]["Stage"], run.body("HTTP_-_Record_synced")[0]["Detail"]),
+        ("closed", "The closing comment was kept off the ticket, because the incident holds a confidential alert. Status: New to Closed"))),
+])
+
+scenario("the same close on a ticket a confidential responder raised keeps the analyst's comment", "sync",
+    joined(DLP, status="Closed", classification="TruePositive", classificationReason="SuspiciousActivity", classificationComment="alex sent the payroll figures to a personal mailbox"),
+    {"HTTP_-_Read_ledger_row": rows(row(**{**LEDGER, "SyncedAlertCount": "3"}, Responder="purview")), **TOLD_CLOSED}, "Succeeded", [
+    ("resolution", lambda run: same(run.gave("Compose_-_Request")["resolution"],
+        "The incident was closed. Classification: TruePositive. Reason: SuspiciousActivity. Comment: alex sent the payroll figures to a personal mailbox.")),
+    ("row", lambda run: same(run.body("HTTP_-_Record_synced")[0]["Detail"], "Status: New to Closed")),
+])
+
+# An incident someone deleted in Microsoft Sentinel fires nothing, and Sentinel will run nothing on
+# it. The sweep finds it and tells sync, which tells the ticket once and leaves the rest to a person.
+GONE = {"correlationId": CID, "incidentArmId": ARM, "workspaceId": WORKSPACE, "decision": "deleted",
+        "incident": {"id": ARM, "name": CID, "properties": {"title": INCIDENT["properties"]["title"], "severity": "High", "status": "Deleted", "incidentNumber": 42, "providerIncidentId": "7001"}}}
+TOLD_GONE = {"Workflow_-_Ticket_servicenow": ok(200, {**TICKET, "created": False}), "HTTP_-_Record_deleted_on_ledger": ok(204), "HTTP_-_Record_deleted": ok(204)}
+
+scenario("the sweep says the incident was deleted: the ticket is told once, nothing is asked to be carried on, and a deleted row ends it", "sync", GONE,
+    {"HTTP_-_Read_ledger_row": rows(row(**ACTIVE)), **TOLD_GONE}, "Succeeded", [
+    ("request", lambda run: same(run.body("Workflow_-_Ticket_servicenow"), {"operation": "note", "correlationId": CID, "destination": "", "ticketId": SID, "carryOnIfClosed": False, "resolution": run.body("Workflow_-_Ticket_servicenow")["resolution"],
+        "note": "The incident was deleted in Microsoft Sentinel, so this ticket will be told nothing more about it. It is left as it is, for someone here to finish and close."})),
+    ("the ledger records when, gives the lease back, and changes nothing else", lambda run: same(
+        (sorted(run.body("HTTP_-_Record_deleted_on_ledger")), run.body("HTTP_-_Record_deleted_on_ledger")["DeletedAt"], run.body("HTTP_-_Record_deleted_on_ledger")["SyncLeaseUntil"]),
+        (["DeletedAt", "LastTouched", "SyncLeaseUntil"], "2026-01-10T00:00:05.0000000Z", ""))),
+    ("row", lambda run: same({key: run.body("HTTP_-_Record_deleted")[0][key] for key in ("Stage", "Decision", "Status", "TicketNumber", "IncidentNumber", "Detail")},
+        {"Stage": "deleted", "Decision": "deleted", "Status": "Deleted", "TicketNumber": "SIR0010042", "IncidentNumber": 42, "Detail": "The incident was deleted in Microsoft Sentinel, and its ticket was told"})),
+    ("the ticket is neither closed nor reopened, and the ledger's record of what it was told is left alone", lambda run: same((idle(run, "HTTP_-_Record_sync_on_ledger"), idle(run, "HTTP_-_Record_synced")), (True, True))),
+])
+
+scenario("a deleted incident whose ticket is closed already is told all the same, and stays closed", "sync", GONE,
+    {"HTTP_-_Read_ledger_row": rows(row(**{**LEDGER, "State": "closed", "SyncedStatus": "Closed"})), **TOLD_GONE, "Workflow_-_Ticket_servicenow": ok(200, {**TICKET, "state": "closed", "created": False})}, "Succeeded", [
+    ("told as a note, with nothing carried on", lambda run: same((run.body("Workflow_-_Ticket_servicenow")["operation"], run.body("Workflow_-_Ticket_servicenow")["carryOnIfClosed"]), ("note", False))),
+    ("row", lambda run: same(run.body("HTTP_-_Record_deleted")[0]["Stage"], "deleted")),
+])
+
+scenario("the ledger says the ticket has heard of the deletion already: it is not told twice, and the deleted row is written again", "sync", GONE,
+    {"HTTP_-_Read_ledger_row": rows(row(**ACTIVE, DeletedAt="2026-01-09T23:40:00.0000000Z")), "HTTP_-_Release_lease_deleted_told": ok(204), "HTTP_-_Record_deleted_again": ok(204)}, "Succeeded", [
+    ("the ticket system is not called", lambda run: idle(run, "Workflow_-_Ticket_servicenow")),
+    ("the lease is given back", lambda run: same(run.body("HTTP_-_Release_lease_deleted_told")["SyncLeaseUntil"], "")),
+    ("row", lambda run: same((run.body("HTTP_-_Record_deleted_again")[0]["Stage"], run.body("HTTP_-_Record_deleted_again")[0]["Detail"]),
+        ("deleted", "The incident was deleted in Microsoft Sentinel, and its ticket had already been told"))),
+])
+
+scenario("the ticket cannot be told the incident was deleted (502): the run fails, and the ledger does not say it was told, so the sweep's next try tells it", "sync", GONE,
+    {"HTTP_-_Read_ledger_row": rows(row(**ACTIVE)), "Workflow_-_Ticket_servicenow": refused(502, {"error": {"code": "TicketFailed", "message": "HTTP_-_Add_note failed (503)"}}), **EXIT}, "Failed", [
+    ("the ledger is not written", lambda run: idle(run, "HTTP_-_Record_deleted_on_ledger")),
+    ("no deleted row", lambda run: idle(run, "HTTP_-_Record_deleted")),
+    ("failed row", lambda run: same((run.body("HTTP_-_Record_failure")[0]["Stage"], run.body("HTTP_-_Record_failure")[0]["Decision"]), ("failed", "deleted"))),
+], exit=True)
+
 # Sweep -------------------------------------------------------------------------------------------
 
 
-def found(number, reason):
-    return json.dumps({"correlationId": f"{number:08d}-0000-0000-0000-000000000000", "incidentNumber": number, "providerIncidentId": str(7000 + number), "severity": "High", "status": "New", "reason": reason})
+DELETED_REASON = "The incident was deleted in Microsoft Sentinel, and its ticket has not been told"
+
+
+def found(number, reason, **more):
+    return json.dumps({"correlationId": f"{number:08d}-0000-0000-0000-000000000000", "incidentNumber": number, "providerIncidentId": str(7000 + number), "severity": "High", "status": "New", "reason": reason, **more})
+
+
+def gone(number):
+    """An incident someone deleted, as the query returns it for its ticket to be told."""
+    return found(number, DELETED_REASON, status="Deleted", title="Unfamiliar sign-in properties")
 
 
 scenario("two incidents found (each value sent as text): both are driven and recorded", "sweep", None,
@@ -1652,6 +2292,7 @@ scenario("the query the sweep sends carries the deployment's limits, and reads t
     {"HTTP_-_Find_incidents": ok(200, {"tables": [{"rows": []}]})}, "Succeeded", [
     ("the four limits", lambda run: same([line in run.body("HTTP_-_Find_incidents")["query"] for line in ("let Lookback = 7d;", "let Grace = 20m;", "let Batch = 20;", "let RetryCap = 240m;")], [True] * 4)),
     ("a run that failed is a reason", lambda run: holds(run.body("HTTP_-_Find_incidents")["query"], "A run for the incident failed after its ticket was last told")),
+    ("so is a deleted incident whose ticket has not been told", lambda run: holds(run.body("HTTP_-_Find_incidents")["query"], DELETED_REASON)),
     ("the workspace", lambda run: starts(run.sent("HTTP_-_Find_incidents")["uri"], "https://api.loganalytics.io/v1/workspaces/")),
     ("as the sweep's own identity", lambda run: same(run.sent("HTTP_-_Find_incidents")["authentication"], {"type": "ManagedServiceIdentity", "audience": "https://api.loganalytics.io"})),
 ])
@@ -1699,9 +2340,10 @@ scenario("one incident cannot be driven: the others still are, it gets a failed 
         [("failed", "00000007-0000-0000-0000-000000000000", 7, "7007", "High", "New", "logic-ldo-uks-dev-sweep")])),
     ("saying what Sentinel answered", lambda run: starts(run.body("HTTP_-_Record_not_driven")[0]["Detail"], "The sweep could not run the dispatcher on the incident (404): ")),
     ("in Sentinel's own words", lambda run: holds(run.body("HTTP_-_Record_not_driven")[0]["Detail"], "Incident was not found")),
-    ("the run's own failed row counts them and names the first", lambda run: starts(run.body("HTTP_-_Record_failure")[0]["Detail"], "1 of 2 incidents could not be run through the dispatcher. The first was incident 7 (404): ")),
+    ("the run's own failed row counts them and names the first", lambda run: starts(run.body("HTTP_-_Record_failure")[0]["Detail"],
+        "1 of 2 incidents could not be taken up. The first was incident 7, where the sweep could not run the dispatcher on the incident (404): ")),
     ("that row is about no one incident", lambda run: same(run.body("HTTP_-_Record_failure")[0]["CorrelationId"], "")),
-    ("the run's error says the same", lambda run: starts(run.sent("Terminate_-_Sweep_failed")["runError"]["message"], "1 of 2 incidents could not be run through the dispatcher.")),
+    ("the run's error says the same", lambda run: starts(run.sent("Terminate_-_Sweep_failed")["runError"]["message"], "1 of 2 incidents could not be taken up.")),
 ])
 
 scenario("no incident can be driven: each has its rows, and the run fails", "sweep", None,
@@ -1709,7 +2351,7 @@ scenario("no incident can be driven: each has its rows, and the run fails", "swe
      "HTTP_-_Run_dispatcher": refused(403, {"error": {"code": "AuthorizationFailed"}}), "HTTP_-_Record_redriven": ok(204), "HTTP_-_Record_not_driven": ok(204), "HTTP_-_Record_failure": ok(204)}, "Failed", [
     ("two redriven rows", lambda run: same(len(run.body("HTTP_-_Record_redriven")), 2)),
     ("two failed rows", lambda run: same(sorted(r["IncidentNumber"] for r in run.body("HTTP_-_Record_not_driven")), [7, 8])),
-    ("the count", lambda run: starts(run.body("HTTP_-_Record_failure")[0]["Detail"], "2 of 2 incidents could not be run through the dispatcher.")),
+    ("the count", lambda run: starts(run.body("HTTP_-_Record_failure")[0]["Detail"], "2 of 2 incidents could not be taken up.")),
 ])
 
 scenario("the redriven rows cannot be written: the run fails and names the write", "sweep", None,
@@ -1717,6 +2359,57 @@ scenario("the redriven rows cannot be written: the run fails and names the write
      "HTTP_-_Record_redriven": refused(503, {"error": {"code": "ServiceUnavailable"}}), "HTTP_-_Record_failure": ok(204)}, "Failed", [
     ("the incident was still driven", lambda run: same(run.status("HTTP_-_Run_dispatcher"), "Succeeded")),
     ("what failed", lambda run: starts(run.body("HTTP_-_Record_failure")[0]["Detail"], "Condition_-_Anything_driven failed")),
+])
+
+# An incident someone deleted. Sentinel runs nothing on an incident it no longer has, so the sweep
+# cannot drive one through the dispatcher: the query returns it only for its ticket to be told, and
+# the sweep hands it straight to sync.
+GONE_ID = "00000009-0000-0000-0000-000000000000"
+# The workspace the sweep was deployed for, which is the one whose record it reads: the id Sentinel
+# sends with an incident, and so the ledger's partition for it.
+SWEPT_WORKSPACE = "00000000-0000-0000-0000-000000000000"
+GONE_ARM = f"{ARM.rsplit('/providers/Microsoft.SecurityInsights/', 1)[0]}/providers/Microsoft.SecurityInsights/Incidents/{GONE_ID}"
+
+scenario("an incident someone deleted is handed to sync, described as Sentinel would send it, and is not driven through the dispatcher", "sweep", None,
+    {"HTTP_-_Find_incidents": ok(200, {"tables": [{"rows": [[gone(9)]]}]}), "Workflow_-_Tell_sync_incident_deleted": ok(202), "HTTP_-_Record_redriven": ok(204)}, "Succeeded", [
+    ("sync is sent the decision and the incident", lambda run: same(run.body("Workflow_-_Tell_sync_incident_deleted"), {
+        "correlationId": GONE_ID, "incidentArmId": GONE_ARM, "workspaceId": SWEPT_WORKSPACE, "decision": "deleted",
+        "incident": {"id": GONE_ARM, "name": GONE_ID, "properties": {"title": "Unfamiliar sign-in properties", "severity": "High", "status": "Deleted", "incidentNumber": 9, "providerIncidentId": "7009"}}})),
+    ("Sentinel is not asked to run anything on an incident it no longer has", lambda run: idle(run, "HTTP_-_Run_dispatcher")),
+    ("the try is kept", lambda run: same([(d["value"]["incident"]["incidentNumber"], d["value"]["what"], d["value"]["status"], d["value"]["code"]) for d in run.each("Append_to_array_variable_-_Handed_to_sync")],
+        [(9, "hand the deleted incident to sync", "Succeeded", "202")])),
+    ("its redriven row, which is what paces the next try if sync cannot tell the ticket", lambda run: same(
+        [(r["Stage"], r["CorrelationId"], r["IncidentNumber"], r["IncidentTitle"], r["Status"], r["Detail"]) for r in run.body("HTTP_-_Record_redriven")],
+        [("redriven", GONE_ID, 9, "Unfamiliar sign-in properties", "Deleted", DELETED_REASON)])),
+    ("no fault", lambda run: same((run.gave("Compose_-_Run_result"), run.status("HTTP_-_Record_failure")), ("ok", "not reached"))),
+])
+
+scenario("a deleted incident and one that is out of step in one sweep: each goes its own way", "sweep", None,
+    {"HTTP_-_Find_incidents": ok(200, {"tables": [{"rows": [[gone(9)], [found(8, "The incident has no ticket")]]}]}),
+     "Workflow_-_Tell_sync_incident_deleted": ok(202), "HTTP_-_Run_dispatcher": ok(204), "HTTP_-_Record_redriven": ok(204)}, "Succeeded", [
+    ("sync is called once, for the deleted one", lambda run: same([call["body"]["correlationId"] for call in run.each("Workflow_-_Tell_sync_incident_deleted")], [GONE_ID])),
+    ("the dispatcher is run once, on the other", lambda run: same([call["uri"].split("/incidents/")[1].split("/")[0] for call in run.each("HTTP_-_Run_dispatcher")], ["00000008-0000-0000-0000-000000000000"])),
+    ("two redriven rows", lambda run: same([(r["IncidentNumber"], r["Status"]) for r in run.body("HTTP_-_Record_redriven")], [(9, "Deleted"), (8, "New")])),
+])
+
+scenario("sync cannot be called for a deleted incident (502): the others are still taken up, it gets a failed row of its own, and the run fails", "sweep", None,
+    {"HTTP_-_Find_incidents": ok(200, {"tables": [{"rows": [[gone(9)], [found(8, "The incident has no ticket")]]}]}),
+     "Workflow_-_Tell_sync_incident_deleted": refused(502, {"error": {"code": "BadGateway", "message": "The workflow could not be reached"}}), "HTTP_-_Run_dispatcher": ok(204),
+     "HTTP_-_Record_redriven": ok(204), "HTTP_-_Record_not_driven": ok(204), "HTTP_-_Record_failure": ok(204)}, "Failed", [
+    ("the other incident was still driven", lambda run: same(len(run.each("HTTP_-_Run_dispatcher")), 1)),
+    ("both have their redriven row", lambda run: same(len(run.body("HTTP_-_Record_redriven")), 2)),
+    ("the deleted one has a failed row under its own correlation id", lambda run: same(
+        [(r["Stage"], r["CorrelationId"], r["Status"]) for r in run.body("HTTP_-_Record_not_driven")], [("failed", GONE_ID, "Deleted")])),
+    ("saying what the sweep could not do", lambda run: starts(run.body("HTTP_-_Record_not_driven")[0]["Detail"], "The sweep could not hand the deleted incident to sync (502): ")),
+    ("the run's own failed row", lambda run: starts(run.body("HTTP_-_Record_failure")[0]["Detail"],
+        "1 of 2 incidents could not be taken up. The first was incident 9, where the sweep could not hand the deleted incident to sync (502): ")),
+])
+
+scenario("a deleted incident the workspace's last record gives no title for is still handed to sync", "sweep", None,
+    {"HTTP_-_Find_incidents": ok(200, {"tables": [{"rows": [[json.dumps({key: value for key, value in json.loads(gone(9)).items() if key != "title"})]]}]}),
+     "Workflow_-_Tell_sync_incident_deleted": ok(202), "HTTP_-_Record_redriven": ok(204)}, "Succeeded", [
+    ("an empty title, not a missing one", lambda run: same(run.body("Workflow_-_Tell_sync_incident_deleted")["incident"]["properties"]["title"], "")),
+    ("row", lambda run: same(run.body("HTTP_-_Record_redriven")[0]["IncidentTitle"], "")),
 ])
 
 # Watch -------------------------------------------------------------------------------------------
@@ -1801,6 +2494,10 @@ ALERT_ID = f"/subscriptions/00000000-0000-0000-0000-000000000000/providers/Micro
 ALERT_CID = f"alert-{ALERT_GUID}"
 WORKSPACE_ARM = "/subscriptions/00000000-0000-0000-0000-000000000000/resourcegroups/rg-ldo-uks-dev-001/providers/microsoft.operationalinsights/workspaces/log-ldo-uks-dev-001"
 FILTERED = "https://portal.azure.com#@example.com/blade/Microsoft_Azure_Monitoring_Logs/LogsBlade/source/Alerts.EmailLinks/q/filtered"
+# "A Logic App run failed" splits its rows by the Logic App's name, the Workflow column, so each of its
+# alerts carries that one dimension in its condition, as a log search alert of the current kind (Log
+# Alerts V2) gives it in the common alert schema.
+FAILED_LOGIC_APP = f"{PREFIX}sync"
 ALERT = {
     "schemaId": "azureMonitorCommonAlertSchema",
     "data": {
@@ -1825,6 +2522,11 @@ ALERT = {
                 "windowSize": "PT15M",
                 "allOf": [{
                     "searchQuery": "AzureDiagnostics | where status_s == 'Failed'",
+                    "operator": "GreaterThan",
+                    "threshold": "0",
+                    "timeAggregation": "Count",
+                    "dimensions": [{"name": "Workflow", "value": FAILED_LOGIC_APP}],
+                    "metricValue": 1.0,
                     "linkToSearchResultsUI": "https://portal.azure.com#@example.com/blade/Microsoft_Azure_Monitoring_Logs/LogsBlade/source/Alerts.EmailLinks/q/all",
                     "linkToFilteredSearchResultsUI": FILTERED,
                 }],
@@ -1843,7 +2545,12 @@ CLOSED = {**TICKET, "state": "closed", "created": False}
 OPENED = {"Workflow_-_Open_alert_ticket_servicenow": ok(200, TICKET)}
 # How intake asks again for an alert's ticket: twice more, ten minutes apart, and never at once.
 ALERT_TRIES = {"type": "fixed", "count": 2, "interval": "PT10M"}
-NOT_CLOSED = {"error": {"code": "TicketNotClosed", "message": "ServiceNow refused to close the ticket (403): Operation against file 'sn_si_incident' was aborted by Business Rule 'Abort close with open tasks'."}}
+# The facts every alert's ticket carries, in order. The alert's dimensions go in after the first.
+ALERT_FACTS = ["Alert rule", "Severity", "Monitoring service", "Signal type", "Fired (UTC)", "Affected resources", "Alert id", "Correlation id"]
+# The scenarios' NOW as Logic Apps writes utcNow(), to seven places of a second.
+NOW_WRITTEN = "2026-01-10T00:00:05.0000000Z"
+# What the note on a resolved alert's ticket says after the time.
+LEFT_OPEN = " This ticket is left open for a person to close: an alert resolves when its condition stops, which does not mean its cause has been dealt with."
 
 
 def alert(condition="Fired", destination=None, context=None, **essentials):
@@ -1857,14 +2564,72 @@ def alert(condition="Fired", destination=None, context=None, **essentials):
     return changed
 
 
-def waits_for(workflow, *names):
-    """The steps each named step runs after, in the rendered definition. A run in which every step
-    succeeds cannot show which came first, and a step in the wrong place only shows when one fails."""
+def split(workflow, guid):
+    """An alert of "A Logic App run failed" for one Logic App: an alert instance of its own, with its
+    own id, and the Logic App's name as its one dimension."""
+    changed = alert(alertId=ALERT_ID.replace(ALERT_GUID, guid))
+    changed["data"]["alertContext"]["condition"]["allOf"][0]["dimensions"] = [{"name": "Workflow", "value": workflow}]
+    return changed
+
+
+def without_dimensions(how):
+    """The alert with no dimensions in its condition: the key left out, null as a simple log alert
+    gives it, or an empty list."""
+    changed = alert()
+    condition = changed["data"]["alertContext"]["condition"]["allOf"][0]
+    if how == "left out":
+        del condition["dimensions"]
+    else:
+        condition["dimensions"] = None if how == "null" else []
+    return changed
+
+
+def operations(workflow):
+    """The operation of every call a rendered definition makes to another Logic App, by step name: the
+    one written in the call, or the caller's, for a call that passes on the body it was sent."""
     found = {}
 
     def walk(actions):
         for name, action in actions.items():
-            found[name] = sorted(action.get("runAfter", {}))
+            if action["type"] == "Workflow":
+                body = action["inputs"].get("body")
+                found[name] = body.get("operation") if isinstance(body, dict) else "the caller's"
+            walk(action.get("actions", {}))
+            walk(action.get("else", {}).get("actions", {}))
+            walk(action.get("default", {}).get("actions", {}))
+            for case in action.get("cases", {}).values():
+                walk(case.get("actions", {}))
+
+    walk(json.loads((DEFINITIONS / f"{PREFIX}{workflow}.json").read_text(encoding="utf-8"))["actions"])
+    return found
+
+
+def rendered(workflow, name):
+    """One step of a rendered definition, for what a run does not show, such as how long a wait is."""
+    found = {}
+
+    def walk(actions):
+        for key, action in actions.items():
+            found[key] = action
+            walk(action.get("actions", {}))
+            walk(action.get("else", {}).get("actions", {}))
+            walk(action.get("default", {}).get("actions", {}))
+            for case in action.get("cases", {}).values():
+                walk(case.get("actions", {}))
+
+    walk(json.loads((DEFINITIONS / f"{PREFIX}{workflow}.json").read_text(encoding="utf-8"))["actions"])
+    return found[name]
+
+
+def waits_for(workflow, *names, statuses=False):
+    """The steps each named step runs after, in the rendered definition, and with statuses, how each
+    of them has to have ended. A run in which every step succeeds cannot show which came first, and
+    a step in the wrong place only shows when one fails."""
+    found = {}
+
+    def walk(actions):
+        for name, action in actions.items():
+            found[name] = action.get("runAfter", {}) if statuses else sorted(action.get("runAfter", {}))
             walk(action.get("actions", {}))
             walk(action.get("else", {}).get("actions", {}))
             walk(action.get("default", {}).get("actions", {}))
@@ -1899,15 +2664,39 @@ scenario("a fired alert: answered at once, then a ticket is opened for it, with 
     ("request", lambda run: same({key: run.body("Workflow_-_Open_alert_ticket_servicenow")[key] for key in ("operation", "correlationId", "destination")},
         {"operation": "open", "correlationId": ALERT_CID, "destination": ""})),
     ("ticket", lambda run: same({key: run.body("Workflow_-_Open_alert_ticket_servicenow")["ticket"][key] for key in ("title", "severity", "summary", "sourceUrl")},
-        {"title": "Azure Monitor alert: A Logic App run failed", "severity": "High", "summary": "A run of a SOAR Logic App failed.", "sourceUrl": FILTERED})),
+        {"title": f"Azure Monitor alert: A Logic App run failed (Workflow: {FAILED_LOGIC_APP})", "severity": "High", "summary": "A run of a SOAR Logic App failed.", "sourceUrl": FILTERED})),
     ("facts", lambda run: same({fact["name"]: fact["value"] for fact in run.body("Workflow_-_Open_alert_ticket_servicenow")["ticket"]["facts"]},
-        {"Alert rule": "A Logic App run failed", "Severity": "Sev1", "Monitoring service": "Log Alerts V2", "Signal type": "Log", "Fired (UTC)": "2026-01-09T23:50:00.0000000Z",
+        {"Alert rule": "A Logic App run failed", "Workflow": FAILED_LOGIC_APP, "Severity": "Sev1", "Monitoring service": "Log Alerts V2", "Signal type": "Log", "Fired (UTC)": "2026-01-09T23:50:00.0000000Z",
          "Affected resources": "log-ldo-uks-dev-001", "Alert id": ALERT_ID, "Correlation id": ALERT_CID})),
+    ("the Logic App the alert is for comes straight after the alert rule", lambda run: same([fact["name"] for fact in run.body("Workflow_-_Open_alert_ticket_servicenow")["ticket"]["facts"]],
+        ALERT_FACTS[:1] + ["Workflow"] + ALERT_FACTS[1:])),
     ("sections", lambda run: same(run.body("Workflow_-_Open_alert_ticket_servicenow")["ticket"]["sections"], [{"heading": "Affected resource ids", "lines": [WORKSPACE_ARM]}])),
     ("a failed open is asked again only after a wait that makes it safe", lambda run: same(run.sent("Workflow_-_Open_alert_ticket_servicenow").get("retryPolicy"), ALERT_TRIES)),
-    ("nothing is closed", lambda run: idle(run, "Workflow_-_Close_alert_ticket_servicenow")),
+    ("the alert has not resolved, so there is no note", lambda run: idle(run, "Workflow_-_Note_alert_resolved_servicenow")),
     ("no fault", lambda run: same(run.gave("Compose_-_Run_result"), "ok")),
 ])
+
+# "A Logic App run failed" splits its rows by the Logic App's name, so Azure Monitor keeps an alert for
+# each Logic App, with an id and a fired and resolved state of its own. Each is a ticket of its own,
+# named for its Logic App, and a failure in one Logic App is never hidden under another's open alert.
+SPLIT = {"b9569717-bc32-442f-add5-83a997729330": f"{PREFIX}sync", "0d1e2f3a-4b5c-4d6e-8f70-8192a3b4c5d6": f"{PREFIX}responder-identity"}
+for split_guid, split_workflow in SPLIT.items():
+    scenario(f"one rule's alerts for two Logic Apps are two tickets: the alert for {split_workflow} has a correlation id of its own, and its ticket names that Logic App", "intake",
+        split(split_workflow, split_guid), OPENED, "Succeeded", [
+        ("its own correlation id, from its own alert id", lambda run, guid=split_guid: same((run.gave("Compose_-_Correlation_id"), run.body("Workflow_-_Open_alert_ticket_servicenow")["correlationId"]), (f"alert-{guid}", f"alert-{guid}"))),
+        ("not the other Logic App's", lambda run, guid=split_guid: True if all(f"alert-{other}" != run.gave("Compose_-_Correlation_id") for other in SPLIT if other != guid) else "it is the other alert's"),
+        ("the title names its Logic App", lambda run, workflow=split_workflow: same(run.body("Workflow_-_Open_alert_ticket_servicenow")["ticket"]["title"], f"Azure Monitor alert: A Logic App run failed (Workflow: {workflow})")),
+        ("a fact names it", lambda run, workflow=split_workflow: same([fact for fact in run.body("Workflow_-_Open_alert_ticket_servicenow")["ticket"]["facts"] if fact["name"] == "Workflow"], [{"name": "Workflow", "value": workflow}])),
+    ])
+
+# An alert whose rule splits by nothing carries no dimensions: the key left out, null as a simple log
+# alert gives it, or an empty list. Its ticket is as it would be without them.
+for how in ("left out", "null", "an empty list"):
+    scenario(f"an alert with no dimensions ({how}): its ticket is titled by the alert rule alone, with the facts every alert's ticket has", "intake", without_dimensions(how), OPENED, "Succeeded", [
+        ("title", lambda run: same(run.body("Workflow_-_Open_alert_ticket_servicenow")["ticket"]["title"], "Azure Monitor alert: A Logic App run failed")),
+        ("facts", lambda run: same([fact["name"] for fact in run.body("Workflow_-_Open_alert_ticket_servicenow")["ticket"]["facts"]], ALERT_FACTS)),
+        ("no fault", lambda run: same(run.gave("Compose_-_Run_result"), "ok")),
+    ])
 
 # Sync and the sweep work from Microsoft Sentinel's incidents and the ledger, and never search a
 # ticket table. A ticket intake raises has no incident, no ledger row and no incident table row, so
@@ -1917,75 +2706,60 @@ scenario("a ticket intake raises is the ticket system's alone: no ledger row, no
     ("nothing in it can reach the ledger, the incident table or Sentinel", lambda run: True if not kinds("intake") & {"Http", "ApiConnection", "ApiConnectionWebhook"} else f"it has {kinds('intake')}"),
 ])
 
-scenario("a resolved alert: its ticket is found and closed, saying when Azure Monitor resolved it", "intake", alert("Resolved", resolvedDateTime="2026-01-10T00:00:00.0000000Z"),
-    {"Workflow_-_Open_alert_ticket_servicenow": ok(200, FOUND), "Workflow_-_Close_alert_ticket_servicenow": ok(200, CLOSED)}, "Succeeded", [
+# A resolved alert's ticket is never closed by intake: an alert resolves when its condition stops,
+# which does not mean its cause was dealt with. Intake finds the ticket the way it always has, with an
+# open, and adds one note saying the alert resolved and when, for a person to close it.
+scenario("a resolved alert: its ticket is found, and given one note saying Azure Monitor resolved it and when, and that it is left open for a person to close", "intake",
+    alert("Resolved", resolvedDateTime="2026-01-10T00:00:00.0000000Z"),
+    {"Workflow_-_Open_alert_ticket_servicenow": ok(200, FOUND), "Workflow_-_Note_alert_resolved_servicenow": ok(200, FOUND)}, "Succeeded", [
     ("the ticket is found first", lambda run: same(run.body("Workflow_-_Open_alert_ticket_servicenow")["operation"], "open")),
-    ("close", lambda run: same(run.body("Workflow_-_Close_alert_ticket_servicenow"),
-        {"operation": "close", "correlationId": ALERT_CID, "destination": "", "ticketId": "9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b", "resolution": "Azure Monitor resolved the alert at 2026-01-10T00:00:00.0000000Z (UTC)."})),
-    ("a failed close is asked again as the open is", lambda run: same(run.sent("Workflow_-_Close_alert_ticket_servicenow").get("retryPolicy"), ALERT_TRIES)),
-    ("the close happened, so nothing more is said", lambda run: same((idle(run, "Workflow_-_Note_alert_resolved_servicenow"), idle(run, "Set_variable_-_Close_not_done")), (True, True))),
+    ("the note", lambda run: same(run.body("Workflow_-_Note_alert_resolved_servicenow"), {
+        "operation": "note", "correlationId": ALERT_CID, "destination": "", "ticketId": "9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b",
+        "note": "Azure Monitor resolved the alert at 2026-01-10T00:00:00.0000000Z (UTC)." + LEFT_OPEN})),
+    ("it never asks for a closed ticket to be carried on in a new one", lambda run: True if "carryOnIfClosed" not in run.body("Workflow_-_Note_alert_resolved_servicenow") else "it does"),
+    ("the note is asked once, so it is never written twice", lambda run: same(run.sent("Workflow_-_Note_alert_resolved_servicenow").get("retryPolicy"), {"type": "none"})),
+    ("its two calls are the open and the note: no close", lambda run: same(called(run), ["Workflow_-_Note_alert_resolved_servicenow", "Workflow_-_Open_alert_ticket_servicenow"])),
     ("no fault", lambda run: same(run.gave("Compose_-_Run_result"), "ok")),
 ])
 
-# Nothing asks again for an alert once its run ends, so a close that did not happen has to be said
-# where people will see it: on the ticket when the ticket system refused, and in the failed run.
-scenario("a resolved alert whose ticket the ticket system will not close: the ticket is told the alert resolved, and the run fails", "intake",
-    alert("Resolved", resolvedDateTime="2026-01-10T00:00:00.0000000Z"),
-    {"Workflow_-_Open_alert_ticket_servicenow": ok(200, FOUND), "Workflow_-_Close_alert_ticket_servicenow": refused(409, NOT_CLOSED), "Workflow_-_Note_alert_resolved_servicenow": ok(200, FOUND)}, "Failed", [
-    ("the note", lambda run: same(run.body("Workflow_-_Note_alert_resolved_servicenow"), {
-        "operation": "note", "correlationId": ALERT_CID, "destination": "", "ticketId": "9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b",
-        "note": "Azure Monitor resolved the alert at 2026-01-10T00:00:00.0000000Z (UTC). This ticket was left open, because the ticket system refused to close it. "
-                "Close it by hand once what holds it open is dealt with. What the ticket system said: " + NOT_CLOSED["error"]["message"]})),
-    ("the note is asked once", lambda run: same(run.sent("Workflow_-_Note_alert_resolved_servicenow").get("retryPolicy"), {"type": "none"})),
-    ("the fault names the ticket", lambda run: starts(run.sent("Set_variable_-_Close_not_done")["value"], "Azure Monitor resolved the alert, and its ticket SIR0010042 could not be closed (409): ")),
-    ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "Workflow_-_Close_alert_ticket_servicenow failed (409): ")),
+scenario("intake can never close a ticket of its own accord: an alert's calls only open and note, and only a caller's ticket request can ask for a close", "intake", alert(), OPENED, "Succeeded", [
+    ("each call and its operation", lambda run: same(operations("intake"), {
+        "Workflow_-_Ticket_jira": "the caller's", "Workflow_-_Ticket_servicenow": "the caller's",
+        "Workflow_-_Open_alert_ticket_jira": "open", "Workflow_-_Open_alert_ticket_servicenow": "open",
+        "Workflow_-_Note_alert_resolved_jira": "note", "Workflow_-_Note_alert_resolved_servicenow": "note"})),
+])
+
+scenario("an alert that resolved before it had a ticket: one is opened for the record, given the note, and left open", "intake", alert("Resolved"),
+    {"Workflow_-_Open_alert_ticket_servicenow": ok(200, TICKET), "Workflow_-_Note_alert_resolved_servicenow": ok(200, FOUND)}, "Succeeded", [
+    ("opened", lambda run: same(run.body("Workflow_-_Open_alert_ticket_servicenow")["operation"], "open")),
+    ("a log search alert gives no time it resolved, so the note says when intake was told, and why the ticket is new", lambda run: same(run.body("Workflow_-_Note_alert_resolved_servicenow")["note"],
+        f"Azure Monitor told intake at {NOW_WRITTEN} (UTC) that the alert had resolved, and gave no time of its own." + LEFT_OPEN
+        + " Intake had no ticket for this alert until it resolved, so this one was raised then, for the record.")),
+    ("its two calls are the open and the note: no close", lambda run: same(called(run), ["Workflow_-_Note_alert_resolved_servicenow", "Workflow_-_Open_alert_ticket_servicenow"])),
+    ("no fault", lambda run: same(run.gave("Compose_-_Run_result"), "ok")),
+])
+
+scenario("a resolved alert whose note cannot be written: the run fails, naming the note, so the failure is heard of", "intake", alert("Resolved"),
+    {"Workflow_-_Open_alert_ticket_servicenow": ok(200, FOUND), "Workflow_-_Note_alert_resolved_servicenow": refused(502, {"error": {"code": "TicketFailed", "message": "HTTP_-_Add_note failed (503)"}})}, "Failed", [
+    ("not asked again", lambda run: same(run.sent("Workflow_-_Note_alert_resolved_servicenow").get("retryPolicy"), {"type": "none"})),
+    ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "Workflow_-_Note_alert_resolved_servicenow failed (502): ")),
     ("the run's error", lambda run: same(run.sent("Terminate_-_Run_failed")["runError"]["code"], "IntakeFailed")),
 ], exit=True)
 
-scenario("a resolved alert whose close cannot be made at all: no note is tried, and the run fails", "intake", alert("Resolved"),
-    {"Workflow_-_Open_alert_ticket_servicenow": ok(200, FOUND), "Workflow_-_Close_alert_ticket_servicenow": refused(502, {"error": {"code": "TicketFailed", "message": "HTTP_-_Close_ticket failed (503)"}})}, "Failed", [
-    ("no note", lambda run: idle(run, "Workflow_-_Note_alert_resolved_servicenow")),
-    ("the fault", lambda run: starts(run.sent("Set_variable_-_Close_not_done")["value"], "Azure Monitor resolved the alert, and its ticket SIR0010042 could not be closed (502): ")),
-    ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "Workflow_-_Close_alert_ticket_servicenow failed (502): ")),
-], exit=True)
-
-scenario("a resolved alert whose close is never answered: a 502 stands in for the answer, no note is tried, and the run fails", "intake", alert("Resolved"),
-    {"Workflow_-_Open_alert_ticket_servicenow": ok(200, FOUND), "Workflow_-_Close_alert_ticket_servicenow": {"status": "TimedOut", "code": "ActionTimedOut"}}, "Failed", [
-    ("no note", lambda run: idle(run, "Workflow_-_Note_alert_resolved_servicenow")),
-    ("the fault", lambda run: (starts(run.sent("Set_variable_-_Close_not_done")["value"], "Azure Monitor resolved the alert, and its ticket SIR0010042 could not be closed (502): ") is True
-                               and holds(run.sent("Set_variable_-_Close_not_done")["value"], "The ticket Logic App did not answer."))),
-    ("failed", lambda run: same(run.gave("Compose_-_Run_result"), "failed")),
-], exit=True)
-
-scenario("a refused close whose note cannot be written either: the run still fails", "intake", alert("Resolved"),
-    {"Workflow_-_Open_alert_ticket_servicenow": ok(200, FOUND), "Workflow_-_Close_alert_ticket_servicenow": refused(409, NOT_CLOSED),
-     "Workflow_-_Note_alert_resolved_servicenow": refused(502, {"error": {"code": "TicketFailed", "message": "HTTP_-_Add_note failed (503)"}})}, "Failed", [
-    ("the fault is still handed on", lambda run: starts(run.sent("Set_variable_-_Close_not_done")["value"], "Azure Monitor resolved the alert, and its ticket SIR0010042 could not be closed (409): ")),
-    ("a log search alert gives no time it resolved", lambda run: starts(run.body("Workflow_-_Note_alert_resolved_servicenow")["note"], "Azure Monitor resolved the alert. This ticket was left open")),
-    ("failed", lambda run: same(run.gave("Compose_-_Run_result"), "failed")),
-], exit=True)
-
-scenario("a resolved alert in Jira whose issue will not close: the note goes to Jira's ticket Logic App, under the destination's name", "intake",
+scenario("a resolved alert in Jira: the note goes to Jira's ticket Logic App, under the destination's name", "intake",
     alert("Resolved", destination="service-desk"),
-    {"Workflow_-_Open_alert_ticket_jira": ok(200, {**ISSUE, "created": False}),
-     "Workflow_-_Close_alert_ticket_jira": refused(409, {"error": {"code": "TicketNotClosed", "message": "Jira refused to close SOC-7 (400): resolution: Resolution is required."}}),
-     "Workflow_-_Note_alert_resolved_jira": ok(200, {**ISSUE, "created": False})}, "Failed", [
-    ("the close names the issue", lambda run: same((run.body("Workflow_-_Close_alert_ticket_jira")["ticketId"], run.sent("Workflow_-_Close_alert_ticket_jira").get("retryPolicy")), ("10042", ALERT_TRIES))),
-    ("the note", lambda run: same({key: run.body("Workflow_-_Note_alert_resolved_jira")[key] for key in ("operation", "destination", "ticketId")}, {"operation": "note", "destination": "service-desk", "ticketId": "10042"})),
-    ("what Jira said is in it", lambda run: holds(run.body("Workflow_-_Note_alert_resolved_jira")["note"], "What the ticket system said: Jira refused to close SOC-7 (400): resolution: Resolution is required.")),
-    ("ServiceNow is not called", lambda run: same((idle(run, "Workflow_-_Close_alert_ticket_servicenow"), idle(run, "Workflow_-_Note_alert_resolved_servicenow")), (True, True))),
-    ("the fault names the issue", lambda run: starts(run.sent("Set_variable_-_Close_not_done")["value"], "Azure Monitor resolved the alert, and its ticket SOC-7 could not be closed (409): ")),
-], exit=True)
-
-scenario("an alert that resolved before it had a ticket: one is opened and closed, so there is a record", "intake", alert("Resolved"),
-    {"Workflow_-_Open_alert_ticket_servicenow": ok(200, TICKET), "Workflow_-_Close_alert_ticket_servicenow": ok(200, CLOSED)}, "Succeeded", [
-    ("closed", lambda run: same(run.body("Workflow_-_Close_alert_ticket_servicenow")["ticketId"], "9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b")),
-    ("a log search alert gives no time it resolved", lambda run: same(run.body("Workflow_-_Close_alert_ticket_servicenow")["resolution"], "Azure Monitor resolved the alert.")),
+    {"Workflow_-_Open_alert_ticket_jira": ok(200, {**ISSUE, "created": False}), "Workflow_-_Note_alert_resolved_jira": ok(200, {**ISSUE, "created": False})}, "Succeeded", [
+    ("the note", lambda run: same({key: run.body("Workflow_-_Note_alert_resolved_jira")[key] for key in ("operation", "correlationId", "destination", "ticketId")},
+        {"operation": "note", "correlationId": ALERT_CID, "destination": "service-desk", "ticketId": "10042"})),
+    ("left open", lambda run: holds(run.body("Workflow_-_Note_alert_resolved_jira")["note"], LEFT_OPEN.strip())),
+    ("ServiceNow is not called", lambda run: same((idle(run, "Workflow_-_Open_alert_ticket_servicenow"), idle(run, "Workflow_-_Note_alert_resolved_servicenow")), (True, True))),
+    ("no fault", lambda run: same(run.gave("Compose_-_Run_result"), "ok")),
 ])
 
-scenario("a resolved alert whose ticket is closed already: it is left as whoever closed it left it", "intake", alert("Resolved"),
+scenario("a resolved alert whose ticket is closed already: it is left as whoever closed it left it, with no note", "intake", alert("Resolved"),
     {"Workflow_-_Open_alert_ticket_servicenow": ok(200, CLOSED)}, "Succeeded", [
-    ("no close", lambda run: idle(run, "Workflow_-_Close_alert_ticket_servicenow")),
+    ("no note", lambda run: idle(run, "Workflow_-_Note_alert_resolved_servicenow")),
+    ("its one call is the open", lambda run: same(called(run), ["Workflow_-_Open_alert_ticket_servicenow"])),
 ])
 
 scenario("an alert naming a destination: raised by the ticket Logic App of that destination's system, which is given the name", "intake", alert(destination="service-desk"),
@@ -2003,9 +2777,12 @@ scenario("an alert with no rule name, description, link or resource ids: the tic
          "sourceUrl": "https://portal.azure.com/#blade/Microsoft_Azure_Monitoring/AlertDetailsTemplateBlade/alertId/" + ALERT_ID.replace("/", "%2F"), "sections": []})),
 ])
 
-scenario("a log search alert of the earlier kind: its own link is used", "intake",
-    alert(monitoringService="Log Analytics", context={"LinkToSearchResults": "https://portal.azure.com/#v1/all", "LinkToFilteredSearchResultsUI": "https://portal.azure.com/#v1/filtered"}), OPENED, "Succeeded", [
+scenario("a log search alert of the earlier kind: its own link is used, and its dimensions, which it gives beside its other fields, name it", "intake",
+    alert(monitoringService="Log Analytics", context={"LinkToSearchResults": "https://portal.azure.com/#v1/all", "LinkToFilteredSearchResultsUI": "https://portal.azure.com/#v1/filtered",
+                                                      "Dimensions": [{"name": "Computer", "value": "web01"}]}), OPENED, "Succeeded", [
     ("link", lambda run: same(run.body("Workflow_-_Open_alert_ticket_servicenow")["ticket"]["sourceUrl"], "https://portal.azure.com/#v1/filtered")),
+    ("title", lambda run: same(run.body("Workflow_-_Open_alert_ticket_servicenow")["ticket"]["title"], "Azure Monitor alert: A Logic App run failed (Computer: web01)")),
+    ("a fact names it", lambda run: same([fact for fact in run.body("Workflow_-_Open_alert_ticket_servicenow")["ticket"]["facts"] if fact["name"] == "Computer"], [{"name": "Computer", "value": "web01"}])),
 ])
 
 scenario("with Jira for new tickets: an alert naming no destination is raised through Jira's ticket Logic App, and a failed open is never asked again at once", "jira-intake", alert(),
@@ -2022,15 +2799,15 @@ scenario("an alert naming a destination this deployment does not have: answered,
     ("the run's error", lambda run: same(run.sent("Terminate_-_Run_failed")["runError"]["code"], "IntakeFailed")),
 ], exit=True)
 
-scenario("the ticket Logic App cannot open an alert's ticket: the run fails, and nothing is closed", "intake", alert("Resolved"),
+scenario("the ticket Logic App cannot open a resolved alert's ticket: the run fails, and no note is tried", "intake", alert("Resolved"),
     {"Workflow_-_Open_alert_ticket_servicenow": refused(502, {"error": {"code": "TicketFailed", "message": "HTTP_-_Create_ticket failed (403)"}})}, "Failed", [
-    ("no close", lambda run: idle(run, "Workflow_-_Close_alert_ticket_servicenow")),
+    ("no note", lambda run: idle(run, "Workflow_-_Note_alert_resolved_servicenow")),
     ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "Workflow_-_Open_alert_ticket_servicenow failed (502): ")),
 ], exit=True)
 
-scenario("the ticket Logic App answers without a ticket id: the run fails, with nothing to close", "intake", alert("Resolved"),
+scenario("the ticket Logic App answers without a ticket id: the run fails, with no ticket to note", "intake", alert("Resolved"),
     {"Workflow_-_Open_alert_ticket_servicenow": ok(200, {**TICKET, "ticketId": ""})}, "Failed", [
-    ("no close", lambda run: idle(run, "Workflow_-_Close_alert_ticket_servicenow")),
+    ("no note", lambda run: idle(run, "Workflow_-_Note_alert_resolved_servicenow")),
     ("what failed", lambda run: same(run.gave("Compose_-_Failure_detail"), "The ticket Logic App answered without a ticket id, so the alert's ticket cannot be found again")),
 ], exit=True)
 
@@ -2051,6 +2828,36 @@ scenario("a ticket request naming a destination: a note sent to the ticket Logic
     ("passed as it came", lambda run: same(run.body("Workflow_-_Ticket_jira"), {"operation": "note", "correlationId": "change-4471", "destination": "service-desk", "ticketId": "10042", "note": "The disk was cleared."})),
     ("ServiceNow is not called", lambda run: idle(run, "Workflow_-_Ticket_servicenow")),
     ("answer", lambda run: same((run.sent("Response_-_Answer")["statusCode"], run.body("Response_-_Answer")["ticketNumber"]), (200, "SOC-7"))),
+])
+
+# A caller may ask for a note on a closed ticket to carry the ticket on in a new one, and the ticket
+# Logic App's answer may name the closed ticket a new one continues, say it reopened a closed ticket,
+# or say what the ticket system said when it would not close one. Intake passes the request on as it
+# came and gives the caller the answer whole, so it carries each of them, when the ticket Logic App
+# gives it, without knowing any of them.
+CARRIED_ON_ANSWER = {**TICKET, "ticketId": "a1b2a1b2a1b2a1b2a1b2a1b2a1b2a1b2", "ticketNumber": "SIR0010050", "continues": "SIR0010042"}
+scenario("a caller's note that asks for a closed ticket to be carried on: passed on as it came, and the answer naming the ticket it continues given back whole", "intake",
+    {"operation": "note", "correlationId": "change-4471", "ticketId": "9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b", "note": "The disk filled again.", "carryOnIfClosed": True},
+    {"Workflow_-_Ticket_servicenow": ok(200, CARRIED_ON_ANSWER)}, "Succeeded", [
+    ("passed on as it came", lambda run: same(run.body("Workflow_-_Ticket_servicenow")["carryOnIfClosed"], True)),
+    ("the answer, whole", lambda run: same((run.sent("Response_-_Answer")["statusCode"], run.body("Response_-_Answer")), (200, CARRIED_ON_ANSWER))),
+    ("no fault", lambda run: same(run.gave("Compose_-_Run_result"), "ok")),
+])
+
+REOPENED_ANSWER = {**TICKET, "created": False, "reopened": True}
+scenario("a caller's reopen the ticket Logic App answers saying it reopened the closed ticket: the answer, reopened and all, given back whole", "intake",
+    {"operation": "reopen", "correlationId": "change-4471", "ticketId": "9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b", "note": "The disk filled again."},
+    {"Workflow_-_Ticket_servicenow": ok(200, REOPENED_ANSWER)}, "Succeeded", [
+    ("the answer, whole", lambda run: same((run.sent("Response_-_Answer")["statusCode"], run.body("Response_-_Answer")), (200, REOPENED_ANSWER))),
+    ("no fault", lambda run: same(run.gave("Compose_-_Run_result"), "ok")),
+])
+
+KEPT_OPEN_ANSWER = {**TICKET, "created": False, "refused": "Operation against file 'sn_si_incident' was aborted by Business Rule 'Abort close with open tasks'."}
+scenario("a caller's close the ticket system refuses, answered 200 with the ticket open and what the ticket system said: given back whole, and the run ends as a check that worked", "intake",
+    {"operation": "close", "correlationId": "change-4471", "ticketId": "9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b", "resolution": "Done."},
+    {"Workflow_-_Ticket_servicenow": ok(200, KEPT_OPEN_ANSWER)}, "Succeeded", [
+    ("the answer, whole", lambda run: same((run.sent("Response_-_Answer")["statusCode"], run.body("Response_-_Answer")), (200, KEPT_OPEN_ANSWER))),
+    ("no fault", lambda run: same(run.gave("Compose_-_Run_result"), "ok")),
 ])
 
 scenario("a ticket request naming a destination this deployment does not have: refused with a 400 before anything is called, and the run ends as a check that worked", "intake",
@@ -2133,6 +2940,7 @@ refusal("an alert with no id", "intake", {"schemaId": "azureMonitorCommonAlertSc
 refusal("a body that is neither a ticket request nor an alert", "intake", {"hello": "world"})
 refusal("an operation the contract does not have", "ticket-servicenow", {"operation": "delete", "correlationId": "change-4471"})
 refusal("a request with no correlation id", "ticket-servicenow", {"operation": "open", "ticket": {"title": "Disk full on db01"}})
+refusal("a note that asks to be carried on with something other than true or false", "ticket-servicenow", {"operation": "note", "correlationId": "change-4471", "ticketId": "9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b", "carryOnIfClosed": "yes"})
 refusal("a note that is not text", "ticket-servicenow", {"operation": "note", "correlationId": "change-4471", "ticketId": "9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b", "note": {"text": "x"}})
 refusal("an envelope with no row version", "responder-identity", {key: value for key, value in ENVELOPE.items() if key != "ledgerEtag"})
 refusal("an envelope with an empty row version", "responder-identity", {**ENVELOPE, "ledgerEtag": ""})

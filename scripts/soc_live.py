@@ -23,11 +23,11 @@ and never print a token.
   soc_live.py alert [--timeout-minutes 15]
       Have the health action group send its test alert to the intake Logic App, as Azure Monitor
       sends a log search alert, and wait for intake to find or raise its ticket. Azure gives every
-      test alert the same id, so once an earlier run has closed that ticket, send intake the same
-      alert under a new id, which raises a real ticket. Then send intake the alert resolved, as Azure
-      Monitor does when an alert clears, and wait for the ticket to close. Only intake is sent the
-      test alert: the action group's email addresses are not. Exits 1 if a step fails or does not
-      happen in time.
+      test alert the same id, so once someone has closed that ticket, send intake the same alert
+      under a new id, which raises a real ticket. Then send intake the alert resolved, as Azure
+      Monitor does when an alert clears, and wait for intake's note on the ticket, which it leaves
+      open for a person to close. Only intake is sent the test alert: the action group's email
+      addresses are not. Exits 1 if a step fails or does not happen in time.
 
 Each takes --environment (default: TF_WORKSPACE, else dev); `just` passes its workspace. The
 recipes are `just incident-raise`, `just incident-close`, `just incident-trace`, `just e2e`,
@@ -517,18 +517,19 @@ def alert_raised(sentinel, tracking):
     return intakes[0], ticket
 
 
-def alert_closed(sentinel, tracking, before):
-    """What the ticket Logic App answered to the close, once the runs the resolved alert started have
-    all finished; else None."""
+def alert_noted(sentinel, tracking, before):
+    """What the ticket Logic App answered to the note intake adds when an alert resolves, once the
+    runs the resolved alert started have all finished; else None. Intake never closes an alert's
+    ticket: the note says the alert resolved, and the ticket is left for a person to close."""
     runs = [run for run in sentinel.runs(tracking) if run["id"] not in before]
     if broken(runs):
-        raise Failed(f"{describe(broken(runs)[0])}, so the ticket was not closed.")
+        raise Failed(f"{describe(broken(runs)[0])}, so the ticket was not told the alert resolved.")
     intakes = [run for run in runs if run["workflow"] == "intake"]
     if not intakes or not all(run["status"] in FINAL for run in runs):
         return None
-    answer = sentinel.step_answer("intake", intakes[0]["id"], "Workflow_-_Close_alert_ticket_")
+    answer = sentinel.step_answer("intake", intakes[0]["id"], "Workflow_-_Note_alert_resolved_")
     if answer is None:
-        raise Failed(f"intake's run {intakes[0]['id']} for the resolved alert finished without closing the ticket.")
+        raise Failed(f"intake's run {intakes[0]['id']} for the resolved alert finished without noting on the ticket that the alert resolved.")
     return answer
 
 
@@ -568,13 +569,14 @@ def alert_e2e(sentinel, arguments, out=print, sleep=None):
         raise Failed(f"intake's run {run['id']} was not called with an alert in the common alert schema.")
     delivered = None
     if ticket.get("state") == "closed":
-        # Azure gives every test alert the same id, so intake keeps one ticket for all of them, and an
-        # earlier run closed it. The action group's alert has proved it reaches intake; the same alert
-        # under a new id proves the open and the close.
+        # Azure gives every test alert the same id, so intake keeps one ticket for all of them, and
+        # someone has closed it since an earlier run. Intake leaves a closed ticket as it is, so the
+        # action group's alert has proved it reaches intake, and the same alert under a new id proves
+        # the open and the note.
         delivered = number
         alert, tracking = renamed(alert)
         out(
-            f"Ticket {number} was closed by an earlier run: Azure gives every test alert the same id. "
+            f"Ticket {number} has been closed since an earlier run: Azure gives every test alert the same id. "
             f"Sending intake the same alert under a new id, {tracking}..."
         )
         sentinel.azure.signed("POST", receiver["callbackUrl"], "send intake the alert under a new id", alert)
@@ -586,15 +588,15 @@ def alert_e2e(sentinel, arguments, out=print, sleep=None):
     alert["data"]["essentials"].update(monitorCondition="Resolved", resolvedDateTime=f"{utc()}Z")
     before = {found["id"] for found in sentinel.runs(tracking)}
     sentinel.azure.signed("POST", receiver["callbackUrl"], "send intake the resolved alert", alert)
-    out("Sent intake the alert resolved, as Azure Monitor does when an alert clears. Waiting for the ticket to close...")
-    closed_ticket = wait_for(lambda: alert_closed(sentinel, tracking, before), arguments.timeout_minutes, f"ticket {number} to close", sleep=sleep)
-    if closed_ticket.get("state") != "closed":
-        raise Failed(f"The ticket Logic App answered the close of ticket {number} with the ticket {closed_ticket.get('state') or 'in no state'}.")
-    out(f"Ticket {closed_ticket.get('ticketNumber', number)} is closed.")
+    out("Sent intake the alert resolved, as Azure Monitor does when an alert clears. Waiting for intake's note on the ticket...")
+    noted = wait_for(lambda: alert_noted(sentinel, tracking, before), arguments.timeout_minutes, f"the note on ticket {number}", sleep=sleep)
+    if noted.get("state") != "open":
+        raise Failed(f"The ticket Logic App answered the note on ticket {number} with the ticket {noted.get('state') or 'in no state'}: intake leaves an alert's ticket open.")
+    out(f"Ticket {noted.get('ticketNumber', number)} has the note that the alert resolved, and is open for a person to close.")
     if delivered:
-        out(f"PASS: the test alert reached intake, which found ticket {delivered}; the alert under a new id raised ticket {number}, and resolving it closed it.")
+        out(f"PASS: the test alert reached intake, which found ticket {delivered}; the alert under a new id raised ticket {number}, and resolving it added the note and left the ticket open.")
     else:
-        out(f"PASS: the test alert raised ticket {number}, and resolving the alert closed it.")
+        out(f"PASS: the test alert {'raised' if ticket.get('created') else 'found'} ticket {number}, and resolving the alert added the note and left the ticket open.")
 
 
 def describe(run):
@@ -765,7 +767,7 @@ def parse(argv):
     proving = commands.add_parser("e2e", help="raise a test incident, wait for its ticket, close it, wait for the ticket to close")
     test_incident_options(proving)
 
-    alerting = commands.add_parser("alert", help="send the health action group's test alert to intake, and once its ticket is closed the same alert under a new id; resolve it and wait for the ticket to close")
+    alerting = commands.add_parser("alert", help="send the health action group's test alert to intake, and once its ticket is closed the same alert under a new id; resolve it and wait for intake's note on the ticket")
     alerting.add_argument("--timeout-minutes", type=int, default=15, help="how long to wait for each step (default: 15)")
 
     querying = commands.add_parser("query", help="run a KQL file in the workspace (reads only)")

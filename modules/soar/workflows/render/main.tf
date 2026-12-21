@@ -47,6 +47,7 @@ module "workflows" {
       priority     = 5
       title_prefix = "Confidential: "
       destination  = "confidential"
+      confidential = true
       products = [
         "Microsoft Data Loss Prevention",
         "Microsoft Purview Data Loss Prevention",

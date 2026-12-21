@@ -197,10 +197,10 @@ says so: its detail begins "The ticket already existed for this correlation id".
 
 | Asked to | What happens in Jira |
 | --- | --- |
-| `open` | The project is searched for an issue whose `socIncident` property carries the correlation id, oldest first. If there is one, the app answers with it and creates nothing. Otherwise it creates an issue: the ticket's title as the summary (one line, 255 characters at most), a description built from the ticket, the priority mapped from the severity, the labels, and the correlation id, set as an issue property in the same request. |
-| `note` | The note is added as a comment. |
-| `close` | The issue is moved with one workflow transition, then the resolution is added as a comment. An issue that is already closed is left as it is, with no comment. |
-| `reopen` | A closed issue is moved back with one workflow transition, then the note is added as a comment. An issue that is already open is left as it is, with no comment. |
+| `open` | The project is searched for the issues whose `socIncident` property carries the correlation id. If there is one, the app answers with it and creates nothing: the oldest that is still open, or with none open, the oldest. Otherwise it creates an issue: the ticket's title as the summary (one line, 255 characters at most), a description built from the ticket, the priority mapped from the severity, the labels, and the correlation id, set as an issue property in the same request. |
+| `note` | The note is added as a comment, whatever state the issue is in. With `carryOnIfClosed`, which `sync` sends while the incident is open, an issue someone has closed is brought back first, as a reopen brings one back. |
+| `close` | The issue is moved with one workflow transition, then the resolution is added as a comment. An issue that is already closed is left as it is, with no comment. A move Jira will not make leaves the issue open, and the answer says why. |
+| `reopen` | A closed issue is moved back with one workflow transition, then the note is added as a comment. An issue that is already open is left as it is, with no comment. A move Jira will not make carries the incident on in a new issue. |
 
 - **The correlation id is on the issue.** It is the issue property `socIncident`, with one value,
   `correlationId`. The app's manifest asks Jira to index it, which is what lets the app find the
@@ -214,6 +214,26 @@ says so: its detail begins "The ticket already existed for this correlation id".
   one into `jira_reopen_status`.
 - **The move comes first and the comment second.** If the workflow refuses the move, the issue is
   not left with a comment saying it was closed.
+- **A close Jira will not make is an answer, not a failure.** The workflow may offer no transition
+  to a closed status from where the issue stands, or Jira may refuse the transition: a validator, a
+  field its screen requires, or a permission the app lacks (a 400, 403 or 422 from Jira). The app
+  answers 200 with the issue still `open` and the reason in `refused`, naming the statuses the
+  workflow does offer. `sync` adds one comment to the issue saying the incident is closed and why
+  the issue could not be, writes a `held` row, and the sweep asks again later; nothing fails and
+  no alert fires. Name a status in `jira_close_status`, give the close a resolution with
+  `jira_close_resolution`, or add the transition to the workflow, and the next try closes it.
+- **A closed issue the incident still needs is carried on.** An incident reopened in Microsoft
+  Sentinel, or an issue someone closed in Jira while its incident was open, needs an open issue
+  again. The app moves the closed issue back, and comments why. Where the workflow offers no way
+  back, or Jira refuses it, the app raises a new issue in the same project: the closed issue's
+  summary and priority, a description that names the closed issue, links to it, says why it was
+  not reopened and repeats what it said, the same labels and the same correlation id. The closed
+  issue is given a comment pointing to the new one, the note lands on the new one, and the answer
+  names the issue it continues (`continues`). Before it creates one it looks for an open issue
+  that already carries the correlation id, so asking twice never makes two. Of a description it
+  copies the text, headings, lists, links and plain emphasis; anything else, such as an attachment
+  or a mention, is copied as its text alone, and a copy Jira will not accept is left out, so the
+  new issue is raised either way.
 - **Descriptions and comments are Atlassian Document Format.** A description holds the summary, the
   facts that have a value, each section under its own heading, and a link back to the incident. It
   is cut at 30,000 characters, short of Jira's limit, with a line saying so, and the link is never
@@ -254,10 +274,11 @@ every caller 503 `NotConfigured`.
 
 A refused call fails the run. `ticket-jira` answers its caller 502 `TicketFailed`, with a message
 that starts with the action that failed and the status it got, such as
-`HTTP_-_Open_ticket failed (409):`, followed by what the app said. So the reason is in the run
+`HTTP_-_Ask_once failed (403):`, followed by what the app said. So the reason is in the run
 history, in the `failed` row in `SocIncidents_CL` and in a comment on the incident. The app's own
 log has a line for every request: the operation, the correlation id, the issue and the caller's
-object id, or the refusal and its reason. It never holds a token.
+object id, and whether the issue was reopened, carried on or kept open by Jira; or the refusal and
+its reason. It never holds a token.
 
 ```sh
 forge logs -e production
@@ -274,18 +295,21 @@ forge logs -e production
 | 400 `InvalidRequest` | The request is not one the app answers, and the message names the part: `jira_project` is not a project key, or a note, close or reopen came without the issue's id. |
 | 404 `TicketNotFound` | Jira has no such issue, or the app may not see it: the issue was deleted, or its project or security level keeps the app out. |
 | 409 `TicketMismatch` | The issue does not carry this incident's correlation id, so the app left it alone. The ledger's ticket id points at an issue the app did not open for this incident. |
-| 409 `NoTransition` | The workflow offers no transition from where the issue stands to a closed status, or to an open one for a reopen. The message lists the statuses it does offer. Name one in `jira_close_status` or `jira_reopen_status`, or add the transition to the workflow. |
-| 409 `TicketNotClosed`, `TicketNotReopened` | Jira refused the move itself, and the message carries its status and reason: a transition that asks for a resolution (`jira_close_resolution`), a validator, or a permission the app does not have in the project. Asking again cannot help until someone changes that, so no caller asks again at once: for an incident's issue the sweep does, later. |
 | 502 `JiraFailed` | Jira refused any other call or could not be reached. The message carries Jira's status and its reason, such as a field that is not on the issue type's create screen or an issue type the project does not have. |
 | 500 `Unexpected` | A fault in the app. The caller is told only that, and the app's log has the detail. |
 | 405 `MethodNotAllowed` | Something other than a POST. |
 
-`ticket-jira` gives its caller four of these as they are, with the app's code and sentence: 400
-`InvalidRequest`, 404 `TicketNotFound`, and the 409s. The first two and `TicketMismatch` are a
-request the caller got wrong, so that run of `ticket-jira` ends Succeeded; a move Jira would not
-make ends it Failed, since someone has to act. Everything else in the table is a fault of the
+`ticket-jira` gives its caller three of these as they are, with the app's code and sentence: 400
+`InvalidRequest`, 404 `TicketNotFound` and 409 `TicketMismatch`. Each is a request the caller got
+wrong, so that run of `ticket-jira` ends Succeeded. Everything else in the table is a fault of the
 deployment or an outage, and `ticket-jira` answers its caller 502 `TicketFailed` with the app's
 status and words in the message, and its run fails.
+
+A move Jira would not make is none of these: a close is answered with the issue open and why, and
+a reopen with the issue that carries the incident on. An app older than 1.1.0 answers them with a
+409 instead (`NoTransition`, `TicketNotClosed` or `TicketNotReopened`), which this `ticket-jira`
+treats as a fault and answers 502. So when the SOAR is updated, deploy the app again as well:
+`forge deploy -e production` from `apps/jira`, as in step 2.
 
 And one the app never sees:
 
@@ -300,19 +324,25 @@ And one the app never sees:
   second issue. Neither `ticket-jira` nor the responder that calls it repeats a failed open. The
   incident is picked up again by the dispatcher once its claim has gone quiet
   (`claim_stale_minutes`, 15 by default) or by the sweep (`sweep.grace_minutes`, 20 by default), and
-  by then the search has caught up. `note`, `close` and `reopen` are safe to repeat, so
-  `ticket-jira` tries each three times, ten seconds apart; `sync` asks `ticket-jira` once. Intake
-  has nothing to pick an alert up again, so for an alert's ticket it asks again itself, twice more
-  and ten minutes apart, which is long after the search has caught up.
+  by then the search has caught up. The same holds for anything else that may create an issue: a
+  reopen, and a note sent with `carryOnIfClosed`, are asked once too. A plain `note` and a `close`
+  are safe to repeat, so `ticket-jira` tries each three times, ten seconds apart; `sync` asks
+  `ticket-jira` once. Intake
+  has nothing to pick an alert up again, so for the open of an alert's ticket it asks again itself,
+  twice more and ten minutes apart, which is long after the search has caught up.
 - **The app sets six fields on a new issue:** project, issue type, summary, description, priority
   and labels. A project whose issue type insists on another field at creation refuses the create,
   and Jira's message names the field.
 - **One transition closes, one reopens.** A workflow that needs two moves to get from where an issue
-  stands to a closed status refuses the close as `NoTransition`.
-- **An issue Jira will not reopen stays closed.** ServiceNow's closed security incident is carried on
-  in a new ticket; here the reopen is refused (`NoTransition` or `TicketNotReopened`), `sync`'s run
-  fails, and the sweep asks again later. Give the workflow a transition out of its closed statuses,
-  or name the status in `jira_reopen_status`.
+  stands to a closed status cannot be closed by the app: the issue is held open, and the answer
+  lists the statuses the workflow offers from there.
+- **An issue Jira will not reopen is carried on in a new one,** as a closed ServiceNow security
+  incident is. To have the same issue reopened instead, give the workflow a transition out of its
+  closed statuses, or name the status in `jira_reopen_status`.
+- **An issue is looked for among the first 50 that carry the incident's correlation id.** An
+  incident has one issue, and one more each time a closed one could not be reopened.
+- **Priority is set once.** An issue's priority is set from the incident's severity when the issue
+  is raised and not written again. A later change of severity is a comment.
 - **The resolution matters only where a transition asks for one.** Team-managed and company-managed
   projects both work without `jira_close_resolution`, unless the workflow's close transition has a
   screen that requires a resolution.

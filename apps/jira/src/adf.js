@@ -81,15 +81,20 @@ function blocks(writer, value) {
   return found;
 }
 
-// A link only when the address is one a browser may follow; anything else is shown as text.
-function linked(writer, address) {
-  let followable = false;
+// Whether an address is one a browser may follow.
+function followable(address) {
   try {
-    followable = ['https:', 'http:'].includes(new URL(address).protocol);
+    return ['https:', 'http:'].includes(new URL(address).protocol);
   } catch {
-    // Not an address at all, so it is shown as text.
+    // Not an address at all.
+    return false;
   }
-  return writer.text(address, followable ? [{ type: 'link', attrs: { href: address } }] : undefined);
+}
+
+// Words that link to an address, only when the address is one a browser may follow; anything else
+// is shown as text. With no words, the address itself is what is shown.
+function linked(writer, address, words = address) {
+  return writer.text(words, followable(address) ? [{ type: 'link', attrs: { href: address } }] : undefined);
 }
 
 function finish(writer, content) {
@@ -136,4 +141,104 @@ function comment(note) {
   return finish(writer, blocks(writer, note));
 }
 
-module.exports = { description, comment, TEXT_BUDGET };
+// A comment of one sentence that names another issue and links to it: the words before the issue,
+// the issue's key as the link, and a full stop.
+function pointer(words, key, address) {
+  const writer = new Writer();
+  return finish(writer, [paragraph([writer.text(words), linked(writer, address, key), writer.text('.')].filter(Boolean))]);
+}
+
+// How text may be marked in a copy. A mark that is left out only loses emphasis, and Jira takes any
+// subset of the marks it gave.
+const COPIED_MARKS = ['strong', 'em', 'code', 'strike', 'underline'];
+// How far into a document a copy looks. Jira's own documents are a few levels deep.
+const COPY_DEPTH = 12;
+
+function copiedMarks(marks) {
+  const kept = [];
+  for (const mark of Array.isArray(marks) ? marks : []) {
+    if (COPIED_MARKS.includes(mark?.type)) kept.push({ type: mark.type });
+    else if (mark?.type === 'link' && typeof mark.attrs?.href === 'string' && followable(mark.attrs.href)) {
+      kept.push({ type: 'link', attrs: { href: mark.attrs.href } });
+    }
+  }
+  return kept.length > 0 ? kept : undefined;
+}
+
+// The text of a line, copied: text with its marks, and a line break between two pieces of text. A
+// mention, an emoji, a status or a smart link is copied as the words it shows, when it has any.
+function copiedInline(writer, given) {
+  const found = [];
+  for (const node of Array.isArray(given) ? given : []) {
+    if (node === null || typeof node !== 'object') continue;
+    if (node.type === 'hardBreak') {
+      if (found.length > 0 && found[found.length - 1].type !== 'hardBreak') found.push({ type: 'hardBreak' });
+      continue;
+    }
+    const shown = node.type === 'text' ? node.text : (node.attrs?.text ?? node.attrs?.url ?? '');
+    const text = typeof shown === 'string' ? writer.text(shown, node.type === 'text' ? copiedMarks(node.marks) : undefined) : null;
+    if (text) found.push(text);
+  }
+  while (found.length > 0 && found[found.length - 1].type === 'hardBreak') found.pop();
+  return found;
+}
+
+// The blocks of a document, copied. Paragraphs, headings and lists are kept, a list as one flat
+// list of lines. Of anything else (a table, a panel, a quote, a picture) only the paragraphs and
+// lists inside it are kept, and of a block that holds text directly (a code block, a task) its
+// text as a paragraph.
+function copiedBlocks(writer, given, depth = 0) {
+  const found = [];
+  if (depth > COPY_DEPTH) return found;
+  for (const node of Array.isArray(given) ? given : []) {
+    if (node === null || typeof node !== 'object') continue;
+    const children = Array.isArray(node.content) ? node.content : [];
+
+    if (node.type === 'bulletList' || node.type === 'orderedList') {
+      const items = [];
+      for (const item of children) {
+        for (const block of copiedBlocks(writer, item?.content, depth + 1)) {
+          if (block.type === 'bulletList' || block.type === 'orderedList') {
+            for (const inner of block.content) items.push(inner.content[0].content);
+          } else if (Array.isArray(block.content) && block.content.length > 0) {
+            items.push(block.content);
+          }
+        }
+      }
+      if (items.length > 0) found.push({ ...bulletList(items), type: node.type });
+    } else if (node.type === 'heading') {
+      const inline = copiedInline(writer, children);
+      const level = Number.isInteger(node.attrs?.level) && node.attrs.level >= 1 && node.attrs.level <= 6 ? node.attrs.level : 3;
+      if (inline.length > 0) found.push({ type: 'heading', attrs: { level }, content: inline });
+    } else if (node.type === 'paragraph' || children.some((child) => child?.type === 'text')) {
+      const inline = copiedInline(writer, children);
+      if (inline.length > 0) found.push(paragraph(inline));
+    } else {
+      found.push(...copiedBlocks(writer, children, depth + 1));
+    }
+  }
+  return found;
+}
+
+// The description of an issue that carries an incident on from a closed one: a first paragraph that
+// names the closed issue, links to it and says why it was not reopened, Jira's own reason, and then
+// what the closed issue said. That is copied and not passed on as it stands: a description people
+// have edited can hold pictures, tables and mentions that belong to the issue they were added to,
+// and Jira refuses a new issue that repeats them. Only the kinds of node this app writes itself are
+// kept, and of everything else its text. The opening is written first, so it is never the part cut.
+//
+//   key      The closed issue's key.
+//   address  The closed issue's address.
+//   why      The rest of the opening sentence, after the key.
+//   refused  Why Jira would not reopen the closed issue, in a sentence.
+//   said     The closed issue's description, as Jira gave it.
+function continuation({ key, address, why, refused, said }) {
+  const writer = new Writer();
+  const content = [paragraph([writer.text('Continues '), linked(writer, address, key), writer.text(why)].filter(Boolean))];
+  const reason = writer.text(refused);
+  if (reason) content.push(paragraph([reason]));
+  if (said !== null && typeof said === 'object' && said.type === 'doc') content.push(...copiedBlocks(writer, said.content));
+  return finish(writer, content);
+}
+
+module.exports = { description, comment, pointer, continuation, TEXT_BUDGET };

@@ -64,11 +64,15 @@ function keyEndpoint(keys) {
 }
 
 // Jira, as the app's client sees it. It records every call and answers from what it was given.
-function fakeJira({ found = [], issues = [], transitions = [], refuse = {} } = {}) {
+// `refuse` names the calls Jira fails: with what the client would throw, or with a function that is
+// given the call and says what to throw, or nothing to let that one through. `created` is the issue
+// a create answers with.
+function fakeJira({ found = [], issues = [], transitions = [], refuse = {}, created = { id: '10042', key: 'SOC-7' } } = {}) {
   const calls = [];
   const record = (name, ...given) => {
     calls.push([name, ...given]);
-    if (refuse[name]) throw refuse[name];
+    const failure = typeof refuse[name] === 'function' ? refuse[name](...given) : refuse[name];
+    if (failure) throw failure;
   };
   return {
     calls,
@@ -80,7 +84,7 @@ function fakeJira({ found = [], issues = [], transitions = [], refuse = {} } = {
     },
     createIssue: async (issue) => {
       record('createIssue', issue);
-      return { id: '10042', key: 'SOC-7', self: `${SITE}/rest/api/3/issue/10042` };
+      return { ...created, self: `${SITE}/rest/api/3/issue/${created.id}` };
     },
     issue: async (id, options) => {
       record('issue', id, options);

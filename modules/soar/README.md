@@ -20,12 +20,12 @@ group of its own.
 | Logic Apps | `logic-<short>-<loc>-<env>-responder-<key>` | One for each product. Builds the ticket for an incident that product raised. |
 | Logic Apps | `logic-<short>-<loc>-<env>-ticket-<system>` | One for each ticket system given settings: `ticket-servicenow`, `ticket-jira`. The only ones that know a ticket system. |
 | Logic App | `logic-<short>-<loc>-<env>-sync` | Tells the ticket what changed on the incident, and closes or reopens it. |
-| Logic App | `logic-<short>-<loc>-<env>-sweep` | A timer. Finds incidents whose ticket is missing or out of step and sends them through the dispatcher again. |
+| Logic App | `logic-<short>-<loc>-<env>-sweep` | A timer. Finds incidents whose ticket is missing or out of step and sends them through the dispatcher again, and hands an incident someone deleted to `sync`. |
 | Logic App | `logic-<short>-<loc>-<env>-watch` | A timer. Sends a new ticket's incident through the dispatcher again a few times in its first hour or so, so the ticket is told of the alerts and entities Microsoft Sentinel adds after it opens. See [Alerts and entities that arrive later](#alerts-and-entities-that-arrive-later). |
 | Logic App | `logic-<short>-<loc>-<env>-intake` | The way in for tickets that are not for an incident: Azure Monitor alerts, through an action group, and requests from any other caller. It calls the ticket Logic Apps and nothing else. |
 | Managed identities | the `identity_name` in each ticket system's settings; the stacks name it `id-<short>-<loc>-<env>-001` | One for each ticket system given settings: what its ticket Logic App signs in to the ticket system as. It holds no Azure role, and can be assigned only in its own region and only to a Logic App. |
 | API connection | `azuresentinel` | The dispatcher's trigger. It signs in with the dispatcher's own identity. |
-| Automation rules | four | Run the dispatcher when an incident is created, when its status or its severity changes, and when an alert is added to it. |
+| Automation rules | two | Run the dispatcher when an incident is created, and when its status, its severity or its owner changes or an alert is added to it. |
 | Role assignments | | Each Logic App's own identity is given what that Logic App does, at the narrowest scope that holds it. |
 
 All are Consumption Logic Apps, billed for each action that runs. While no incident arrives only
@@ -55,11 +55,13 @@ the sweep's and watch's timers run: see [Cost](#cost).
 4. The ticket Logic App looks for a ticket that already carries the incident's correlation id, and
    creates one only when there is none.
 
-Later changes take the same way in. A status or severity change, or an alert added to the incident,
-runs `dispatcher` again, which finds the ticket in the ledger and calls `sync`; `sync` compares the
-incident with what the ticket was last told and sends a note, a close or a reopen. A note says what
-changed and names each alert and entity the ticket has not been told of. Nothing to tell is a
-result too, and is recorded.
+Later changes take the same way in. A second automation rule runs `dispatcher` again when the
+incident's status, severity or owner changes, or an alert is added to it: any of the four, in one
+rule, so a change that is two of them at once starts one run. The dispatcher finds the ticket in
+the ledger and calls `sync`; `sync` compares the incident with what the ticket was last told and
+sends a note, a close or a reopen. A note says what changed and names each alert and entity the
+ticket has not been told of. Nothing to tell is a result too, and is recorded.
+[What sync does with a change](#what-sync-does-with-a-change) has the rest.
 
 ![Libre DevOps - Incident to Ticket Diagram](../../docs/diagrams/export/soc-accelerator-Incident-to-ticket.svg)
 
@@ -81,8 +83,11 @@ has changed since.
 The row's partition key is the workspace's id and its row key is the correlation id. It moves
 through `claimed`, `opening`, `open` and `closed`, and holds the ticket's system, id, number and
 address, the destination it was raised in (`TicketDestination`, empty for where new tickets go),
-and what the ticket was last told (status, severity, owner, number of alerts, and the alerts and
-entities it has been told of).
+the responder that raised it, and what the ticket was last told (status, severity, owner, number of
+alerts, the alerts and entities it has been told of, and how recently the incident it was told of
+had changed). `sync` keeps three more things on it: its lease, a close the ticket system is
+holding, and that the ticket was told its incident was deleted
+([What sync does with a change](#what-sync-does-with-a-change)).
 
 ### One correlation id
 
@@ -102,7 +107,9 @@ Given one id, `03-observability` shows everything that happened to an incident, 
 Microsoft Sentinel goes on adding alerts and entities to an incident after it raises it, often
 after the ticket is open; entities in particular arrive late. Two things carry them to the ticket:
 
-- The fourth automation rule runs the dispatcher when an alert is added to an incident.
+- The automation rule for a changed incident runs the dispatcher when an alert is added to it. An
+  alert added changes neither the status, the severity nor the owner, so it has a condition of its
+  own in that rule.
 - `watch`, a timer, runs the incident of each new ticket through the dispatcher again 5, 15, 35 and
   75 minutes after the ticket opened (`watch.offsets_minutes`), because an entity that arrives on
   its own starts no automation rule. It asks Sentinel to run the dispatcher on the incident, as the
@@ -139,16 +146,91 @@ that would say nothing is not sent.
 - If the ledger write after a note is lost, the next note names the same alerts and entities again.
   A note told twice is better than one never told.
 
-`sync` records a close or a reopen only once the answer's `state` says it landed: closed for a
-close, open for a reopen. A ticket system can take a request and keep the ticket as it was, and a
-close recorded that never happened would leave the ticket open for good, because the ledger would
-say there was nothing left to close. Otherwise the ledger is left as it was, the run fails with a
-`failed` row saying what the ticket answered, and the sweep asks again later. A note changes no
-state, so its answer is not checked. When the answer names another ticket, as a reopen carried on
-in a new ticket does, `sync` first adds a comment to the incident naming the new ticket and the one
-it carries on from, then the ledger takes that ticket, and every note, close and reopen after goes
-to it. It is a new comment because the Microsoft Defender portal does not show an edit made to a
-comment through the API.
+### What sync does with a change
+
+**One run at a time for an incident.** Two runs for one incident often start within a second of
+each other: the automation rule, the sweep and watch can all send the same incident. So before
+`sync` compares anything it takes the incident's ledger row for itself, with a lease: the run's
+name and a time ten minutes ahead, written against the version of the row it read, so only one of
+two runs can write it. A run that finds the row held waits ten seconds and looks again, for a
+little longer than a lease lasts, and then compares the incident with what the other run left, so
+one change is not told twice. Every way through ends with one write that records what the ticket
+was told and gives the lease back. A run that fails keeps its lease until it runs out, so the next
+run for that incident can wait up to ten minutes.
+
+**An older picture of the incident tells nothing.** Runs can finish out of order. The ledger keeps
+when the incident the ticket was last told of had last changed (`SyncedModified`), and a run that
+carries an older incident than that writes a `skipped` row and tells the ticket nothing. Compared
+with a newer record it would undo it: reopen the ticket of an incident closed a moment later, say.
+
+**A change is recorded only once it landed.** `sync` records a close or a reopen only when the
+answer's `state` says it happened: closed for a close, open for a reopen. A ticket system can take
+a request and keep the ticket as it was, and a close recorded that never happened would leave the
+ticket open for good, because the ledger would say there was nothing left to close. An answer in
+the wrong state, with no reason given for it, leaves the ledger as it was and fails the run with a
+`failed` row saying what the ticket answered, and the sweep asks again later.
+
+**Severity is set once.** A ticket's severity field is set when the ticket is raised and is not
+written again, so nothing the ticket system or the people working the ticket have made of it since
+is overwritten. A change of severity on the incident reaches the ticket as a line in a note
+("Severity: High to Low"), and the field is left as it is.
+
+**A close the ticket system refuses is held, not failed.** ServiceNow keeps a security incident
+open while it has open response tasks, and a Jira workflow may offer no way to a closed status from
+where the issue stands. The ticket Logic App answers such a close with the ticket still open and
+the reason, in `refused`. `sync` then adds one note to the ticket, saying the incident is closed in
+Microsoft Sentinel, what the ticket system said, and the resolution it would have been closed
+with; writes a `held` row; and the run succeeds, because nothing is broken and only a person can
+do what the ticket system is waiting for. The ledger keeps when the close was first held
+(`CloseHeldSince`), so the ticket is told once, and later tries write a `held` row and say nothing
+more on it. The [sweep](#when-something-fails) sees a closed incident whose ticket is open and
+asks again on its usual waits, and the close goes through once nothing holds the ticket open.
+After `sweep.lookback_days` it stops asking, and the ticket is a person's to close. A held close
+fails no run, so no alert fires for it: the `held` rows are its record.
+
+**A ticket closed while its incident is still open is carried on.** Someone can close a ticket in
+the ticket system while the incident is open in Microsoft Sentinel. Nothing tells `sync` when
+they do, so it finds out the next time the incident changes: a note for an open incident is sent
+with `carryOnIfClosed`, and the ticket Logic App treats a closed ticket as a reopen would. The
+ticket is reopened where the ticket system allows it. Where it does not (a closed ServiceNow
+security incident is final, and a Jira workflow may offer no way back) a new ticket is raised that
+continues the closed one, and each of the two names the other. The note lands on the ticket that
+carries the incident, and its row says which happened. A closed incident's ticket is never
+reopened by a note.
+
+**When the incident moves to another ticket, the incident says so.** When an answer names another
+ticket (`continues`), as a reopen or a note carried on in a new ticket does, `sync` first adds a
+comment to the incident naming the new ticket and the one it carries on from. Then the ledger
+takes that ticket, and every note, close and reopen after goes to it. It is a new comment because
+the Microsoft Defender portal does not show an edit made to a comment through the API.
+
+**A confidential alert's detail is kept off an ordinary ticket.** The first responder to take an
+incident keeps it, so an alert that joins later lands on whatever ticket the incident already has.
+When that alert comes from a product a responder marked `confidential` takes (data loss prevention
+and insider risk, as the module comes), and the ticket was raised by a responder that is not,
+`sync` names nothing it should not:
+
+- the note says how many confidential alerts arrived, and gives the incident's link for those
+  cleared to read them, and names neither the alerts nor their product;
+- no new entity is named either, only counted, because an incident's entities do not say which
+  alert they came with;
+- for as long as the incident holds such an alert, the analyst's closing comment is kept off the
+  ticket, with the link in its place: it is free text about the case.
+
+Alerts from other products are named as usual, and the `noted` row counts what was kept back. The
+incident itself still shows everything to whoever can read it in Microsoft Sentinel. Two things
+this does not do: it does not move the incident to a confidential ticket, and it cannot take back
+what a ticket was already given. An incident sent to an ordinary responder by a `route:` label is
+raised as an ordinary ticket with everything that responder shows, whatever its products, so
+label a confidential incident only for a confidential responder.
+
+**A deleted incident's ticket is told once.** Microsoft Sentinel runs nothing on an incident it no
+longer has, so no rule and no dispatcher run can say an incident was deleted. The sweep reads the
+last row Sentinel keeps for it and hands it to `sync` itself. `sync` adds one note to the ticket,
+that the incident was deleted and the ticket will be told nothing more, records it on the ledger
+(`DeletedAt`) and writes a `deleted` row. The ticket is left as it is for a person to finish and
+close: a deletion says nothing about whether the work is done. A ticket that is already closed is
+told nothing.
 
 ## What is recorded
 
@@ -165,7 +247,9 @@ history expires and cannot be queried; the table can.
 | `opened` | responder | The ticket was raised, or one that already existed was found. The row carries its number and address. |
 | `noted` | sync | The ticket was told what changed. |
 | `closed` | sync | The ticket was closed. |
-| `redriven` | sweep | The sweep took the incident up to send it through the dispatcher again, and the row says why, and which try it is after the first. |
+| `held` | sync | The incident is closed and the ticket system would not close its ticket. The row says what it answered. |
+| `deleted` | sync | The incident was deleted in Microsoft Sentinel, and its ticket was told. |
+| `redriven` | sweep | The sweep took the incident up to send it through the dispatcher again, or to hand it to `sync` as deleted, and the row says why, and which try it is after the first. |
 | `failed` | any | A run failed, and the row says which call failed and what the other side answered. |
 
 Intake writes no row: its tickets are not for an incident, so the ticket system and its own run
@@ -197,18 +281,22 @@ their own.
   due at once. After a try that changes nothing it waits `sweep.grace_minutes`, then twice that,
   doubling up to `sweep.retry_cap_minutes` (four hours), and it stops once the first of those tries
   is older than `sweep.lookback_days`. So an outage of the ticket system is ridden out, and a
-  refusal that will never change, such as a ticket its own rules hold open, is asked about a few
+  close the ticket system holds, such as a ticket its own rules keep open, is asked for a few
   times a day for a week and then left to a person. The incident's next change, or anyone running
   the dispatcher on it by hand, starts it again. The sweep paces itself by its own `redriven` rows.
-- An incident someone deleted is left alone by the sweep and by watch. Sentinel keeps a last row
-  for it in `SecurityIncident` with the status `Deleted`, and will run nothing on an incident it no
-  longer has, so the dispatcher can never be run for one. Its ticket, if it has one, stays as it
-  was, for a person to close. That row takes a few minutes to reach the workspace, so a run that
-  starts just after a deletion can still try the incident once, and fails on it.
+- An incident someone deleted cannot go through the dispatcher: Sentinel keeps a last row for it
+  in `SecurityIncident` with the status `Deleted`, and will run nothing on an incident it no longer
+  has. Watch leaves it out. The sweep takes it up when its ticket is open and has not been told,
+  and hands it to `sync` directly, with what that last row says of it;
+  [`sync` tells the ticket once](#what-sync-does-with-a-change). A deleted incident with no
+  ticket, or one whose ticket is closed, is left alone. That row takes a few minutes to reach the
+  workspace, so a run that starts just after a deletion can still try the dispatcher on the
+  incident once, and fails on it.
 - A query the sweep could not run, or an answer that is not whole, fails the run rather than being
-  read as nothing to do. One incident the dispatcher cannot be run on does not stop the others: it
-  gets a `failed` row under its own correlation id saying what Sentinel answered, and the run fails
-  once all have been tried.
+  read as nothing to do. One incident the sweep cannot hand on does not stop the others: it gets a
+  `failed` row under its own correlation id saying what it could not do (run the dispatcher on the
+  incident, or hand the deleted incident to `sync`) and what was answered, and the run fails once
+  all have been tried.
 - The sweep's and watch's first runs are one interval after they are first deployed, and never
   sooner than half an hour after: a timer with no start time fires the moment its Logic App is
   created, before the Logic App's own identity holds any role, and that run is refused. A plan
@@ -303,6 +391,12 @@ Routing alone hides nothing: a ticket raised where everyone works can be read by
 `purview` a `destination` that only the people cleared to see these cases can read (see
 [A destination for confidential tickets](#a-destination-for-confidential-tickets)).
 
+`purview` is marked `confidential`, which covers the incident another responder took first. An
+incident goes to `purview` only if it holds one of its alerts when the ticket is raised. When a
+data loss prevention or insider risk alert joins an incident that already has an ordinary ticket,
+that ticket is told that a confidential alert arrived and where to read it, and nothing about it
+([What sync does with a change](#what-sync-does-with-a-change)).
+
 ### xdr
 
 The last of the routes, at priority 90: an incident whose alerts Defender XDR raised itself, with
@@ -331,7 +425,11 @@ that read the incident's entities and end with `Compose_-_Product_sections`, a l
 lines. A key with no fragment of its own uses `default.json`. Two settings change the ticket rather
 than its sections: `title_prefix`, put before the title of every ticket the responder raises (at
 most 40 characters), and `destination`, the name of one of `ticket_destinations` its tickets are
-raised in. Left unset, a ticket has the incident's own title and goes where new tickets go.
+raised in. Left unset, a ticket has the incident's own title and goes where new tickets go. A
+third, `confidential`, changes what other tickets are told: `sync` keeps the detail of an alert
+from this responder's products off a ticket that no confidential responder raised
+([What sync does with a change](#what-sync-does-with-a-change)). `purview` is the one responder
+that comes with it set.
 
 Each product has a Logic App of its own on purpose. A failure, a change or a run history then
 belongs to one product, and the others are untouched.
@@ -357,6 +455,7 @@ Responders and `sync` know one contract and no ticket system. A ticket Logic App
   "ticket": { "title": "", "severity": "", "category": "", "summary": "", "sourceUrl": "", "facts": [], "sections": [] },
   "ticketId": "for note, close and reopen",
   "note": "for note and reopen",
+  "carryOnIfClosed": "optional, for note: true when the incident is still open, so a ticket someone closed is carried on",
   "resolution": "for close"
 }
 ```
@@ -364,13 +463,23 @@ Responders and `sync` know one contract and no ticket system. A ticket Logic App
 and answers:
 
 ```json
-{ "ticketSystem": "servicenow", "ticketId": "", "ticketNumber": "", "ticketUrl": "", "state": "open | closed", "created": true, "continues": "" }
+{ "ticketSystem": "servicenow", "ticketId": "", "ticketNumber": "", "ticketUrl": "", "state": "open | closed", "created": true, "continues": "", "reopened": false, "refused": "" }
 ```
 
 `state` is the ticket's state as the ticket system holds it after the call, not the state asked
-for. `continues` is there only when a reopen could not reopen the ticket and the answer is another
-ticket that carries the incident on: it holds the closed ticket's number. Any other answer is an
-error, `{ "error": { "code": "", "message": "" } }`:
+for. The last three say what else happened, and a ticket Logic App may leave out any that does not
+apply, so a caller reads a missing one as empty or false:
+
+- `continues` holds a closed ticket's number when that ticket could not be reopened and the answer
+  is another ticket that carries the incident on, after a reopen or a note with `carryOnIfClosed`;
+- `reopened` is true when a note with `carryOnIfClosed` found its ticket closed and reopened it;
+- `refused` holds what the ticket system said when it would not close the ticket. That answer is
+  still a 200, with `state` as `open`: a ticket system keeping a ticket open is an answer, not a
+  fault, and the caller decides what follows
+  ([sync holds the close](#what-sync-does-with-a-change)).
+
+A note without `carryOnIfClosed` is added to the ticket as it stands, closed or open. Any other
+answer is an error, `{ "error": { "code": "", "message": "" } }`:
 
 | Status | Code | When |
 | --- | --- | --- |
@@ -379,13 +488,12 @@ error, `{ "error": { "code": "", "message": "" } }`:
 | 400 | `InvalidRequest` | `ticket-jira`: the app does not take the request, and the message names the part. |
 | 404 | `TicketNotFound` | `ticket-jira`: Jira has no such issue, or the app may not see it. |
 | 409 | `TicketMismatch` | The ticket named does not carry the request's correlation id, as far as the ticket identity can read. Nothing was changed. |
-| 409 | `TicketNotClosed` | The ticket system refused a close: ServiceNow out loud with a 403 or by keeping the ticket open, Jira by refusing the move. |
-| 409 | `NoTransition`, `TicketNotReopened` | `ticket-jira`: the workflow offers no such move, or Jira refused a reopen. |
 | 502 | `TicketFailed` | A call to the ticket system failed. The message starts with the call and the status it got. |
 
 A 400, a 404 or a 409 is the same however often it is asked, so no caller asks again at once. A
 request the caller got wrong (a 400, a 404 or `TicketMismatch`) ends the ticket Logic App's run
-Succeeded, and a move the ticket system refused ends it Failed: someone has to act on the ticket.
+Succeeded, as does a close or a reopen the ticket system refused, which is answered as above and
+is no error. A 502 ends it Failed.
 [docs/servicenow.md](../../docs/servicenow.md#what-is-checked-before-a-ticket-is-changed) has what
 `ticket-servicenow` checks and why.
 
@@ -419,14 +527,16 @@ by every layer it passes through:
   run is recorded, and the incident is taken up again by the dispatcher once its claim has gone
   quiet, or by the sweep.
 - **Intake** asks once for a ticket request, since its caller is waiting and decides for itself.
-  Nothing drives an alert through again, so for an alert's open and close it asks again itself
-  when the call fails: twice more, ten minutes apart, whatever the ticket system. The wait is what
+  Nothing drives an alert through again, so for an alert's open it asks again itself when the
+  call fails: twice more, ten minutes apart, whatever the ticket system. The wait is what
   makes a second open safe. A ticket Logic App gives up on an open within about 8 minutes, so the
   try before has ended, and Jira's search, which trails a new issue by a moment, has caught up:
   the lookup finds a ticket the earlier try made. A refusal (a 400 or a 409) is not asked again.
   After the third try the run fails, and the failed run is how people hear of it: an outage
   longer than about 20 minutes leaves the alert without a ticket, with only the alert's own
-  email and "A ticket could not be raised" to say so.
+  email and "A ticket could not be raised" to say so. The note intake adds when an alert
+  resolves is asked for once, so it is never written twice: the open just before it has shown
+  the ticket system is answering, and the ticket Logic App tries a note three times itself.
 
 ![Libre DevOps - Ticket Sign-in Diagram](../../docs/diagrams/export/soc-accelerator-Ticket-sign-in.svg)
 
@@ -481,17 +591,31 @@ It takes two shapes of request, told apart by `schemaId`, which only an alert ca
   anything else is refused at the trigger before a run starts, and nothing reports it. Intake
   answers 202 at once, then raises a ticket titled by the alert rule, with the alert's severity
   (Sev0 and Sev1 are High, Sev2 Medium, Sev3 Low, Sev4 Informational), its description, a link to
-  its results or to the alert, and the resources it fired on. The correlation id is `alert-` and
-  the alert's own GUID, so the call when it resolves finds the ticket and closes it. An alert that
-  resolves before it has a ticket gets one opened and closed, so there is a record of it, and a
-  ticket someone has closed already is left as they left it. When the ticket system refuses the
-  close (ServiceNow keeps a security incident open while it has open response tasks), intake
-  notes on the ticket that the alert resolved and what the ticket system said, and the run fails:
-  nothing asks again for an alert, so the note is how whoever works the ticket knows to close it
-  by hand. An alert names its destination in the custom property `destination`, set on the alert
-  rule. An alert's id is checked like any other correlation id, since whoever holds intake's
-  address chooses what it says: one that holds another character, or is longer than 100
-  characters, raises no ticket and fails the run.
+  its results or to the alert, and the resources it fired on.
+  - An alert from a rule that splits its rows by a column carries the value it is for as a
+    dimension, and the ticket's title and facts name it: "A Logic App run failed" in
+    `03-observability` is split by the Logic App's name, so its ticket reads
+    `Azure Monitor alert: A Logic App run failed (Workflow: <the Logic App>)`. Intake reads the
+    dimensions where the common alert schema gives them for a log search alert
+    (`data.alertContext.condition.allOf[0].dimensions`, a list of `name` and `value`), and
+    `data.alertContext.Dimensions` for one of the earlier kind. An alert with none raises a ticket
+    as it would without them.
+  - The correlation id is `alert-` and the alert's own GUID, the last part of its alert id. Azure
+    Monitor gives each alert, and each value of a split rule, an id of its own, so each is a ticket
+    of its own, and the call when it resolves finds that ticket.
+  - When the alert resolves, intake adds one note to the ticket saying Azure Monitor resolved it
+    and when, and leaves the ticket open: an alert resolves when its condition stops, which does
+    not mean its cause was dealt with, so a person closes it. Intake never closes an alert's
+    ticket. A log search alert gives no time it resolved, so the note gives the time Azure Monitor
+    told intake. An alert that resolves before it has a ticket gets one opened, so there is a
+    record of it, and the note says why the ticket is new. A ticket someone has closed already is
+    left as they left it, with no note. A note that cannot be added fails the run, which "A ticket
+    could not be raised" reports.
+  - An alert names its destination in the custom property `destination`, set on the alert
+    rule.
+  - An alert's id is checked like any other correlation id, since whoever holds intake's address
+    chooses what it says: one that holds another character, or is longer than 100 characters,
+    raises no ticket and fails the run.
 
 With no destination named, a ticket goes where new tickets go. A name that is not set up is
 refused before anything is called: a ticket request is answered 400, `UnknownDestination`, and an
@@ -708,7 +832,8 @@ with API version `2025-05-31-preview` through `libre-devops/user-assigned-manage
 since the azurerm provider has no such property. `ticket_identity_isolation_scope`,
 `ticket_identity_assignment_restrictions` and `ticket_identity_api_version` change or lift either.
 
-Responders, `sync` and the ticket Logic Apps take calls from other Logic Apps only. The dispatcher's
+Responders, `sync` and the ticket Logic Apps take calls from other Logic Apps only; the sweep's
+hand-off of a deleted incident to `sync` is such a call, and needs no role. The dispatcher's
 trigger is open to any address by default, with the signed address Sentinel holds as the gate,
 because the addresses Sentinel calls from are a long list that changes;
 `dispatcher_allowed_caller_ips` narrows it. Intake's is open in the same way, and
@@ -738,7 +863,7 @@ The ones most often changed:
 
 | Variable | Default | What it is |
 | --- | --- | --- |
-| `responders` | default, purview, identity, endpoint, email, cloud, xdr | The product responders, the alert products each takes and its priority among the routes; a responder's optional `title_prefix` and `destination`. See [Routes and responders](#routes-and-responders). |
+| `responders` | default, purview, identity, endpoint, email, cloud, xdr | The product responders, the alert products each takes and its priority among the routes; a responder's optional `title_prefix` and `destination`, and whether it is `confidential`. See [Routes and responders](#routes-and-responders). |
 | `default_responder` | `default` | Where an incident goes when no route names one of its products. |
 | `claim_stale_minutes` | `15` | How long a claim may sit with no ticket before another run takes it over. At least 10, so a claim outlasts the longest open ([Asking twice](#asking-twice)). |
 | `sweep` | every 15 minutes, 7 days back, 20 minutes' grace, 20 a run, waits of up to 4 hours | The sweep's timer and limits. `grace_minutes` must be longer than `claim_stale_minutes`, and `retry_cap_minutes` at least `grace_minutes`. |
@@ -759,7 +884,7 @@ The ones most often changed:
 | `sentinel_automation_principal_object_id` | looked up | Object id of Microsoft Sentinel's service principal, for a deploying identity that may not read Microsoft Entra ID. |
 | `defender_unified_actions` | `true` | Give Microsoft's UnifiedActions service principal Logic App Contributor here, for the Defender portal. |
 | `defender_unified_actions_object_id` | looked up | Object id of the UnifiedActions service principal, for a deploying identity that may not read Microsoft Entra ID. |
-| `automation_rule_order` | `100` | Where the four rules run among the workspace's automation rules: this number and the three after it. |
+| `automation_rule_order` | `100` | Where the two rules run among the workspace's automation rules: the rule for a new incident takes this number, and the rule for a changed one the next. |
 
 `variables.tf` describes every one. The SOAR stacks take the same settings as flat variables
 (`servicenow_table`, `jira_labels`, and so on), and pass on only what is set, so a default lives in
@@ -806,8 +931,24 @@ one is where each will be confirmed or corrected:
 - the sweep asking Sentinel to run the dispatcher as a managed identity;
 - watch doing the same, and the run it starts carrying the incident with the alerts and entities
   that have arrived since the ticket opened;
-- the automation rule for an alert added to an incident (`PropertyArrayChanged` on `Alerts`)
-  firing when Microsoft Defender correlates a new alert into an incident;
+- the automation rule for a changed incident, one condition that is any of four, firing on each
+  of them and once for a change that is two: status and severity as `PropertyChanged` to any of
+  their values, an alert added as `PropertyArrayChanged` on `Alerts` (when Microsoft Defender
+  correlates a new alert into an incident), and the owner as `PropertyChanged` on `IncidentOwner`
+  naming no values. The owner condition is written from the API's published definition, which
+  lists the property and requires no values, and is the least certain of the four;
+- `sync`'s lease on the ledger row: two runs started together for one incident, one waiting for
+  the other, and a lease left by a failed run being taken once it runs out;
+- a close ServiceNow holds (a security incident with an open response task) ending as a `held`
+  row and one note, and going through on a later sweep once the task is closed;
+- a ticket closed by hand while its incident is open being carried on at the incident's next
+  change, in ServiceNow (a new ticket that continues the closed one) and in Jira;
+- the last row `SecurityIncident` keeps for a deleted incident carrying its title, number and
+  severity, which the sweep hands to `sync`, and the workspace id Terraform gives matching, letter
+  for letter, the one Microsoft Sentinel sends with an incident, since it is the ledger's
+  partition key and the sweep is the one caller that takes it from Terraform;
+- a data loss prevention or insider risk alert joining an incident that has an ordinary ticket,
+  with the product name it carries then, and its detail staying off that ticket;
 - `ingestion_time()` on `SocIncidents_CL` rows, which watch's windows are timed by, and how long
   those rows take to arrive;
 - the keys `sync` and the responders give alerts and entities staying the same from one payload to
@@ -826,6 +967,10 @@ one is where each will be confirmed or corrected:
   request that is neither (Azure's validation accepts the schema; the refusal itself is untested);
 - an action group's call reaching intake in the common alert schema, with the alert rule's
   `destination` custom property in it;
+- an alert from a rule split by a column carrying the column's value in
+  `data.alertContext.condition.allOf[0].dimensions`, as Microsoft's common alert schema documents
+  for a log search alert, when it fires and when it resolves, and each value having an alert id of
+  its own;
 - the portal link intake builds for an alert that gives no link of its own;
 - the alert product names real incidents carry, and so whether each route catches its product (the
   names `purview` and `xdr` list as likely above);
@@ -857,8 +1002,8 @@ Sentinel trigger. Check the price for your region and currency.
 | One watch run that finds nothing | 9: its timer's trigger and 8 actions | 0.000225 |
 | A month of those, every 5 minutes (the default) | 8,760 runs (12 an hour for 730 hours), 78,840 executions | about 1.97 |
 | A month of those, every 15 minutes | 2,920 runs, 26,280 executions | about 0.66 |
-| One incident sent through once | 42 built-in (1 in watch, 13 in the dispatcher, 28 in `sync` with its trigger) and 1 standard connector | about 0.0012 |
-| One incident at the four default offsets | 168 built-in and 4 standard connector | about 0.005, a little more when a note is sent |
+| One incident sent through once | 63 built-in (1 in watch, 13 in the dispatcher, 49 in `sync` with its trigger) and 1 standard connector | about 0.0017 |
+| One incident at the four default offsets | 252 built-in and 4 standard connector | about 0.007, a little more when a note is sent |
 
 Every run's log is billed too, as `AzureDiagnostics` data in the workspace: about 20 events for a
 watch run that finds nothing, some 175,000 a month at the default interval. At a kilobyte or two

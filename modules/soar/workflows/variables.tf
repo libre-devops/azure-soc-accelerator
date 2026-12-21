@@ -98,6 +98,9 @@ variable "responders" {
       destination   The name of one of ticket_destinations, where this responder's tickets are
                     raised, through the ticket Logic App of that destination's system. Unset, they
                     go where new tickets go.
+      confidential  True for a responder whose products' alerts name a person and what they did with
+                    the organisation's data, such as data loss prevention and insider risk. Sync
+                    keeps the detail of such an alert off any ticket this responder did not raise.
   EOT
   type = map(object({
     enrich       = optional(string)
@@ -105,6 +108,7 @@ variable "responders" {
     priority     = optional(number, 100)
     title_prefix = optional(string)
     destination  = optional(string)
+    confidential = optional(bool, false)
   }))
 
   validation {

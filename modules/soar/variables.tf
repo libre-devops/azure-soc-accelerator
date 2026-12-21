@@ -1,12 +1,12 @@
 variable "automation_rule_order" {
-  description = "Where the four ticket automation rules run among the workspace's automation rules: they take this number and the three after it. Lower runs first."
+  description = "Where the two ticket automation rules run among the workspace's automation rules: the rule for a new incident takes this number, and the rule for a changed one the next. Lower runs first."
   type        = number
   default     = 100
   nullable    = false
 
   validation {
-    condition     = var.automation_rule_order >= 1 && var.automation_rule_order <= 997 && floor(var.automation_rule_order) == var.automation_rule_order
-    error_message = "automation_rule_order must be a whole number from 1 to 997: the four rules take it and the three after it, and an automation rule's order is at most 1000."
+    condition     = var.automation_rule_order >= 1 && var.automation_rule_order <= 999 && floor(var.automation_rule_order) == var.automation_rule_order
+    error_message = "automation_rule_order must be a whole number from 1 to 999: the two rules take it and the next, and an automation rule's order is at most 1000."
   }
 }
 
@@ -184,7 +184,10 @@ variable "responders" {
     after the key; title_prefix is put before the title of every ticket the responder raises, such as
     "Confidential: "; destination names one of ticket_destinations for its tickets, and unset, they
     go where new tickets go. The ledger keeps the destination a ticket was raised in, so every later
-    change to that ticket is told to the same place.
+    change to that ticket is told to the same place. confidential marks a responder whose products'
+    alerts name a person and what they did with the organisation's data: when such an alert joins
+    an incident whose ticket another responder raised, sync says only that a confidential alert
+    arrived and where it can be read, and names neither it nor the entities that came with it.
   EOT
   type = map(object({
     enrich       = optional(string)
@@ -192,6 +195,7 @@ variable "responders" {
     priority     = optional(number, 100)
     title_prefix = optional(string)
     destination  = optional(string)
+    confidential = optional(bool, false)
   }))
   nullable = false
   default = {
@@ -203,6 +207,7 @@ variable "responders" {
     purview = {
       priority     = 5
       title_prefix = "Confidential: "
+      confidential = true
       products = [
         "Microsoft Data Loss Prevention",
         "Microsoft Purview Data Loss Prevention",

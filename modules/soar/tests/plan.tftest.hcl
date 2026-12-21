@@ -472,47 +472,82 @@ run "watch_looks_back_a_day_at_most" {
   expect_failures = [var.watch]
 }
 
-# Four rules run the dispatcher: an incident created, its status or severity changed, and an alert
-# added to it, which changes nothing the other rules watch.
-run "an_alert_added_to_an_incident_runs_the_dispatcher" {
+# Two rules run the dispatcher: one for an incident created, and one for an incident changed in any
+# way its ticket is told of. That one is a Boolean Or, so a change that is two of them at once starts
+# one run. An alert added is among them because it changes none of the other three.
+run "one_rule_runs_the_dispatcher_for_every_change_the_ticket_is_told_of" {
   command = plan
 
   assert {
     condition = toset(keys(module.automation_rules.automation_rules)) == toset([
       "logic-ldo-uks-default-incident-created",
-      "logic-ldo-uks-default-status-changed",
-      "logic-ldo-uks-default-severity-changed",
-      "logic-ldo-uks-default-alerts-added",
+      "logic-ldo-uks-default-incident-updated",
     ])
-    error_message = "The module should plan four automation rules."
-  }
-
-  assert {
-    condition = jsondecode(module.automation_rules.automation_rules["logic-ldo-uks-default-alerts-added"].condition_json) == jsondecode(jsonencode([{
-      conditionType       = "PropertyArrayChanged"
-      conditionProperties = { arrayType = "Alerts", changeType = "Added" }
-    }]))
-    error_message = "The fourth rule should run when an alert is added to an incident."
+    error_message = "The module should plan two automation rules: one for a new incident and one for a changed one."
   }
 
   assert {
     condition = (
-      module.automation_rules.automation_rules["logic-ldo-uks-default-alerts-added"].order == 103
-      && module.automation_rules.automation_rules["logic-ldo-uks-default-alerts-added"].triggers_on == "Incidents"
-      && module.automation_rules.automation_rules["logic-ldo-uks-default-alerts-added"].triggers_when == "Updated"
+      module.automation_rules.automation_rules["logic-ldo-uks-default-incident-created"].order == 100
+      && module.automation_rules.automation_rules["logic-ldo-uks-default-incident-created"].triggers_when == "Created"
+      && module.automation_rules.automation_rules["logic-ldo-uks-default-incident-created"].condition_json == null
     )
-    error_message = "The fourth rule runs on an incident updated, three after the order given."
+    error_message = "The first rule runs on every incident created, at the order given, with no condition."
+  }
+
+  assert {
+    condition = jsondecode(module.automation_rules.automation_rules["logic-ldo-uks-default-incident-updated"].condition_json) == jsondecode(jsonencode([{
+      conditionType = "Boolean"
+      conditionProperties = {
+        operator = "Or"
+        innerConditions = [
+          { conditionType = "PropertyChanged", conditionProperties = { propertyName = "IncidentStatus", changeType = "ChangedTo", operator = "Equals", propertyValues = ["New", "Active", "Closed"] } },
+          { conditionType = "PropertyChanged", conditionProperties = { propertyName = "IncidentSeverity", changeType = "ChangedTo", operator = "Equals", propertyValues = ["High", "Medium", "Low", "Informational"] } },
+          { conditionType = "PropertyChanged", conditionProperties = { propertyName = "IncidentOwner" } },
+          { conditionType = "PropertyArrayChanged", conditionProperties = { arrayType = "Alerts", changeType = "Added" } },
+        ]
+      }
+    }]))
+    error_message = "The second rule should run when the status, the severity or the owner changes, or an alert is added: one condition, any of the four."
+  }
+
+  assert {
+    condition = (
+      module.automation_rules.automation_rules["logic-ldo-uks-default-incident-updated"].order == 101
+      && module.automation_rules.automation_rules["logic-ldo-uks-default-incident-updated"].triggers_on == "Incidents"
+      && module.automation_rules.automation_rules["logic-ldo-uks-default-incident-updated"].triggers_when == "Updated"
+    )
+    error_message = "The second rule runs on an incident updated, one after the order given."
+  }
+
+  # Which playbook each runs is the dispatcher's id, which is not known until it is created.
+  assert {
+    condition     = alltrue([for rule in module.automation_rules.automation_rules : length(rule.action_playbook) == 1])
+    error_message = "Each rule should run one playbook and nothing else."
   }
 }
 
-run "the_four_rules_need_room_below_the_last_order" {
+run "the_two_rules_need_room_below_the_last_order" {
   command = plan
 
   variables {
-    automation_rule_order = 998
+    automation_rule_order = 1000
   }
 
   expect_failures = [var.automation_rule_order]
+}
+
+run "the_two_rules_fit_at_the_last_order_but_one" {
+  command = plan
+
+  variables {
+    automation_rule_order = 999
+  }
+
+  assert {
+    condition     = module.automation_rules.automation_rules["logic-ldo-uks-default-incident-updated"].order == 1000
+    error_message = "The second rule takes the order after the one given, which may be the last an automation rule can have."
+  }
 }
 
 run "jira_alone" {
@@ -586,8 +621,13 @@ run "jira_alone" {
   }
 
   assert {
-    condition     = jsondecode(module.definitions.workflows["logic-ldo-uks-default-ticket-jira"].definition).actions["Scope_-_Ticket"].actions["Condition_-_Open"].actions["HTTP_-_Open_ticket"].inputs.retryPolicy.type == "none"
-    error_message = "An open is never sent to the Jira app twice in a row."
+    condition     = jsondecode(module.definitions.workflows["logic-ldo-uks-default-ticket-jira"].definition).actions["Scope_-_Ticket"].actions["Condition_-_May_create_an_issue"].actions["HTTP_-_Ask_once"].inputs.retryPolicy.type == "none"
+    error_message = "Whatever may create an issue (an open, a reopen, a note that carries a closed issue on) is never sent to the Jira app twice in a row."
+  }
+
+  assert {
+    condition     = jsondecode(module.definitions.workflows["logic-ldo-uks-default-ticket-jira"].definition).actions["Scope_-_Ticket"].actions["Condition_-_May_create_an_issue"].else.actions["HTTP_-_Tell_ticket"].inputs.retryPolicy == { type = "fixed", count = 2, interval = "PT10S" }
+    error_message = "A note or a close cannot create an issue, so the Jira app may be asked three times."
   }
 
   assert {
@@ -1074,6 +1114,127 @@ run "the_routes_are_tried_purview_first_and_xdr_last" {
       "insider risk management",
     ]
     error_message = "Purview takes both data loss prevention and insider risk alerts, under every name they are known by."
+  }
+}
+
+# Sync keeps the detail of an alert from a confidential product off a ticket no confidential
+# responder raised. It is told which responders are confidential and which products they take, in
+# small letters, since a product's name is compared whatever capitals it arrives in.
+run "sync_is_told_which_responders_and_products_are_confidential" {
+  command = plan
+
+  assert {
+    condition     = jsondecode(module.definitions.workflows["logic-ldo-uks-default-sync"].parameters.confidential_responders.value) == ["purview"]
+    error_message = "Of the responders the module comes with, purview alone is confidential."
+  }
+
+  assert {
+    condition = tolist(jsondecode(module.definitions.workflows["logic-ldo-uks-default-sync"].parameters.confidential_products.value)) == sort([
+      for product in var.responders.purview.products : lower(product)
+    ])
+    error_message = "The confidential products are the ones the purview responder takes, in small letters."
+  }
+
+  assert {
+    condition = alltrue([
+      for product in jsondecode(module.definitions.workflows["logic-ldo-uks-default-sync"].parameters.confidential_products.value) : product == lower(product)
+    ]) && length(jsondecode(module.definitions.workflows["logic-ldo-uks-default-sync"].parameters.confidential_products.value)) > 0
+    error_message = "The module's purview responder should take at least one product, each given to sync in small letters."
+  }
+}
+
+run "any_responder_can_be_marked_confidential" {
+  command = plan
+
+  variables {
+    responders = {
+      default = {}
+      legal = {
+        enrich       = "default"
+        priority     = 5
+        products     = ["Contoso Legal Hold", "Microsoft Data Loss Prevention"]
+        title_prefix = "Privileged: "
+        confidential = true
+      }
+      hr = {
+        enrich       = "default"
+        priority     = 6
+        products     = ["Contoso HR Monitor", "Microsoft Data Loss Prevention"]
+        confidential = true
+      }
+      xdr = { priority = 90, products = ["Microsoft Defender XDR", "Microsoft 365 Defender"] }
+    }
+  }
+
+  assert {
+    condition     = jsondecode(module.definitions.workflows["logic-ldo-uks-default-sync"].parameters.confidential_responders.value) == ["hr", "legal"]
+    error_message = "Every responder marked confidential is one whose tickets may be told everything."
+  }
+
+  assert {
+    condition     = jsondecode(module.definitions.workflows["logic-ldo-uks-default-sync"].parameters.confidential_products.value) == ["contoso hr monitor", "contoso legal hold", "microsoft data loss prevention"]
+    error_message = "The confidential products are those of every confidential responder, each once, in small letters."
+  }
+}
+
+run "with_no_confidential_responder_nothing_is_kept_off_a_ticket" {
+  command = plan
+
+  variables {
+    responders = {
+      default = {}
+      xdr     = { priority = 90, products = ["Microsoft Defender XDR", "Microsoft 365 Defender"] }
+    }
+  }
+
+  assert {
+    condition = (
+      jsondecode(module.definitions.workflows["logic-ldo-uks-default-sync"].parameters.confidential_responders.value) == []
+      && jsondecode(module.definitions.workflows["logic-ldo-uks-default-sync"].parameters.confidential_products.value) == []
+    )
+    error_message = "With no responder marked confidential, sync is given two empty lists, and names every alert."
+  }
+}
+
+# Sync takes an incident's ledger row for itself before it tells a ticket anything. A run that finds
+# the row held looks again until the lease has run out, and a little longer.
+run "a_waiting_sync_outlasts_the_lease_it_waits_for" {
+  command = plan
+
+  assert {
+    condition     = jsondecode(module.definitions.workflows["logic-ldo-uks-default-sync"].definition).actions["Scope_-_Sync"].actions["Until_-_Lease_settled"].limit == { count = 75, timeout = "PT20M" }
+    error_message = "The loop that takes the lease should look 75 times at most, and for 20 minutes at most."
+  }
+
+  assert {
+    condition     = jsondecode(module.definitions.workflows["logic-ldo-uks-default-sync"].definition).actions["Scope_-_Sync"].actions["Until_-_Lease_settled"].actions["Switch_-_Lease_before"].cases.Held_by_another_run.actions["Wait_-_For_the_run_that_holds_the_incident"].inputs.interval == { count = 10, unit = "Second" }
+    error_message = "A run that finds the row held should wait ten seconds before it looks again: 75 looks then take longer than the ten minutes a lease lasts."
+  }
+
+  assert {
+    condition     = strcontains(jsondecode(module.definitions.workflows["logic-ldo-uks-default-sync"].definition).actions["Scope_-_Sync"].actions["Until_-_Lease_settled"].actions["Switch_-_Lease_before"].default.actions["HTTP_-_Take_sync_lease"].inputs.body.SyncLeaseUntil, "addMinutes(utcNow(), 10)")
+    error_message = "A lease should last ten minutes."
+  }
+}
+
+# The sweep hands an incident someone deleted straight to sync, so Azure checks sync exists when the
+# sweep is deployed, and the sweep needs the workspace's id, which is the ledger's partition.
+run "the_sweep_deploys_after_sync_and_knows_its_workspace" {
+  command = plan
+
+  assert {
+    condition     = module.definitions.workflows["logic-ldo-uks-default-sweep"].deploy_tier == 2 && module.definitions.workflows["logic-ldo-uks-default-sync"].deploy_tier == 1
+    error_message = "The sweep calls sync, so it deploys after it."
+  }
+
+  assert {
+    condition     = module.definitions.workflows["logic-ldo-uks-default-sweep"].parameters.workspace_id.value == var.platform.workspace_guid
+    error_message = "The sweep should be given the workspace's id: the one Sentinel sends with an incident, and so the ledger's partition for it."
+  }
+
+  assert {
+    condition     = endswith(jsondecode(module.definitions.workflows["logic-ldo-uks-default-sweep"].definition).actions["Scope_-_Sweep"].actions["For_each_-_Incident"].actions["Condition_-_Incident_deleted"].actions["Workflow_-_Tell_sync_incident_deleted"].inputs.host.workflow.id, "/logic-ldo-uks-default-sync")
+    error_message = "A deleted incident should be handed to sync."
   }
 }
 

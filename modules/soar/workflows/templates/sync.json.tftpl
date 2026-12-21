@@ -2,6 +2,12 @@
   "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
   "contentVersion": "1.0.0.0",
   "parameters": {
+    "confidential_products": {
+      "type": "Array"
+    },
+    "confidential_responders": {
+      "type": "Array"
+    },
     "ledger_table_url": {
       "type": "String"
     },
@@ -19,7 +25,7 @@
     "When_called": {
       "type": "Request",
       "kind": "Http",
-      "description": "Called by the dispatcher only, for an incident that already has a ticket. The body is checked against the schema before a run starts. The client tracking id is the correlation id.",
+      "description": "Called by the dispatcher, for an incident that already has a ticket, and by the sweep, with the decision deleted, for an incident someone deleted in Microsoft Sentinel whose ticket has not been told. The body is checked against the schema before a run starts. The client tracking id is the correlation id.",
       "inputs": {
         "schema": {
           "type": "object",
@@ -90,6 +96,42 @@
         ]
       }
     },
+    "Initialize_variable_-_Lease": {
+      "type": "InitializeVariable",
+      "description": "How taking the incident's ledger row for this run ended: empty until it is settled, then ours when this run holds the lease, none when there is no row or no ticket to tell, or refused: and the reason when the ledger could not be read or written. The loop that takes the lease ends on it, and a step outside a loop cannot read a step inside one, so it is a variable.",
+      "inputs": {
+        "variables": [
+          {
+            "name": "lease",
+            "type": "string",
+            "value": ""
+          }
+        ]
+      },
+      "runAfter": {
+        "Initialize_variable_-_Answer": [
+          "Succeeded"
+        ]
+      }
+    },
+    "Initialize_variable_-_Ledger_row": {
+      "type": "InitializeVariable",
+      "description": "The incident's ledger row as the loop that takes the lease last read it, kept for the steps after the loop for the same reason.",
+      "inputs": {
+        "variables": [
+          {
+            "name": "ledgerRow",
+            "type": "object",
+            "value": {}
+          }
+        ]
+      },
+      "runAfter": {
+        "Initialize_variable_-_Lease": [
+          "Succeeded"
+        ]
+      }
+    },
     "Scope_-_Sync": {
       "type": "Scope",
       "description": "All of sync's work, so the one failure exit below sees anything that goes wrong in it.",
@@ -110,23 +152,283 @@
           },
           "runAfter": {}
         },
-        "HTTP_-_Read_ledger_row": {
-          "type": "Http",
-          "description": "The incident's ledger row: its ticket, the status, severity, owner and alert count the ticket was last told, and the alerts and entities it has been told of. A failure here stops the run.",
-          "inputs": {
-            "method": "GET",
-            "uri": "@{parameters('ledger_table_url')}()",
-            "queries": {
-              "$filter": "PartitionKey eq '@{triggerBody()?['workspaceId']}' and RowKey eq '@{triggerBody()?['correlationId']}'"
+        "Until_-_Lease_settled": {
+          "type": "Until",
+          "description": "Takes the incident's ledger row for this run before anything is compared or told. Two runs for one incident often start within a second of each other (a rule, the sweep and watch can all send the same incident), and without this both read the same row and tell the ticket the same change twice, or a close and a note in the wrong order. The lease is two properties on the row: which run holds it, and until when. It is taken with the row version read a moment before, so of two runs taking it at once the ledger accepts one. A run that finds it held waits and looks again; a lease whose time has passed belongs to a run that ended without finishing, and is taken over. A failed run does not give its lease back, so the next run for that incident waits out what is left of the ${lease_minutes} minutes. Every turn ends cleanly whatever the ledger answers, so the loop never spins on a refusal: it stops once the lease is this run's, once there is no row or no ticket to tell, or once the ledger cannot be read or written.",
+          "expression": "@not(equals(variables('lease'), ''))",
+          "limit": {
+            "count": ${lease_turns},
+            "timeout": "PT${lease_minutes + 10}M"
+          },
+          "actions": {
+            "HTTP_-_Read_ledger_row": {
+              "type": "Http",
+              "description": "The incident's ledger row, with its version: its ticket, what the ticket was last told, and whether another run holds it. A read that fails is settled by the step beside this one, which ends the loop and fails the run.",
+              "inputs": {
+                "method": "GET",
+                "uri": "@{parameters('ledger_table_url')}()",
+                "queries": {
+                  "$filter": "PartitionKey eq '@{triggerBody()?['workspaceId']}' and RowKey eq '@{triggerBody()?['correlationId']}'"
+                },
+                "headers": {
+                  "Accept": "application/json;odata=fullmetadata",
+                  "x-ms-date": "@{utcNow('R')}",
+                  "x-ms-version": "@parameters('storage_api_version')"
+                },
+                "authentication": {
+                  "type": "ManagedServiceIdentity",
+                  "audience": "https://storage.azure.com/"
+                }
+              },
+              "runAfter": {}
             },
-            "headers": {
-              "Accept": "application/json;odata=nometadata",
-              "x-ms-date": "@{utcNow('R')}",
-              "x-ms-version": "@parameters('storage_api_version')"
+            "Set_variable_-_Ledger_not_read": {
+              "type": "SetVariable",
+              "description": "The ledger could not be read, so nothing is known about the ticket and nothing is told. Without this the loop would ask again until its turns ran out. It ends the loop with the reason, the step that decides what the ticket needs reads that as a fault, and the failure exit fails the run.",
+              "inputs": {
+                "name": "lease",
+                "value": "@{concat('refused:The ledger row could not be read (', string(coalesce(actions('HTTP_-_Read_ledger_row')?['outputs']?['statusCode'], actions('HTTP_-_Read_ledger_row')?['code'], 'no status')), '): ', take(string(coalesce(actions('HTTP_-_Read_ledger_row')?['outputs']?['body'], actions('HTTP_-_Read_ledger_row')?['error'], 'no reason was given')), 300))}"
+              },
+              "runAfter": {
+                "HTTP_-_Read_ledger_row": [
+                  "Failed",
+                  "TimedOut"
+                ]
+              }
             },
-            "authentication": {
-              "type": "ManagedServiceIdentity",
-              "audience": "https://storage.azure.com/"
+            "Compose_-_Row_read": {
+              "type": "Compose",
+              "description": "The row as just read, or an empty object when there is none.",
+              "inputs": "@coalesce(first(coalesce(body('HTTP_-_Read_ledger_row')?['value'], json('[]'))), json('{}'))",
+              "runAfter": {
+                "HTTP_-_Read_ledger_row": [
+                  "Succeeded"
+                ]
+              }
+            },
+            "Set_variable_-_Ledger_row": {
+              "type": "SetVariable",
+              "description": "Keeps the row for the steps after the loop. When the lease is taken below, the row read back under it replaces this one.",
+              "inputs": {
+                "name": "ledgerRow",
+                "value": "@outputs('Compose_-_Row_read')"
+              },
+              "runAfter": {
+                "Compose_-_Row_read": [
+                  "Succeeded"
+                ]
+              }
+            },
+            "Compose_-_Lease_before": {
+              "type": "Compose",
+              "description": "Where the lease stands, from the row alone: none when there is no row or it names no ticket, so there is nothing to tell and nothing to take; ours when the row already names this run, which is a write that landed although its answer was lost; held while another run's lease has time left; free otherwise, which includes a lease whose time has passed. The lease's time and the time now are both written by this workflow in the one form, so they are compared as sortable text, and a row with no lease on it reads as free.",
+              "inputs": "@if(or(empty(outputs('Compose_-_Row_read')), empty(coalesce(outputs('Compose_-_Row_read')?['TicketId'], '')), empty(coalesce(outputs('Compose_-_Row_read')?['TicketSystem'], ''))), 'none', if(greater(coalesce(outputs('Compose_-_Row_read')?['SyncLeaseUntil'], ''), utcNow()), if(equals(coalesce(outputs('Compose_-_Row_read')?['SyncLeaseRun'], ''), workflow()?['run']?['name']), 'ours', 'held'), 'free'))",
+              "runAfter": {
+                "Set_variable_-_Ledger_row": [
+                  "Succeeded"
+                ]
+              }
+            },
+            "Switch_-_Lease_before": {
+              "type": "Switch",
+              "description": "Takes the lease when it is free, waits when another run holds it, and ends the loop when there is nothing to take or it is already this run's.",
+              "expression": "@outputs('Compose_-_Lease_before')",
+              "cases": {
+                "Nothing_to_take": {
+                  "case": "none",
+                  "actions": {
+                    "Set_variable_-_Nothing_to_lease": {
+                      "type": "SetVariable",
+                      "description": "No row, or a row that names no ticket: the loop ends, and the step that decides what the ticket needs fails the run, because the dispatcher only sends incidents here that have a ticket.",
+                      "inputs": {
+                        "name": "lease",
+                        "value": "none"
+                      },
+                      "runAfter": {}
+                    }
+                  }
+                },
+                "Already_ours": {
+                  "case": "ours",
+                  "actions": {
+                    "Set_variable_-_Lease_already_ours": {
+                      "type": "SetVariable",
+                      "description": "The row already names this run, so the lease was taken on an earlier turn whose answer never arrived. The row just read is the row under the lease.",
+                      "inputs": {
+                        "name": "lease",
+                        "value": "ours"
+                      },
+                      "runAfter": {}
+                    }
+                  }
+                },
+                "Held_by_another_run": {
+                  "case": "held",
+                  "actions": {
+                    "Wait_-_For_the_run_that_holds_the_incident": {
+                      "type": "Wait",
+                      "description": "Another run is telling this incident's ticket. It usually ends within seconds, and this run then compares the incident with what that run left on the ledger, so the same change is not told twice.",
+                      "inputs": {
+                        "interval": {
+                          "count": ${lease_wait_seconds},
+                          "unit": "Second"
+                        }
+                      },
+                      "runAfter": {}
+                    }
+                  }
+                }
+              },
+              "default": {
+                "actions": {
+                  "HTTP_-_Take_sync_lease": {
+                    "type": "Http",
+                    "description": "Writes this run and a time ${lease_minutes} minutes from now to the row. If-Match carries the version just read, so if another run wrote the row in between the ledger answers 412 and this run takes nothing. A 412 shows here as a failed step and is a designed answer, which the read-back below settles.",
+                    "inputs": {
+                      "method": "PATCH",
+                      "uri": "@{parameters('ledger_table_url')}(PartitionKey='@{triggerBody()?['workspaceId']}',RowKey='@{triggerBody()?['correlationId']}')",
+                      "headers": {
+                        "Accept": "application/json;odata=nometadata",
+                        "Content-Type": "application/json",
+                        "If-Match": "@{outputs('Compose_-_Row_read')?['odata.etag']}",
+                        "x-ms-date": "@{utcNow('R')}",
+                        "x-ms-version": "@parameters('storage_api_version')"
+                      },
+                      "body": {
+                        "SyncLeaseRun": "@{workflow()?['run']?['name']}",
+                        "SyncLeaseUntil": "@{addMinutes(utcNow(), ${lease_minutes})}"
+                      },
+                      "authentication": {
+                  "type": "ManagedServiceIdentity",
+                  "audience": "https://storage.azure.com/"
+                }
+                    },
+                    "runAfter": {}
+                  },
+                  "HTTP_-_Confirm_sync_lease": {
+                    "type": "Http",
+                    "description": "Reads the row back to see which run holds the lease, and to have the row and its version as they stand under it. It runs whether the write succeeded or was refused: a refusal is expected when another run got there first, and a retried write that had already landed is refused too, so the run the row names is what says whether this run may go on.",
+                    "inputs": {
+                      "method": "GET",
+                      "uri": "@{parameters('ledger_table_url')}()",
+                      "queries": {
+                        "$filter": "PartitionKey eq '@{triggerBody()?['workspaceId']}' and RowKey eq '@{triggerBody()?['correlationId']}'"
+                      },
+                      "headers": {
+                        "Accept": "application/json;odata=fullmetadata",
+                        "x-ms-date": "@{utcNow('R')}",
+                        "x-ms-version": "@parameters('storage_api_version')"
+                      },
+                      "authentication": {
+                  "type": "ManagedServiceIdentity",
+                  "audience": "https://storage.azure.com/"
+                }
+                    },
+                    "runAfter": {
+                      "HTTP_-_Take_sync_lease": [
+                        "Succeeded",
+                        "Failed",
+                        "TimedOut"
+                      ]
+                    }
+                  },
+                  "Set_variable_-_Lease_not_confirmed": {
+                    "type": "SetVariable",
+                    "description": "The row could not be read back, so this run cannot know whether it holds the lease, and tells nothing. It ends the loop with the reason, and the failure exit fails the run. If the lease was taken it runs out by itself.",
+                    "inputs": {
+                      "name": "lease",
+                      "value": "@{concat('refused:The ledger row could not be read back after the lease was asked for (', string(coalesce(actions('HTTP_-_Confirm_sync_lease')?['outputs']?['statusCode'], actions('HTTP_-_Confirm_sync_lease')?['code'], 'no status')), '): ', take(string(coalesce(actions('HTTP_-_Confirm_sync_lease')?['outputs']?['body'], actions('HTTP_-_Confirm_sync_lease')?['error'], 'no reason was given')), 300))}"
+                    },
+                    "runAfter": {
+                      "HTTP_-_Confirm_sync_lease": [
+                        "Failed",
+                        "TimedOut"
+                      ]
+                    }
+                  },
+                  "Compose_-_Row_confirmed": {
+                    "type": "Compose",
+                    "description": "The row as it stands after the lease was asked for, or an empty object when there is none.",
+                    "inputs": "@coalesce(first(coalesce(body('HTTP_-_Confirm_sync_lease')?['value'], json('[]'))), json('{}'))",
+                    "runAfter": {
+                      "HTTP_-_Confirm_sync_lease": [
+                        "Succeeded"
+                      ]
+                    }
+                  },
+                  "Compose_-_Lease_after": {
+                    "type": "Compose",
+                    "description": "Who holds the lease, read from the ledger alone: this run when the row names it (ours); another run when the write was refused as out of date (412), or went through and was written over at once (lost), which the next turn waits out; and nobody this run can name when the write failed some other way (refused). Refused is a fault, such as a missing role or a blocked network path, so it ends the loop and fails the run.",
+                    "inputs": "@if(equals(coalesce(outputs('Compose_-_Row_confirmed')?['SyncLeaseRun'], ''), workflow()?['run']?['name']), 'ours', if(or(equals(actions('HTTP_-_Take_sync_lease')?['status'], 'Succeeded'), equals(string(coalesce(actions('HTTP_-_Take_sync_lease')?['outputs']?['statusCode'], '')), '412')), 'lost', 'refused'))",
+                    "runAfter": {
+                      "Compose_-_Row_confirmed": [
+                        "Succeeded"
+                      ]
+                    }
+                  },
+                  "Switch_-_Lease_after": {
+                    "type": "Switch",
+                    "description": "Ends the loop when the lease is this run's or the ledger refused the write. A lease lost to another run ends nothing: the next turn finds it held and waits.",
+                    "expression": "@outputs('Compose_-_Lease_after')",
+                    "cases": {
+                      "Taken": {
+                        "case": "ours",
+                        "actions": {
+                          "Set_variable_-_Ledger_row_under_lease": {
+                            "type": "SetVariable",
+                            "description": "The row as read back under the lease, with the version this run's own write gave it. Everything after the loop is decided from this row, and the write that ends the run carries this version, so it is refused if anything else has written the row since.",
+                            "inputs": {
+                              "name": "ledgerRow",
+                              "value": "@outputs('Compose_-_Row_confirmed')"
+                            },
+                            "runAfter": {}
+                          },
+                          "Set_variable_-_Lease_taken": {
+                            "type": "SetVariable",
+                            "description": "The lease is this run's, which ends the loop.",
+                            "inputs": {
+                              "name": "lease",
+                              "value": "ours"
+                            },
+                            "runAfter": {
+                              "Set_variable_-_Ledger_row_under_lease": [
+                                "Succeeded"
+                              ]
+                            }
+                          }
+                        }
+                      },
+                      "Refused": {
+                        "case": "refused",
+                        "actions": {
+                          "Set_variable_-_Lease_refused": {
+                            "type": "SetVariable",
+                            "description": "The ledger refused the write for a reason other than another run holding the row. It ends the loop with what the ledger said, and the failure exit fails the run.",
+                            "inputs": {
+                              "name": "lease",
+                              "value": "@{concat('refused:The ledger row could not be taken for this run (', string(coalesce(actions('HTTP_-_Take_sync_lease')?['outputs']?['statusCode'], actions('HTTP_-_Take_sync_lease')?['code'], 'no status')), '): ', take(string(coalesce(actions('HTTP_-_Take_sync_lease')?['outputs']?['body'], actions('HTTP_-_Take_sync_lease')?['error'], 'no reason was given')), 300))}"
+                            },
+                            "runAfter": {}
+                          }
+                        }
+                      }
+                    },
+                    "default": {
+                      "actions": {}
+                    },
+                    "runAfter": {
+                      "Compose_-_Lease_after": [
+                        "Succeeded"
+                      ]
+                    }
+                  }
+                }
+              },
+              "runAfter": {
+                "Compose_-_Lease_before": [
+                  "Succeeded"
+                ]
+              }
             }
           },
           "runAfter": {
@@ -137,10 +439,10 @@
         },
         "Compose_-_Ledger_row": {
           "type": "Compose",
-          "description": "The incident's ledger row, or an empty object when there is none. The step that decides what the ticket needs refuses a row that names no ticket: sync never guesses what a ticket was told.",
-          "inputs": "@coalesce(first(coalesce(body('HTTP_-_Read_ledger_row')?['value'], json('[]'))), json('{}'))",
+          "description": "The incident's ledger row as this run holds it, or an empty object when there is none. Read under the lease, it does not change until this run writes it. The step that decides what the ticket needs refuses a row that names no ticket: sync never guesses what a ticket was told.",
+          "inputs": "@variables('ledgerRow')",
           "runAfter": {
-            "HTTP_-_Read_ledger_row": [
+            "Until_-_Lease_settled": [
               "Succeeded"
             ]
           }
@@ -284,17 +586,66 @@ ${told_actions},
             ]
           }
         },
+        "Compose_-_Incident_link": {
+          "type": "Compose",
+          "description": "Where the incident can be read: its link in the Microsoft Defender portal, else its link in the Azure portal, else empty. A note that keeps something off the ticket gives this link in its place.",
+          "inputs": "@{if(empty(coalesce(triggerBody()?['incident']?['properties']?['additionalData']?['providerIncidentUrl'], triggerBody()?['incident']?['properties']?['providerIncidentUrl'], '')), coalesce(triggerBody()?['incident']?['properties']?['incidentUrl'], ''), coalesce(triggerBody()?['incident']?['properties']?['additionalData']?['providerIncidentUrl'], triggerBody()?['incident']?['properties']?['providerIncidentUrl'], ''))}",
+          "runAfter": {
+            "Filter_-_New_entities": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Filter_-_Confidential_alerts": {
+          "type": "Query",
+          "description": "The alerts on the incident that come from a product a confidential responder takes, such as data loss prevention and insider risk: alerts that name a person and what they did with the organisation's data.",
+          "inputs": {
+            "from": "@body('Select_-_Alerts_on_incident')",
+            "where": "@contains(parameters('confidential_products'), coalesce(item()?['product'], ''))"
+          },
+          "runAfter": {
+            "Compose_-_Incident_link": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Compose_-_Withhold": {
+          "type": "Compose",
+          "description": "True when the incident holds a confidential alert and its ticket was not raised by a confidential responder, so the ticket is read by people who are not cleared for it. The first responder to take an incident keeps it, so a confidential alert that joins later lands on whatever ticket the incident already has. The responder is the one the ledger row names; a row that names none is read as not confidential, which keeps detail off a ticket and never puts it on one. The incident's own list of products is read as well as its alerts, in case a payload carries one and not the other.",
+          "inputs": "@and(not(contains(parameters('confidential_responders'), coalesce(outputs('Compose_-_Ledger_row')?['Responder'], ''))), or(greater(length(body('Filter_-_Confidential_alerts')), 0), greater(length(intersection(parameters('confidential_products'), split(toLower(join(coalesce(triggerBody()?['incident']?['properties']?['additionalData']?['alertProductNames'], json('[]')), '|')), '|'))), 0)))",
+          "runAfter": {
+            "Filter_-_Confidential_alerts": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Filter_-_New_alerts_named": {
+          "type": "Query",
+          "description": "The new alerts a note may name: all of them, or, while detail is kept off the ticket, only those that are not confidential.",
+          "inputs": {
+            "from": "@body('Filter_-_New_alerts')",
+            "where": "@or(not(outputs('Compose_-_Withhold')), not(contains(parameters('confidential_products'), coalesce(item()?['product'], ''))))"
+          },
+          "runAfter": {
+            "Compose_-_Withhold": [
+              "Succeeded"
+            ]
+          }
+        },
         "Compose_-_New": {
           "type": "Compose",
-          "description": "What is new for the ticket: how many alerts and how many entities, each counted once, and the first 30 of them, alerts first, for the note. Thirty keeps a note readable; the rest are counted.",
+          "description": "What is new for the ticket: how many alerts and how many entities, each counted once; how many of each are kept off the ticket; and the first 30 that may be named, alerts first, for the note. Thirty keeps a note readable; the rest are counted. While detail is kept off the ticket no new entity is named: an incident's entities do not say which alert they came with, so one that arrived with or after a confidential alert cannot be told from one that did not.",
           "inputs": {
             "alerts": "@length(union(body('Filter_-_New_alerts'), json('[]')))",
             "entities": "@length(union(body('Filter_-_New_entities'), json('[]')))",
             "total": "@length(union(body('Filter_-_New_alerts'), body('Filter_-_New_entities')))",
-            "listed": "@take(union(body('Filter_-_New_alerts'), body('Filter_-_New_entities')), 30)"
+            "withheldAlerts": "@sub(length(union(body('Filter_-_New_alerts'), json('[]'))), length(union(body('Filter_-_New_alerts_named'), json('[]'))))",
+            "withheldEntities": "@if(outputs('Compose_-_Withhold'), length(union(body('Filter_-_New_entities'), json('[]'))), 0)",
+            "named": "@length(union(body('Filter_-_New_alerts_named'), if(outputs('Compose_-_Withhold'), json('[]'), body('Filter_-_New_entities'))))",
+            "listed": "@take(union(body('Filter_-_New_alerts_named'), if(outputs('Compose_-_Withhold'), json('[]'), body('Filter_-_New_entities'))), 30)"
           },
           "runAfter": {
-            "Filter_-_New_entities": [
+            "Filter_-_New_alerts_named": [
               "Succeeded"
             ]
           }
@@ -325,24 +676,71 @@ ${told_actions},
             ]
           }
         },
-        "Compose_-_Operation": {
+        "Compose_-_Withheld": {
           "type": "Compose",
-          "description": "What the ticket needs: close when the incident is closed and the ticket is not, reopen when the incident is open again and the ticket is closed, a note when a value the ticket shows has changed or an alert or entity it has not been told of has arrived, and nothing otherwise. A ledger row that names no ticket is a fault, because the dispatcher only sends incidents here that have one.",
-          "inputs": "@if(or(empty(coalesce(outputs('Compose_-_Ledger_row')?['TicketId'], '')), empty(coalesce(outputs('Compose_-_Ledger_row')?['TicketSystem'], ''))), 'fault', if(and(equals(outputs('Compose_-_Incident_now')?['status'], 'Closed'), not(equals(outputs('Compose_-_Ledger_row')?['State'], 'closed'))), 'close', if(and(not(equals(outputs('Compose_-_Incident_now')?['status'], 'Closed')), equals(outputs('Compose_-_Ledger_row')?['State'], 'closed')), 'reopen', if(or(greater(length(body('Filter_-_Changes')), 0), greater(outputs('Compose_-_New')?['total'], 0)), 'note', 'none'))))",
+          "description": "The lines of a note that say what was kept off the ticket and where those cleared to see it can read it, or empty when nothing was. Only counts are given: not an alert's name, its product, or an entity.",
+          "inputs": "@{concat(if(greater(outputs('Compose_-_New')?['withheldAlerts'], 0), concat(decodeUriComponent('%0A'), '- Confidential alerts that arrived, not described on this ticket: ', string(outputs('Compose_-_New')?['withheldAlerts'])), ''), if(greater(outputs('Compose_-_New')?['withheldEntities'], 0), concat(decodeUriComponent('%0A'), '- Entities that arrived, not named on this ticket because the incident holds a confidential alert: ', string(outputs('Compose_-_New')?['withheldEntities'])), ''), if(or(greater(outputs('Compose_-_New')?['withheldAlerts'], 0), greater(outputs('Compose_-_New')?['withheldEntities'], 0)), concat(decodeUriComponent('%0A'), '- Those cleared to see them can read them on the incident', if(empty(outputs('Compose_-_Incident_link')), ' in Microsoft Sentinel.', concat(': ', outputs('Compose_-_Incident_link')))), ''))}",
           "runAfter": {
             "Filter_-_Merge_tag": [
               "Succeeded"
             ]
           }
         },
+        "Compose_-_Stale": {
+          "type": "Compose",
+          "description": "True when this run carries an older picture of the incident than the ticket has already been told: its incident was last changed before the one the ledger records. Runs for one incident can finish out of order, and an older picture compared with a newer record would undo it, such as reopening the ticket of an incident closed a moment later. Nothing is lost by telling nothing: every run compares the whole incident with the ledger, so the newer run told everything the older one would have. A picture with no time, or a row that records none, is never read as stale. Both times are written out in the one form before they are compared, since Microsoft Sentinel does not always give the same number of decimal places.",
+          "inputs": "@less(formatDateTime(if(empty(coalesce(triggerBody()?['incident']?['properties']?['lastModifiedTimeUtc'], '')), utcNow(), triggerBody()?['incident']?['properties']?['lastModifiedTimeUtc']), 'o'), formatDateTime(if(empty(coalesce(outputs('Compose_-_Ledger_row')?['SyncedModified'], '')), '1900-01-01T00:00:00Z', outputs('Compose_-_Ledger_row')?['SyncedModified']), 'o'))",
+          "runAfter": {
+            "Compose_-_Withheld": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Compose_-_Operation": {
+          "type": "Compose",
+          "description": "What the ticket needs. A run that does not hold the lease tells nothing (fault): the ledger has no ticket for the incident, could not be read or written, or was held by another run for the whole wait. The sweep's word that the incident was deleted comes next (deleted, or deleted-told when the ledger says the ticket has heard already), then an older picture than the ticket has been told (stale). Otherwise: close when the incident is closed and the ticket is not, reopen when the incident is open again and the ticket is closed, a note when a value the ticket shows has changed or an alert or entity it has not been told of has arrived, and nothing otherwise.",
+          "inputs": "@if(not(equals(variables('lease'), 'ours')), 'fault', if(equals(coalesce(triggerBody()?['decision'], ''), 'deleted'), if(empty(coalesce(outputs('Compose_-_Ledger_row')?['DeletedAt'], '')), 'deleted', 'deleted-told'), if(outputs('Compose_-_Stale'), 'stale', if(and(equals(outputs('Compose_-_Incident_now')?['status'], 'Closed'), not(equals(outputs('Compose_-_Ledger_row')?['State'], 'closed'))), 'close', if(and(not(equals(outputs('Compose_-_Incident_now')?['status'], 'Closed')), equals(outputs('Compose_-_Ledger_row')?['State'], 'closed')), 'reopen', if(or(greater(length(body('Filter_-_Changes')), 0), greater(outputs('Compose_-_New')?['total'], 0)), 'note', 'none'))))))",
+          "runAfter": {
+            "Compose_-_Stale": [
+              "Succeeded"
+            ]
+          }
+        },
         "Switch_-_Operation": {
           "type": "Switch",
-          "description": "The ticket system is called only when there is something to tell it. Sync writes nothing to the incident but a comment, and a comment starts no automation rule, so its own work cannot start another sync.",
+          "description": "The ticket system is called only when there is something to tell it. Sync writes nothing to the incident but a comment, and a comment starts no automation rule, so its own work cannot start another sync. Every way through that holds the lease ends with one write to the ledger row, which records what the ticket was told and gives the lease back; that write carries the row version read under the lease, so the ledger refuses it if anything else wrote the row meanwhile.",
           "expression": "@outputs('Compose_-_Operation')",
           "cases": {
             "Nothing": {
               "case": "none",
               "actions": {
+                "HTTP_-_Record_nothing_told_on_ledger": {
+                  "type": "Http",
+                  "description": "Gives the lease back, and records how recent a picture of the incident the ticket is now in step with, so a run that arrives later with an older picture tells nothing. The keys of every alert and entity the incident holds are written as well, at most ${told_limit} of each: for a row that already keeps them that changes nothing, and a row written before the ledger kept them is given them here with nothing said on the ticket, so an older ticket is never filled with everything it already shows, and the next alert or entity to arrive is the first one named. If-Match carries the row version read under the lease.",
+                  "inputs": {
+                    "method": "PATCH",
+                    "uri": "@{parameters('ledger_table_url')}(PartitionKey='@{triggerBody()?['workspaceId']}',RowKey='@{triggerBody()?['correlationId']}')",
+                    "headers": {
+                      "Accept": "application/json;odata=nometadata",
+                      "Content-Type": "application/json",
+                      "If-Match": "@{outputs('Compose_-_Ledger_row')?['odata.etag']}",
+                      "x-ms-date": "@{utcNow('R')}",
+                      "x-ms-version": "@parameters('storage_api_version')"
+                    },
+                    "body": {
+                      "SyncedAlertIds": "@{string(take(union(body('Select_-_Alert_keys'), outputs('Compose_-_Told_before')?['alerts']), ${told_limit}))}",
+                      "SyncedEntityKeys": "@{string(take(union(body('Select_-_Entity_keys'), outputs('Compose_-_Told_before')?['entities']), ${told_limit}))}",
+                      "SyncedModified": "@{if(empty(coalesce(triggerBody()?['incident']?['properties']?['lastModifiedTimeUtc'], '')), coalesce(outputs('Compose_-_Ledger_row')?['SyncedModified'], ''), triggerBody()?['incident']?['properties']?['lastModifiedTimeUtc'])}",
+                      "SyncLeaseUntil": "",
+                      "LastTouched": "@{utcNow()}"
+                    },
+                    "authentication": {
+                      "type": "ManagedServiceIdentity",
+                      "audience": "https://storage.azure.com/"
+                    }
+                  },
+                  "runAfter": {}
+                },
                 "HTTP_-_Record_nothing_to_tell": {
                   "type": "Http",
                   "description": "Nothing the ticket shows has changed, which is recorded so the run has an end in the incident table. The row carries the time it is written, like every row that ends a run, so it reads as later than the dispatcher's hand-off that led to it.",
@@ -360,73 +758,127 @@ ${told_actions},
                       "audience": "https://monitor.azure.com"
                     }
                   },
-                  "runAfter": {}
-                },
-                "Condition_-_Told_not_recorded": {
-                  "type": "If",
-                  "description": "A ledger row written before the ledger kept the alerts and entities a ticket was told of has neither list. What the incident holds now is recorded for it, with nothing said on the ticket, so an older ticket is never filled with everything it already shows, and the next alert or entity to arrive is the first one named.",
-                  "expression": {
-                    "or": [
-                      {
-                        "equals": [
-                          "@outputs('Compose_-_Told_before')?['alertsRecorded']",
-                          false
-                        ]
-                      },
-                      {
-                        "equals": [
-                          "@outputs('Compose_-_Told_before')?['entitiesRecorded']",
-                          false
-                        ]
-                      }
-                    ]
-                  },
-                  "actions": {
-                    "HTTP_-_Record_told_on_ledger": {
-                      "type": "Http",
-                      "description": "Writes the keys of every alert and entity the incident holds now to the ledger row, at most ${told_limit} of each. If-Match * updates the row only if it is there, and never makes one. If this write is lost the next sync records them again.",
-                      "inputs": {
-                        "method": "PATCH",
-                        "uri": "@{parameters('ledger_table_url')}(PartitionKey='@{triggerBody()?['workspaceId']}',RowKey='@{triggerBody()?['correlationId']}')",
-                        "headers": {
-                          "Accept": "application/json;odata=nometadata",
-                          "Content-Type": "application/json",
-                          "If-Match": "*",
-                          "x-ms-date": "@{utcNow('R')}",
-                          "x-ms-version": "@parameters('storage_api_version')"
-                        },
-                        "body": {
-                          "SyncedAlertIds": "@{string(take(union(body('Select_-_Alert_keys'), outputs('Compose_-_Told_before')?['alerts']), ${told_limit}))}",
-                          "SyncedEntityKeys": "@{string(take(union(body('Select_-_Entity_keys'), outputs('Compose_-_Told_before')?['entities']), ${told_limit}))}"
-                        },
-                        "authentication": {
-                          "type": "ManagedServiceIdentity",
-                          "audience": "https://storage.azure.com/"
-                        }
-                      },
-                      "runAfter": {}
-                    }
-                  },
-                  "else": {
-                    "actions": {}
-                  },
                   "runAfter": {
-                    "HTTP_-_Record_nothing_to_tell": [
+                    "HTTP_-_Record_nothing_told_on_ledger": [
                       "Succeeded"
                     ]
                   }
                 }
               }
             },
-            "No_ticket": {
+            "Stale": {
+              "case": "stale",
+              "actions": {
+                "HTTP_-_Release_lease_stale": {
+                  "type": "Http",
+                  "description": "Gives the lease back and changes nothing else on the row: what the ticket was told by the later run stands.",
+                  "inputs": {
+                    "method": "PATCH",
+                    "uri": "@{parameters('ledger_table_url')}(PartitionKey='@{triggerBody()?['workspaceId']}',RowKey='@{triggerBody()?['correlationId']}')",
+                    "headers": {
+                      "Accept": "application/json;odata=nometadata",
+                      "Content-Type": "application/json",
+                      "If-Match": "@{outputs('Compose_-_Ledger_row')?['odata.etag']}",
+                      "x-ms-date": "@{utcNow('R')}",
+                      "x-ms-version": "@parameters('storage_api_version')"
+                    },
+                    "body": {
+                      "SyncLeaseUntil": "",
+                      "LastTouched": "@{utcNow()}"
+                    },
+                    "authentication": {
+                      "type": "ManagedServiceIdentity",
+                      "audience": "https://storage.azure.com/"
+                    }
+                  },
+                  "runAfter": {}
+                },
+                "HTTP_-_Record_stale": {
+                  "type": "Http",
+                  "description": "The run ends here, with a row that says why it told the ticket nothing. The row carries the status and severity the ticket was last told, not the older ones this run was sent: the sweep reads a skipped row as what the ticket knows, and the older values would have it drive the incident through again for nothing.",
+                  "inputs": {
+                    "method": "POST",
+                    "uri": "@parameters('logs_ingestion_uri')",
+                    "headers": {
+                      "Content-Type": "application/json"
+                    },
+                    "body": [
+                      "@setProperty(setProperty(setProperty(setProperty(setProperty(outputs('Compose_-_Row'), 'Stage', 'skipped'), 'Status', coalesce(outputs('Compose_-_Ledger_row')?['SyncedStatus'], '')), 'Severity', coalesce(outputs('Compose_-_Ledger_row')?['SyncedSeverity'], '')), 'Detail', 'This run carried an older picture of the incident than its ticket has been told, so it told the ticket nothing'), 'TimeGenerated', utcNow())"
+                    ],
+                    "authentication": {
+                      "type": "ManagedServiceIdentity",
+                      "audience": "https://monitor.azure.com"
+                    }
+                  },
+                  "runAfter": {
+                    "HTTP_-_Release_lease_stale": [
+                      "Succeeded"
+                    ]
+                  }
+                }
+              }
+            },
+            "Deleted_already_told": {
+              "case": "deleted-told",
+              "actions": {
+                "HTTP_-_Release_lease_deleted_told": {
+                  "type": "Http",
+                  "description": "Gives the lease back and changes nothing else on the row: the ticket was told of the deletion by an earlier run, and is not told twice.",
+                  "inputs": {
+                    "method": "PATCH",
+                    "uri": "@{parameters('ledger_table_url')}(PartitionKey='@{triggerBody()?['workspaceId']}',RowKey='@{triggerBody()?['correlationId']}')",
+                    "headers": {
+                      "Accept": "application/json;odata=nometadata",
+                      "Content-Type": "application/json",
+                      "If-Match": "@{outputs('Compose_-_Ledger_row')?['odata.etag']}",
+                      "x-ms-date": "@{utcNow('R')}",
+                      "x-ms-version": "@parameters('storage_api_version')"
+                    },
+                    "body": {
+                      "SyncLeaseUntil": "",
+                      "LastTouched": "@{utcNow()}"
+                    },
+                    "authentication": {
+                      "type": "ManagedServiceIdentity",
+                      "audience": "https://storage.azure.com/"
+                    }
+                  },
+                  "runAfter": {}
+                },
+                "HTTP_-_Record_deleted_again": {
+                  "type": "Http",
+                  "description": "Writes the deleted row again without telling the ticket again. The sweep stops asking about a deleted incident once it reads this row, so if the earlier one was lost or is slow to reach the workspace, this one ends it.",
+                  "inputs": {
+                    "method": "POST",
+                    "uri": "@parameters('logs_ingestion_uri')",
+                    "headers": {
+                      "Content-Type": "application/json"
+                    },
+                    "body": [
+                      "@setProperty(setProperty(setProperty(outputs('Compose_-_Row'), 'Stage', 'deleted'), 'Detail', 'The incident was deleted in Microsoft Sentinel, and its ticket had already been told'), 'TimeGenerated', utcNow())"
+                    ],
+                    "authentication": {
+                      "type": "ManagedServiceIdentity",
+                      "audience": "https://monitor.azure.com"
+                    }
+                  },
+                  "runAfter": {
+                    "HTTP_-_Release_lease_deleted_told": [
+                      "Succeeded"
+                    ]
+                  }
+                }
+              }
+            },
+            "Nothing_can_be_told": {
               "case": "fault",
               "actions": {
-                "Set_variable_-_Ledger_has_no_ticket": {
+                "Set_variable_-_Nothing_can_be_told": {
                   "type": "SetVariable",
-                  "description": "The ledger has no ticket for this incident, so there is nothing to compare with and nothing to tell. It is handed to the failure exit, which fails the run, and nothing is guessed.",
+                  "description": "This run does not hold the incident's ledger row, so there is nothing to compare with and nothing is told: the ledger has no ticket for the incident, could not be read or written, or was held by another run for the whole of the wait. The reason is handed to the failure exit, which fails the run, and nothing is guessed.",
                   "inputs": {
                     "name": "fault",
-                    "value": "The ledger holds no ticket for this incident, so there is nothing to tell"
+                    "value": "@{if(startsWith(variables('lease'), 'refused:'), replace(variables('lease'), 'refused:', ''), if(equals(variables('lease'), 'none'), 'The ledger holds no ticket for this incident, so there is nothing to tell', 'Another run held this incident for the whole of the wait, so this run told the ticket nothing'))}"
                   },
                   "runAfter": {}
                 }
@@ -437,14 +889,15 @@ ${told_actions},
             "actions": {
               "Compose_-_Request": {
                 "type": "Compose",
-                "description": "The request in the form every ticket Logic App takes: the operation, the ticket, the destination it was raised in as the ledger row records it, a note listing what changed and naming the alerts and entities the ticket has not been told of (at most 30, then how many more), and for a close the incident's classification as the resolution, or, for an incident merged into another, that it was merged. The destination has to be the one the ticket was raised in: ServiceNow is asked for the ticket in that destination's table only, and Jira closes and reopens it with that destination's statuses. A row with no destination recorded names none, which is where new tickets go.",
+                "description": "The request in the form every ticket Logic App takes: the operation, the ticket, the destination it was raised in as the ledger row records it, a note listing what changed and naming the alerts and entities the ticket has not been told of (at most 30, then how many more, then what was kept off the ticket as confidential), and for a close the incident's classification as the resolution, or, for an incident merged into another, that it was merged. A note for an incident that is still open asks for a ticket someone closed to be carried on (carryOnIfClosed): the ticket Logic App reopens it, or raises a new ticket that carries the incident on where it cannot. The sweep's word that the incident was deleted is sent as a note that says so, and asks for nothing to be carried on. Nothing here sets a ticket's severity: it is set when the ticket is raised and never written again, so a change of severity is told in the note and the field is left to the people working the ticket. While detail is kept off the ticket, the analyst's closing comment is too, since it sums up the whole incident. The destination has to be the one the ticket was raised in: ServiceNow is asked for the ticket in that destination's table only, and Jira closes and reopens it with that destination's statuses. A row with no destination recorded names none, which is where new tickets go.",
                 "inputs": {
-                  "operation": "@{outputs('Compose_-_Operation')}",
+                  "operation": "@{if(equals(outputs('Compose_-_Operation'), 'deleted'), 'note', outputs('Compose_-_Operation'))}",
                   "correlationId": "@{triggerBody()?['correlationId']}",
                   "destination": "@{coalesce(outputs('Compose_-_Ledger_row')?['TicketDestination'], '')}",
                   "ticketId": "@{outputs('Compose_-_Ledger_row')?['TicketId']}",
-                  "note": "@{concat(if(equals(outputs('Compose_-_Operation'), 'reopen'), 'The incident was reopened.', 'The incident changed.'), if(empty(body('Select_-_Change_lines')), '', concat(decodeUriComponent('%0A'), '- ', join(body('Select_-_Change_lines'), concat(decodeUriComponent('%0A'), '- ')))), if(empty(body('Select_-_New_lines')), '', concat(decodeUriComponent('%0A'), '- ', join(body('Select_-_New_lines'), concat(decodeUriComponent('%0A'), '- ')))), if(greater(outputs('Compose_-_New')?['total'], length(body('Select_-_New_lines'))), concat(decodeUriComponent('%0A'), '- and ', string(sub(outputs('Compose_-_New')?['total'], length(body('Select_-_New_lines')))), ' more'), ''))}",
-                  "resolution": "@{if(greater(length(body('Filter_-_Merge_tag')), 0), 'The incident was merged into another incident in the Microsoft Defender portal, which closed it. Its alerts are worked under that incident now, so this ticket is closed as merged, not as resolved.', concat('The incident was closed. Classification: ', coalesce(triggerBody()?['incident']?['properties']?['classification'], 'none given'), '. Reason: ', coalesce(triggerBody()?['incident']?['properties']?['classificationReason'], 'none given'), '. Comment: ', if(empty(trim(coalesce(triggerBody()?['incident']?['properties']?['classificationComment'], ''))), 'none given.', concat(trim(coalesce(triggerBody()?['incident']?['properties']?['classificationComment'], '')), if(or(endsWith(trim(coalesce(triggerBody()?['incident']?['properties']?['classificationComment'], '')), '.'), endsWith(trim(coalesce(triggerBody()?['incident']?['properties']?['classificationComment'], '')), '!'), endsWith(trim(coalesce(triggerBody()?['incident']?['properties']?['classificationComment'], '')), '?')), '', '.')))))}"
+                  "note": "@{if(equals(outputs('Compose_-_Operation'), 'deleted'), 'The incident was deleted in Microsoft Sentinel, so this ticket will be told nothing more about it. It is left as it is, for someone here to finish and close.', concat(if(equals(outputs('Compose_-_Operation'), 'reopen'), 'The incident was reopened.', 'The incident changed.'), if(empty(body('Select_-_Change_lines')), '', concat(decodeUriComponent('%0A'), '- ', join(body('Select_-_Change_lines'), concat(decodeUriComponent('%0A'), '- ')))), if(empty(body('Select_-_New_lines')), '', concat(decodeUriComponent('%0A'), '- ', join(body('Select_-_New_lines'), concat(decodeUriComponent('%0A'), '- ')))), if(greater(outputs('Compose_-_New')?['named'], length(body('Select_-_New_lines'))), concat(decodeUriComponent('%0A'), '- and ', string(sub(outputs('Compose_-_New')?['named'], length(body('Select_-_New_lines')))), ' more'), ''), outputs('Compose_-_Withheld')))}",
+                  "carryOnIfClosed": "@and(equals(outputs('Compose_-_Operation'), 'note'), not(equals(outputs('Compose_-_Incident_now')?['status'], 'Closed')))",
+                  "resolution": "@{if(greater(length(body('Filter_-_Merge_tag')), 0), 'The incident was merged into another incident in the Microsoft Defender portal, which closed it. Its alerts are worked under that incident now, so this ticket is closed as merged, not as resolved.', concat('The incident was closed. Classification: ', coalesce(triggerBody()?['incident']?['properties']?['classification'], 'none given'), '. Reason: ', coalesce(triggerBody()?['incident']?['properties']?['classificationReason'], 'none given'), '. Comment: ', if(outputs('Compose_-_Withhold'), concat('kept off this ticket, because the incident holds a confidential alert. Those cleared to see it can read it on the incident', if(empty(outputs('Compose_-_Incident_link')), ' in Microsoft Sentinel.', concat(': ', outputs('Compose_-_Incident_link')))), if(empty(trim(coalesce(triggerBody()?['incident']?['properties']?['classificationComment'], ''))), 'none given.', concat(trim(coalesce(triggerBody()?['incident']?['properties']?['classificationComment'], '')), if(or(endsWith(trim(coalesce(triggerBody()?['incident']?['properties']?['classificationComment'], '')), '.'), endsWith(trim(coalesce(triggerBody()?['incident']?['properties']?['classificationComment'], '')), '!'), endsWith(trim(coalesce(triggerBody()?['incident']?['properties']?['classificationComment'], '')), '?')), '', '.'))))))}"
                 },
                 "runAfter": {}
               },
@@ -538,142 +991,334 @@ ${told_actions},
                   ]
                 }
               },
-              "Condition_-_Change_landed": {
-                "type": "If",
-                "description": "Records nothing until the ticket system has answered that the change landed: a close answered closed, a reopen answered open. A ticket system can accept a request and keep the ticket as it was, and recording a close that never happened would stop the incident's ticket from ever being closed. A note changes no state, so any answer will do.",
-                "expression": {
-                  "or": [
-                    {
-                      "equals": [
-                        "@outputs('Compose_-_Operation')",
-                        "note"
-                      ]
-                    },
-                    {
-                      "equals": [
-                        "@coalesce(variables('answer')?['state'], '')",
-                        "@if(equals(outputs('Compose_-_Operation'), 'close'), 'closed', 'open')"
-                      ]
-                    }
+              "Compose_-_Outcome": {
+                "type": "Compose",
+                "description": "How the ticket system's answer is read. Nothing is recorded as told until the answer says the change landed: a close answered closed, a reopen answered open. A ticket system can accept a request and keep the ticket as it was, and recording a close that never happened would stop the incident's ticket from ever being closed. A close answered open with the reason it was refused is held: the ticket system will not close the ticket yet, which is an answer and not a fault. A note is told whatever state the ticket is in, except one that asked for a closed ticket to be carried on and was answered closed, since the incident would then be open with no open ticket. The word that an incident was deleted has only to be delivered. Anything else is a fault.",
+                "inputs": "@if(equals(outputs('Compose_-_Operation'), 'deleted'), 'deleted', if(equals(outputs('Compose_-_Operation'), 'close'), if(equals(coalesce(variables('answer')?['state'], ''), 'closed'), 'landed', if(and(equals(coalesce(variables('answer')?['state'], ''), 'open'), not(empty(coalesce(variables('answer')?['refused'], '')))), 'held', 'fault')), if(equals(outputs('Compose_-_Operation'), 'reopen'), if(equals(coalesce(variables('answer')?['state'], ''), 'open'), 'landed', 'fault'), if(and(equals(coalesce(variables('answer')?['state'], ''), 'closed'), equals(outputs('Compose_-_Request')?['carryOnIfClosed'], true)), 'fault', 'landed'))))",
+                "runAfter": {
+                  "Switch_-_Ticket_system": [
+                    "Succeeded"
                   ]
-                },
-                "actions": {
-                  "Compose_-_Ticket_now": {
-                    "type": "Compose",
-                    "description": "The ticket that carries the incident now: the one the answer names, which is a new ticket when a closed one could not be reopened, or the ledger's own when the answer names none.",
-                    "inputs": "@if(empty(coalesce(variables('answer')?['ticketId'], '')), setProperty(setProperty(setProperty(json('{}'), 'TicketId', outputs('Compose_-_Ledger_row')?['TicketId']), 'TicketNumber', outputs('Compose_-_Ledger_row')?['TicketNumber']), 'TicketUrl', outputs('Compose_-_Ledger_row')?['TicketUrl']), setProperty(setProperty(setProperty(json('{}'), 'TicketId', variables('answer')?['ticketId']), 'TicketNumber', coalesce(variables('answer')?['ticketNumber'], '')), 'TicketUrl', coalesce(variables('answer')?['ticketUrl'], '')))",
-                    "runAfter": {}
-                  },
-                  "Condition_-_Carried_on_in_another_ticket": {
-                    "type": "If",
-                    "description": "A reopen the ticket system could not make on the old ticket is carried on in a new one, and the comment on the incident still names the old. The incident is told before the ledger takes the new ticket: a run that fails here asks the ticket system again next time, is answered with the same new ticket and writes the comment then, where a ledger that already named the new ticket would leave nothing to ask, and the incident naming the old ticket for good.",
-                    "expression": {
-                      "and": [
-                        {
-                          "not": {
-                            "equals": [
-                              "@coalesce(outputs('Compose_-_Ticket_now')?['TicketId'], '')",
-                              "@coalesce(outputs('Compose_-_Ledger_row')?['TicketId'], '')"
+                }
+              },
+              "Switch_-_Outcome": {
+                "type": "Switch",
+                "description": "Records what the answer means, in the ledger row first and then in the incident table.",
+                "expression": "@outputs('Compose_-_Outcome')",
+                "cases": {
+                  "Landed": {
+                    "case": "landed",
+                    "actions": {
+                      "Compose_-_Ticket_now": {
+                        "type": "Compose",
+                        "description": "The ticket that carries the incident now: the one the answer names, which is a new ticket when a closed one could not be reopened, or the ledger's own when the answer names none.",
+                        "inputs": "@if(empty(coalesce(variables('answer')?['ticketId'], '')), setProperty(setProperty(setProperty(json('{}'), 'TicketId', outputs('Compose_-_Ledger_row')?['TicketId']), 'TicketNumber', outputs('Compose_-_Ledger_row')?['TicketNumber']), 'TicketUrl', outputs('Compose_-_Ledger_row')?['TicketUrl']), setProperty(setProperty(setProperty(json('{}'), 'TicketId', variables('answer')?['ticketId']), 'TicketNumber', coalesce(variables('answer')?['ticketNumber'], '')), 'TicketUrl', coalesce(variables('answer')?['ticketUrl'], '')))",
+                        "runAfter": {}
+                      },
+                      "Condition_-_Carried_on_in_another_ticket": {
+                        "type": "If",
+                        "description": "A ticket the ticket system would not reopen is carried on in a new one, whether the incident was reopened or someone closed the ticket while the incident was still open, and the comment on the incident still names the old. The incident is told before the ledger takes the new ticket: a run that fails here asks the ticket system again next time, is answered with the same new ticket and writes the comment then, where a ledger that already named the new ticket would leave nothing to ask, and the incident naming the old ticket for good.",
+                        "expression": {
+                          "and": [
+                            {
+                              "not": {
+                                "equals": [
+                                  "@coalesce(outputs('Compose_-_Ticket_now')?['TicketId'], '')",
+                                  "@coalesce(outputs('Compose_-_Ledger_row')?['TicketId'], '')"
+                                ]
+                              }
+                            }
+                          ]
+                        },
+                        "actions": {
+                          "HTTP_-_Comment_new_ticket_on_incident": {
+                            "type": "Http",
+                            "description": "Tells the analyst, on the incident itself, which ticket carries it now and which it carries on from, in the words the responder's comment uses, so whoever reads the latest of them has the ticket to work. It is a new comment, not the first one rewritten: the Microsoft Defender portal does not show an edit made to a comment through the API. If the ledger write after it is lost, the next run adds the comment again, which repeats it but never leaves the incident naming a closed ticket.",
+                            "inputs": {
+                              "method": "PUT",
+                              "uri": "https://management.azure.com@{triggerBody()?['incidentArmId']}/comments/@{guid()}",
+                              "queries": {
+                                "api-version": "@parameters('sentinel_api_version')"
+                              },
+                              "body": {
+                                "properties": {
+                                  "message": "Ticket @{outputs('Compose_-_Ticket_now')?['TicketNumber']} (@{outputs('Compose_-_Ledger_row')?['TicketSystem']}) holds this incident: @{outputs('Compose_-_Ticket_now')?['TicketUrl']}. Correlation id: @{triggerBody()?['correlationId']}. It carries on from @{coalesce(outputs('Compose_-_Ledger_row')?['TicketNumber'], 'an earlier ticket')}, which @{if(equals(outputs('Compose_-_Operation'), 'reopen'), 'could not be reopened.', 'was closed while this incident was still open, and could not be reopened.')}"
+                                }
+                              },
+                              "authentication": {
+                                "type": "ManagedServiceIdentity",
+                                "audience": "https://management.azure.com/"
+                              }
+                            },
+                            "runAfter": {}
+                          }
+                        },
+                        "else": {
+                          "actions": {}
+                        },
+                        "runAfter": {
+                          "Compose_-_Ticket_now": [
+                            "Succeeded"
+                          ]
+                        }
+                      },
+                        "HTTP_-_Record_sync_on_ledger": {
+                          "type": "Http",
+                          "description": "Writes what the ticket has now been told to the ledger row, once the ticket system has answered that the change landed, and gives the lease back: the ticket that carries the incident, the values it shows, how recent the picture of the incident was, and the keys of every alert and entity on the incident, the incident's own first and then those told before, at most ${told_limit} of each. A close keeps the lists as they were: a ticket is closed with its resolution alone, so the alerts and entities that arrived were not told, and are named the next time the ticket is told anything. A row that kept no lists is given them all the same, without anything named. A close the ticket system had refused is no longer held once anything lands, so that record is cleared. If-Match carries the row version read under the lease, so the write is refused if anything else wrote the row meanwhile. If this write is lost the ticket is told again next time, which repeats a note but never loses a close, an alert or an entity.",
+                          "inputs": {
+                            "method": "PATCH",
+                            "uri": "@{parameters('ledger_table_url')}(PartitionKey='@{triggerBody()?['workspaceId']}',RowKey='@{triggerBody()?['correlationId']}')",
+                            "headers": {
+                              "Accept": "application/json;odata=nometadata",
+                              "Content-Type": "application/json",
+                              "If-Match": "@{outputs('Compose_-_Ledger_row')?['odata.etag']}",
+                              "x-ms-date": "@{utcNow('R')}",
+                              "x-ms-version": "@parameters('storage_api_version')"
+                            },
+                            "body": {
+                              "State": "@{if(equals(outputs('Compose_-_Operation'), 'close'), 'closed', 'open')}",
+                              "TicketId": "@{outputs('Compose_-_Ticket_now')?['TicketId']}",
+                              "TicketNumber": "@{outputs('Compose_-_Ticket_now')?['TicketNumber']}",
+                              "TicketUrl": "@{outputs('Compose_-_Ticket_now')?['TicketUrl']}",
+                              "SyncedStatus": "@{outputs('Compose_-_Incident_now')?['status']}",
+                              "SyncedSeverity": "@{outputs('Compose_-_Incident_now')?['severity']}",
+                              "SyncedOwner": "@{outputs('Compose_-_Incident_now')?['owner']}",
+                              "SyncedAlertCount": "@{outputs('Compose_-_Incident_now')?['alertCount']}",
+                              "SyncedAlertIds": "@{string(take(union(if(and(equals(outputs('Compose_-_Operation'), 'close'), outputs('Compose_-_Told_before')?['alertsRecorded']), json('[]'), body('Select_-_Alert_keys')), outputs('Compose_-_Told_before')?['alerts']), ${told_limit}))}",
+                              "SyncedEntityKeys": "@{string(take(union(if(and(equals(outputs('Compose_-_Operation'), 'close'), outputs('Compose_-_Told_before')?['entitiesRecorded']), json('[]'), body('Select_-_Entity_keys')), outputs('Compose_-_Told_before')?['entities']), ${told_limit}))}",
+                              "SyncedModified": "@{if(empty(coalesce(triggerBody()?['incident']?['properties']?['lastModifiedTimeUtc'], '')), coalesce(outputs('Compose_-_Ledger_row')?['SyncedModified'], ''), triggerBody()?['incident']?['properties']?['lastModifiedTimeUtc'])}",
+                              "CloseHeldSince": "",
+                              "CloseHeldReason": "",
+                              "SyncLeaseUntil": "",
+                              "LastSyncedAt": "@{utcNow()}",
+                              "LastTouched": "@{utcNow()}"
+                            },
+                            "authentication": {
+                              "type": "ManagedServiceIdentity",
+                              "audience": "https://storage.azure.com/"
+                            }
+                          },
+                          "runAfter": {
+                            "Condition_-_Carried_on_in_another_ticket": [
+                              "Succeeded"
+                            ]
+                          }
+                        },
+                        "HTTP_-_Record_synced": {
+                          "type": "Http",
+                          "description": "The row that says the ticket was told: closed for a close, noted for a note or a reopen, with what changed and, for a note or a reopen, how many new alerts and entities it named and how many were kept off the ticket as confidential; for an incident merged into another, that it was merged; for a ticket someone had closed while the incident was open, that it was reopened or which ticket carries it on; and for a reopen carried on in a new ticket, which ticket it continues. It names the ticket that carries the incident now.",
+                          "inputs": {
+                            "method": "POST",
+                            "uri": "@parameters('logs_ingestion_uri')",
+                            "headers": {
+                              "Content-Type": "application/json"
+                            },
+                            "body": [
+                              "@setProperty(setProperty(setProperty(setProperty(setProperty(setProperty(outputs('Compose_-_Row'), 'TicketId', outputs('Compose_-_Ticket_now')?['TicketId']), 'TicketNumber', outputs('Compose_-_Ticket_now')?['TicketNumber']), 'TicketUrl', outputs('Compose_-_Ticket_now')?['TicketUrl']), 'Stage', if(equals(outputs('Compose_-_Operation'), 'close'), 'closed', 'noted')), 'Detail', concat(if(equals(outputs('Compose_-_Operation'), 'reopen'), concat('Reopened. ', if(empty(coalesce(variables('answer')?['continues'], '')), '', concat(coalesce(variables('answer')?['ticketNumber'], ''), ' continues ', variables('answer')?['continues'], ', which could not be reopened. '))), if(and(equals(outputs('Compose_-_Operation'), 'close'), greater(length(body('Filter_-_Merge_tag')), 0)), 'Merged into another incident. ', if(and(equals(outputs('Compose_-_Operation'), 'close'), outputs('Compose_-_Withhold')), 'The closing comment was kept off the ticket, because the incident holds a confidential alert. ', if(and(equals(outputs('Compose_-_Operation'), 'note'), not(empty(coalesce(variables('answer')?['continues'], '')))), concat('The ticket was closed while the incident was still open. ', coalesce(variables('answer')?['ticketNumber'], ''), ' continues ', variables('answer')?['continues'], ', which could not be reopened. '), if(and(equals(outputs('Compose_-_Operation'), 'note'), equals(coalesce(variables('answer')?['reopened'], false), true)), 'The ticket was closed while the incident was still open, and was reopened. ', ''))))), join(body('Select_-_Change_lines'), '; '), if(and(greater(outputs('Compose_-_New')?['total'], 0), not(equals(outputs('Compose_-_Operation'), 'close'))), concat(if(empty(body('Select_-_Change_lines')), '', '; '), 'New alerts: ', string(outputs('Compose_-_New')?['alerts']), ', new entities: ', string(outputs('Compose_-_New')?['entities'])), ''), if(and(or(greater(outputs('Compose_-_New')?['withheldAlerts'], 0), greater(outputs('Compose_-_New')?['withheldEntities'], 0)), not(equals(outputs('Compose_-_Operation'), 'close'))), concat('; kept off the ticket as confidential: alerts ', string(outputs('Compose_-_New')?['withheldAlerts']), ', entities ', string(outputs('Compose_-_New')?['withheldEntities'])), ''))), 'TimeGenerated', utcNow())"
+                            ],
+                            "authentication": {
+                              "type": "ManagedServiceIdentity",
+                              "audience": "https://monitor.azure.com"
+                            }
+                          },
+                          "runAfter": {
+                            "HTTP_-_Record_sync_on_ledger": [
+                              "Succeeded"
                             ]
                           }
                         }
-                      ]
-                    },
+                    }
+                  },
+                  "Held": {
+                    "case": "held",
                     "actions": {
-                      "HTTP_-_Comment_new_ticket_on_incident": {
-                        "type": "Http",
-                        "description": "Tells the analyst, on the incident itself, which ticket carries it now and which it carries on from, in the words the responder's comment uses, so whoever reads the latest of them has the ticket to work. It is a new comment, not the first one rewritten: the Microsoft Defender portal does not show an edit made to a comment through the API. If the ledger write after it is lost, the next run adds the comment again, which repeats it but never leaves the incident naming a closed ticket.",
-                        "inputs": {
-                          "method": "PUT",
-                          "uri": "https://management.azure.com@{triggerBody()?['incidentArmId']}/comments/@{guid()}",
-                          "queries": {
-                            "api-version": "@parameters('sentinel_api_version')"
-                          },
-                          "body": {
-                            "properties": {
-                              "message": "Ticket @{outputs('Compose_-_Ticket_now')?['TicketNumber']} (@{outputs('Compose_-_Ledger_row')?['TicketSystem']}) holds this incident: @{outputs('Compose_-_Ticket_now')?['TicketUrl']}. Correlation id: @{triggerBody()?['correlationId']}. It carries on from @{coalesce(outputs('Compose_-_Ledger_row')?['TicketNumber'], 'an earlier ticket')}, which could not be reopened."
+                      "Condition_-_Ticket_not_yet_told_the_close_is_held": {
+                        "type": "If",
+                        "description": "The ticket is told once that the incident is closed and why it could not be closed with it, so whoever works the ticket knows it now waits on them. The ledger keeps when the close was first held, and while it does, later tries tell the ticket nothing more.",
+                        "expression": {
+                          "and": [
+                            {
+                              "equals": [
+                                "@empty(coalesce(outputs('Compose_-_Ledger_row')?['CloseHeldSince'], ''))",
+                                true
+                              ]
                             }
+                          ]
+                        },
+                        "actions": {
+                          "Compose_-_Held_request": {
+                            "type": "Compose",
+                            "description": "A note for the ticket that says the incident is closed, what the ticket system said when it would not close the ticket, the resolution it would have been closed with, and what else changed. It asks for nothing to be carried on: the ticket is open.",
+                            "inputs": {
+                              "operation": "note",
+                              "correlationId": "@{triggerBody()?['correlationId']}",
+                              "destination": "@{coalesce(outputs('Compose_-_Ledger_row')?['TicketDestination'], '')}",
+                              "ticketId": "@{outputs('Compose_-_Ledger_row')?['TicketId']}",
+                              "note": "@{concat('The incident was closed in Microsoft Sentinel, and this ticket could not be closed with it.', decodeUriComponent('%0A'), '- ', coalesce(variables('answer')?['refused'], 'No reason was given.'), decodeUriComponent('%0A'), '- ', outputs('Compose_-_Request')?['resolution'], if(empty(body('Select_-_Change_lines')), '', concat(decodeUriComponent('%0A'), '- ', join(body('Select_-_Change_lines'), concat(decodeUriComponent('%0A'), '- ')))), decodeUriComponent('%0A'), '${held_closing_words}')}"
+                            },
+                            "runAfter": {}
                           },
-                          "authentication": {
-                            "type": "ManagedServiceIdentity",
-                            "audience": "https://management.azure.com/"
+                          "Switch_-_Ticket_system_for_held_note": {
+                            "type": "Switch",
+                            "description": "The note goes through the ticket Logic App for the system that holds the ticket, as the close did. One case per ticket system deployed. A system with no case was ended as a fault before this step.",
+                            "expression": "@outputs('Compose_-_Ledger_row')?['TicketSystem']",
+                            "cases": {
+  %{ for i, s in ticket_systems ~}
+                            "Ticket_system_${s.key}": {
+                              "case": "${s.key}",
+                              "actions": {
+                                "Workflow_-_Note_close_held_${s.key}": {
+                                  "type": "Workflow",
+                                  "description": "Adds the note to the ${s.key} ticket and waits for the answer. It is asked once, as the close was. A failure fails this run before the ledger records that the ticket was told, so the next run tells it.",
+                                  "inputs": {
+                                    "host": {
+                                      "triggerName": "When_called",
+                                      "workflow": {
+                                        "id": "${s.workflow_id}"
+                                      }
+                                    },
+                                    "body": "@outputs('Compose_-_Held_request')",
+                                    "retryPolicy": {
+                                      "type": "none"
+                                    }
+                                  },
+                                  "runAfter": {}
+                                }
+                              }
+                            }%{ if i < length(ticket_systems) - 1 },%{ endif }
+  %{ endfor ~}
+                            },
+                            "default": {
+                              "actions": {}
+                            },
+                            "runAfter": {
+                              "Compose_-_Held_request": [
+                                "Succeeded"
+                              ]
+                            }
                           }
                         },
+                        "else": {
+                          "actions": {}
+                        },
                         "runAfter": {}
-                      }
-                    },
-                    "else": {
-                      "actions": {}
-                    },
-                    "runAfter": {
-                      "Compose_-_Ticket_now": [
-                        "Succeeded"
-                      ]
+                      },
+                        "HTTP_-_Record_close_held_on_ledger": {
+                          "type": "Http",
+                          "description": "Records that the close is held, since when and why, and gives the lease back. The ticket stays open on the ledger, so every later run asks for the close again, and the first time it was held is kept, so the ticket is told once and not at every try. The values the ticket shows are recorded as told, which they were in the note: if the incident is opened again, that is then a change the ticket hears of. The lists of alerts and entities are left as they were, as a close leaves them. If-Match carries the row version read under the lease.",
+                          "inputs": {
+                            "method": "PATCH",
+                            "uri": "@{parameters('ledger_table_url')}(PartitionKey='@{triggerBody()?['workspaceId']}',RowKey='@{triggerBody()?['correlationId']}')",
+                            "headers": {
+                              "Accept": "application/json;odata=nometadata",
+                              "Content-Type": "application/json",
+                              "If-Match": "@{outputs('Compose_-_Ledger_row')?['odata.etag']}",
+                              "x-ms-date": "@{utcNow('R')}",
+                              "x-ms-version": "@parameters('storage_api_version')"
+                            },
+                            "body": {
+                              "CloseHeldSince": "@{if(empty(coalesce(outputs('Compose_-_Ledger_row')?['CloseHeldSince'], '')), utcNow(), outputs('Compose_-_Ledger_row')?['CloseHeldSince'])}",
+                              "CloseHeldReason": "@{take(coalesce(variables('answer')?['refused'], ''), 500)}",
+                              "SyncedStatus": "@{outputs('Compose_-_Incident_now')?['status']}",
+                              "SyncedSeverity": "@{outputs('Compose_-_Incident_now')?['severity']}",
+                              "SyncedOwner": "@{outputs('Compose_-_Incident_now')?['owner']}",
+                              "SyncedAlertCount": "@{outputs('Compose_-_Incident_now')?['alertCount']}",
+                              "SyncedModified": "@{if(empty(coalesce(triggerBody()?['incident']?['properties']?['lastModifiedTimeUtc'], '')), coalesce(outputs('Compose_-_Ledger_row')?['SyncedModified'], ''), triggerBody()?['incident']?['properties']?['lastModifiedTimeUtc'])}",
+                              "SyncLeaseUntil": "",
+                              "LastSyncedAt": "@{utcNow()}",
+                              "LastTouched": "@{utcNow()}"
+                            },
+                            "authentication": {
+                              "type": "ManagedServiceIdentity",
+                              "audience": "https://storage.azure.com/"
+                            }
+                          },
+                          "runAfter": {
+                            "Condition_-_Ticket_not_yet_told_the_close_is_held": [
+                              "Succeeded"
+                            ]
+                          }
+                        },
+                        "HTTP_-_Record_held": {
+                          "type": "Http",
+                          "description": "The row that says the incident is closed and its ticket is held open, with what the ticket system said. Held is not a failure, so nothing alerts on it, and it is not an answer the sweep takes as final: the sweep sees a closed incident whose ticket was last told it was open, and asks again.",
+                          "inputs": {
+                            "method": "POST",
+                            "uri": "@parameters('logs_ingestion_uri')",
+                            "headers": {
+                              "Content-Type": "application/json"
+                            },
+                            "body": [
+                              "@setProperty(setProperty(setProperty(outputs('Compose_-_Row'), 'Stage', 'held'), 'Detail', concat(if(empty(coalesce(outputs('Compose_-_Ledger_row')?['CloseHeldSince'], '')), 'The ticket could not be closed, and was told so. ', 'The ticket still could not be closed. '), coalesce(variables('answer')?['refused'], 'No reason was given.'))), 'TimeGenerated', utcNow())"
+                            ],
+                            "authentication": {
+                              "type": "ManagedServiceIdentity",
+                              "audience": "https://monitor.azure.com"
+                            }
+                          },
+                          "runAfter": {
+                            "HTTP_-_Record_close_held_on_ledger": [
+                              "Succeeded"
+                            ]
+                          }
+                        }
                     }
                   },
-                  "HTTP_-_Record_sync_on_ledger": {
-                    "type": "Http",
-                    "description": "Writes what the ticket has now been told to the ledger row, once the ticket system has answered that the change landed: the ticket that carries the incident, the values it shows, and the keys of every alert and entity on the incident, the incident's own first and then those told before, at most ${told_limit} of each. A close keeps the lists as they were: a ticket is closed with its resolution alone, so the alerts and entities that arrived were not told, and are named the next time the ticket is told anything. A row that kept no lists is given them all the same, without anything named. If this write is lost the ticket is told again next time, which repeats a note but never loses a close, an alert or an entity.",
-                    "inputs": {
-                      "method": "PATCH",
-                      "uri": "@{parameters('ledger_table_url')}(PartitionKey='@{triggerBody()?['workspaceId']}',RowKey='@{triggerBody()?['correlationId']}')",
-                      "headers": {
-                        "Accept": "application/json;odata=nometadata",
-                        "Content-Type": "application/json",
-                        "If-Match": "*",
-                        "x-ms-date": "@{utcNow('R')}",
-                        "x-ms-version": "@parameters('storage_api_version')"
-                      },
-                      "body": {
-                        "State": "@{if(equals(outputs('Compose_-_Operation'), 'close'), 'closed', 'open')}",
-                        "TicketId": "@{outputs('Compose_-_Ticket_now')?['TicketId']}",
-                        "TicketNumber": "@{outputs('Compose_-_Ticket_now')?['TicketNumber']}",
-                        "TicketUrl": "@{outputs('Compose_-_Ticket_now')?['TicketUrl']}",
-                        "SyncedStatus": "@{outputs('Compose_-_Incident_now')?['status']}",
-                        "SyncedSeverity": "@{outputs('Compose_-_Incident_now')?['severity']}",
-                        "SyncedOwner": "@{outputs('Compose_-_Incident_now')?['owner']}",
-                        "SyncedAlertCount": "@{outputs('Compose_-_Incident_now')?['alertCount']}",
-                        "SyncedAlertIds": "@{string(take(union(if(and(equals(outputs('Compose_-_Operation'), 'close'), outputs('Compose_-_Told_before')?['alertsRecorded']), json('[]'), body('Select_-_Alert_keys')), outputs('Compose_-_Told_before')?['alerts']), ${told_limit}))}",
-                        "SyncedEntityKeys": "@{string(take(union(if(and(equals(outputs('Compose_-_Operation'), 'close'), outputs('Compose_-_Told_before')?['entitiesRecorded']), json('[]'), body('Select_-_Entity_keys')), outputs('Compose_-_Told_before')?['entities']), ${told_limit}))}",
-                        "LastSyncedAt": "@{utcNow()}",
-                        "LastTouched": "@{utcNow()}"
-                      },
-                      "authentication": {
-                        "type": "ManagedServiceIdentity",
-                        "audience": "https://storage.azure.com/"
-                      }
-                    },
-                    "runAfter": {
-                      "Condition_-_Carried_on_in_another_ticket": [
-                        "Succeeded"
-                      ]
-                    }
-                  },
-                  "HTTP_-_Record_synced": {
-                    "type": "Http",
-                    "description": "The row that says the ticket was told: closed for a close, noted for a note or a reopen, with what changed and, for a note or a reopen, how many new alerts and entities it named, for an incident merged into another, that it was merged, and for a reopen carried on in a new ticket, which ticket it continues. It names the ticket that carries the incident now.",
-                    "inputs": {
-                      "method": "POST",
-                      "uri": "@parameters('logs_ingestion_uri')",
-                      "headers": {
-                        "Content-Type": "application/json"
-                      },
-                      "body": [
-                        "@setProperty(setProperty(setProperty(setProperty(setProperty(setProperty(outputs('Compose_-_Row'), 'TicketId', outputs('Compose_-_Ticket_now')?['TicketId']), 'TicketNumber', outputs('Compose_-_Ticket_now')?['TicketNumber']), 'TicketUrl', outputs('Compose_-_Ticket_now')?['TicketUrl']), 'Stage', if(equals(outputs('Compose_-_Operation'), 'close'), 'closed', 'noted')), 'Detail', concat(if(equals(outputs('Compose_-_Operation'), 'reopen'), concat('Reopened. ', if(empty(coalesce(variables('answer')?['continues'], '')), '', concat(coalesce(variables('answer')?['ticketNumber'], ''), ' continues ', variables('answer')?['continues'], ', which could not be reopened. '))), if(and(equals(outputs('Compose_-_Operation'), 'close'), greater(length(body('Filter_-_Merge_tag')), 0)), 'Merged into another incident. ', '')), join(body('Select_-_Change_lines'), '; '), if(and(greater(outputs('Compose_-_New')?['total'], 0), not(equals(outputs('Compose_-_Operation'), 'close'))), concat(if(empty(body('Select_-_Change_lines')), '', '; '), 'New alerts: ', string(outputs('Compose_-_New')?['alerts']), ', new entities: ', string(outputs('Compose_-_New')?['entities'])), ''))), 'TimeGenerated', utcNow())"
-                      ],
-                      "authentication": {
-                        "type": "ManagedServiceIdentity",
-                        "audience": "https://monitor.azure.com"
-                      }
-                    },
-                    "runAfter": {
-                      "HTTP_-_Record_sync_on_ledger": [
-                        "Succeeded"
-                      ]
+                  "Deleted": {
+                    "case": "deleted",
+                    "actions": {
+                        "HTTP_-_Record_deleted_on_ledger": {
+                          "type": "Http",
+                          "description": "Records when the ticket was told the incident was deleted, and gives the lease back. A later run for the same incident reads this and does not tell the ticket twice, which matters because a row in the incident table can take minutes to be read back, and the sweep may ask again before it is. If-Match carries the row version read under the lease.",
+                          "inputs": {
+                            "method": "PATCH",
+                            "uri": "@{parameters('ledger_table_url')}(PartitionKey='@{triggerBody()?['workspaceId']}',RowKey='@{triggerBody()?['correlationId']}')",
+                            "headers": {
+                              "Accept": "application/json;odata=nometadata",
+                              "Content-Type": "application/json",
+                              "If-Match": "@{outputs('Compose_-_Ledger_row')?['odata.etag']}",
+                              "x-ms-date": "@{utcNow('R')}",
+                              "x-ms-version": "@parameters('storage_api_version')"
+                            },
+                            "body": {
+                              "DeletedAt": "@{utcNow()}",
+                              "SyncLeaseUntil": "",
+                              "LastTouched": "@{utcNow()}"
+                            },
+                            "authentication": {
+                              "type": "ManagedServiceIdentity",
+                              "audience": "https://storage.azure.com/"
+                            }
+                          },
+                          "runAfter": {}
+                        },
+                        "HTTP_-_Record_deleted": {
+                          "type": "Http",
+                          "description": "The row that says the ticket was told the incident was deleted. The sweep stops asking about the incident once it reads it.",
+                          "inputs": {
+                            "method": "POST",
+                            "uri": "@parameters('logs_ingestion_uri')",
+                            "headers": {
+                              "Content-Type": "application/json"
+                            },
+                            "body": [
+                              "@setProperty(setProperty(setProperty(outputs('Compose_-_Row'), 'Stage', 'deleted'), 'Detail', 'The incident was deleted in Microsoft Sentinel, and its ticket was told'), 'TimeGenerated', utcNow())"
+                            ],
+                            "authentication": {
+                              "type": "ManagedServiceIdentity",
+                              "audience": "https://monitor.azure.com"
+                            }
+                          },
+                          "runAfter": {
+                            "HTTP_-_Record_deleted_on_ledger": [
+                              "Succeeded"
+                            ]
+                          }
+                        }
                     }
                   }
                 },
-                "else": {
+                "default": {
                   "actions": {
                     "Set_variable_-_Change_did_not_land": {
                       "type": "SetVariable",
@@ -687,7 +1332,7 @@ ${told_actions},
                   }
                 },
                 "runAfter": {
-                  "Switch_-_Ticket_system": [
+                  "Compose_-_Outcome": [
                     "Succeeded"
                   ]
                 }
@@ -702,7 +1347,7 @@ ${told_actions},
         }
       },
       "runAfter": {
-        "Initialize_variable_-_Answer": [
+        "Initialize_variable_-_Ledger_row": [
           "Succeeded"
         ]
       }

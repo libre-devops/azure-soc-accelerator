@@ -164,32 +164,54 @@ It reads the instance and changes nothing.
   answer, and counts a ticket as closed when it is no longer active or is in the state
   `servicenow_close_fields` sets, since a resolved ticket in the incident table is still active.
 
-Either way the close is answered with a 409, `TicketNotClosed`, carrying ServiceNow's message or the
-state the ticket was kept in, and the run fails. A 409 is not asked again at once, since only someone
-acting on the ticket can change the answer. `sync` leaves the ledger as it was and records the
-refusal like any other failure, as a `failed` row in `SocIncidents_CL` and a comment on the incident,
-and the sweep asks again: after twenty minutes, then after longer and longer waits, up to four
-hours, for a week (`sweep` in the module's variables). So the ticket closes within a few hours of
-whatever held it open being done, and sooner if the incident changes or the dispatcher is run on it
-by hand.
+Either way nothing is broken: ServiceNow is waiting for a person. So the close is answered as any
+other, a 200 with the ticket still `open`, and ServiceNow's message or the state the ticket was
+kept in as `refused`. No run fails and no alert fires. What follows is `sync`'s to decide:
 
-The ticket of an Azure Monitor alert has no incident, and nothing asks again for it. So when
-ServiceNow refuses to close one whose alert has resolved, `intake` notes on the ticket that the
-alert resolved and what ServiceNow said, and its run fails: whoever works the ticket closes it by
-hand once what held it open is done.
+- it adds one work note to the ticket: the incident was closed in Microsoft Sentinel, what
+  ServiceNow said, and the resolution the ticket would have been closed with;
+- it writes a `held` row to `SocIncidents_CL` with the same reason, and the ledger keeps when the
+  close was first held, so the ticket is told once however often the close is tried;
+- the sweep asks again: after twenty minutes, then after longer and longer waits, up to four
+  hours, for a week (`sweep` in the module's variables). So the ticket closes within a few hours
+  of whatever held it open being done, and sooner if the incident changes or the dispatcher is
+  run on it by hand. After the week it is left to whoever works the ticket.
+
+Any other failure of the close, such as a 401 or a 500, is a fault: it is answered 502, the run
+fails, and it is recorded like any other failure.
+
+The severity field is set when a ticket is raised and never written again. When the incident's
+severity changes in Microsoft Sentinel the ticket is given a work note that says so, and the field
+stays as ServiceNow, or whoever works the ticket, has it.
+
+The ticket of an Azure Monitor alert has no incident, and `intake` never closes it. When the alert
+resolves, `intake` adds a note saying so and leaves the ticket open, and whoever works the ticket
+closes it, once its cause is dealt with and whatever else holds it open is done.
 
 A closed security incident is final. Its write rules refuse every change to a Closed or Cancelled
-record, admin included, though a work note still lands. So when an incident is reopened in
-Microsoft Sentinel after its ticket closed, the ticket cannot follow, and `ticket-servicenow`
-carries the incident on in a new ticket instead:
+record, admin included, though a work note still lands. A table can also be set up to refuse the
+write out loud, with a 403. Either way a closed ticket cannot follow its incident, and there are
+two ways an incident comes to need it to: the incident is reopened in Microsoft Sentinel after its
+ticket closed, or someone closes the ticket in ServiceNow while the incident is still open. The
+second is found the next time the incident changes, when `sync` has a note for the ticket and the
+ticket turns out to be closed. In both, `ticket-servicenow` asks ServiceNow to reopen the ticket,
+and where ServiceNow keeps it closed, carries the incident on in a new ticket instead:
 
 - the new ticket takes the closed one's title and severity, and its description begins "Continues
-  SIR0010042", with a link, before repeating what the closed one said; the reopen note is its first
-  work note;
+  SIR0010042", with a link and why the closed ticket was not reopened, before repeating what the
+  closed one said; the note the request carried is its first work note;
 - it is made in the same table with the fields every new ticket gets, and the same correlation id;
 - the closed ticket is given a work note naming the new one, with a link;
-- the ledger takes the new ticket, and the `noted` row reads "Reopened. SIR0010050 continues
-  SIR0010042, which could not be reopened."
+- the incident is given a comment naming the new ticket and the one it carries on from;
+- the ledger takes the new ticket, and the `noted` row says which happened: "Reopened. SIR0010050
+  continues SIR0010042, which could not be reopened." for an incident that was reopened, and
+  "The ticket was closed while the incident was still open. SIR0010050 continues SIR0010042,
+  which could not be reopened." for a ticket someone closed.
+
+On a table where a closed ticket can be reopened, such as the ordinary `incident` table, it is
+reopened with `servicenow_reopen_fields`, and the row says so. A ticket is only ever carried on
+for an incident that is open: a closed incident's closed ticket is left closed, and a note for it
+is added as a work note.
 
 Before it makes one, it looks for an open ticket with the correlation id, so a run asked twice
 never makes two, and a lookup for the incident's ticket finds an open ticket before a closed one.
