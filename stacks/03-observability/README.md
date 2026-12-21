@@ -54,6 +54,7 @@ on, and its identity.
 | Claims that never finished | Incidents whose latest row is `claimed` or `dispatched` and older than the grace period. Should be empty. | `open_item_lookback` |
 | Minutes from incident to ticket, by responder | Median and 95th percentile wait from Sentinel creating the incident to the ticket being opened. | 7 days |
 | Failures by Logic App | `failed` rows, by the Logic App that wrote them and the reason it gave. | 7 days |
+| Closes a ticket system is holding | Incidents closed in Microsoft Sentinel whose ticket would not close with them and has not closed since: since when, how often the close has been asked for, and what the ticket system said. A held close fails no run and fires no alert, since only a person can do what the ticket system is waiting for, so this is where it shows. Each line is a ticket for someone to finish and close. | 30 days |
 | Incidents the default responder took, by product | Tickets the default responder opened, each counted once under every product its incident's alerts came from (`AdditionalData.alertProductNames` in `SecurityIncident`), with the last of them. A product that turns up here often is one no route names: give it a route in the SOAR stack's `responders`. | 30 days |
 
 ### Logic Apps
@@ -126,13 +127,19 @@ variable. "Ticket" says whether the alert also raises a ticket, or only emails (
 | --- | --- | --- | --- | --- |
 | An incident has no ticket | 1 | Yes | An incident that is not closed or deleted, older than the grace period, has no `opened` row, and no other row that names a ticket. | Run `incidents-without-ticket.kql` to list them, then the journey query for each. No rows at all means the dispatcher never ran: check the "Sentinel could not run" alert and the automation rule. A `failed` row says which step broke. Raise the ticket by hand if the fix will take a while. |
 | A claim never finished | 2 | Yes | An incident's latest row is `claimed` or `dispatched` and older than the grace period. | Run `unfinished-claims.kql`, then the journey query: the last row names the Logic App and run. Open that run's history; if it failed, the "A Logic App run failed" alert has the error code. |
-| A Logic App run failed | 2 | Yes | A Logic App run ended Failed, TimedOut or Aborted, other than the runs that raise tickets for alerts. Timer runs (the sweep and watch) are covered too: their correlation id is the run's own id. | Run `logic-app-failed-runs.kql`: it gives the workflow, run id, error code and correlation id. Open the run's history in the portal to see the failing action. A failed watch run writes no row: its run history is the only record. A ticket it missed is sent through again at its next offset. |
+| A Logic App run failed | 2 | Yes | A Logic App run ended Failed, TimedOut or Aborted, other than the runs that raise tickets for alerts. Each Logic App has an alert, and a ticket, of its own, whose title names it. Timer runs (the sweep and watch) are covered too: their correlation id is the run's own id. | Run `logic-app-failed-runs.kql`: it gives the workflow, run id, error code and correlation id. Open the run's history in the portal to see the failing action. A failed watch run writes no row: its run history is the only record. A ticket it missed is sent through again at its next offset. |
 | Sentinel could not run a playbook or rule | 1 | Yes | `SentinelHealth` recorded an automation rule run or playbook trigger that did not succeed. | Run `sentinel-health.kql`: `Reason` and `Description` say why, and name the automation rule or playbook to fix. An incident whose playbook never started will usually show under "An incident has no ticket" too. |
-| A ticket could not be raised | 1 | No | The `intake` Logic App, or a run it started for an alert (its correlation id starts `alert-`), ended Failed, TimedOut or Aborted. | Run `logic-app-failed-runs.kql` and open the run: a ticket system that refused or did not answer is the usual cause. The alert that asked for the ticket still emailed; raise that ticket by hand if the fix will take a while. When the run's error names a close the ticket system refused (`TicketNotClosed`), the ticket exists and carries a note saying so: close it by hand once what holds it open is done. |
+| A ticket could not be raised | 1 | No | The `intake` Logic App, or a run it started for an alert (its correlation id starts `alert-`), ended Failed, TimedOut or Aborted. Each Logic App has an alert of its own, which names it. | Run `logic-app-failed-runs.kql` and open the run: a ticket system that refused or did not answer is the usual cause. The alert that asked for the ticket still emailed; raise that ticket by hand if the fix will take a while. When the run's error names `Workflow_-_Note_alert_resolved_...`, the alert's ticket exists but has no note saying the alert resolved: look at the alert in Azure Monitor and close the ticket by hand when its cause is dealt with. |
 
 Every alert resolves itself once its query returns nothing, so a condition that lasts raises one
-alert rather than one per evaluation. While an alert is open, a second stuck incident or failed run
-does not notify again: the dashboard lists them all. The two alerts about incidents still waiting
+alert rather than one per evaluation. The two alerts about failed runs are split by the Logic App's
+name: Azure Monitor keeps an alert for each Logic App, which fires and resolves on its own and raises
+a ticket of its own, so while one Logic App's alert is open a failure in another still fires. One
+fault can fail runs in more than one Logic App, a responder and the ticket Logic App it called for
+example, and then raises a ticket for each. While an alert is open, a second failed run of the same
+Logic App does not notify again, and nor does a second stuck incident: the dashboard lists them all.
+The three alerts about the automation as a whole are not split, so an outage that holds up many
+incidents raises one ticket rather than one for each. The two alerts about incidents still waiting
 read `open_item_lookback` (two days by default) rather than one evaluation window. The other three
 read `alert_window_duration`, 30 minutes by default against a 15 minute frequency, so diagnostics that
 reach the workspace late are still read; Logic Apps' completed events can take 10 to 15 minutes to
@@ -155,8 +162,10 @@ is what is down. They are global, scoped to the subscription, and free.
 Two action groups in the platform resource group, both emailing `alert_email_addresses`:
 
 - `ag-<short>-<loc>-<env>-001`, for the SOC health alerts, also posts each alert to the SOAR's
-  `intake` Logic App, which raises a ticket when the alert fires and closes it when the alert
-  resolves. The email goes whether or not the ticket is raised.
+  `intake` Logic App, which raises a ticket when the alert fires. When the alert resolves, intake
+  adds one note to the ticket saying so and when, and leaves it open: an alert resolves when its
+  condition stops, which does not mean its cause was dealt with, so a person closes the ticket. The
+  email goes whether or not the ticket is raised.
 - `ag-<short>-<loc>-<env>-002`, for the outages and "A ticket could not be raised", only emails. An
   outage may stop tickets too, and routing intake's own failures back through intake would loop: a
   ticket system that is down would fail intake, fire an alert, and send that alert to intake again.

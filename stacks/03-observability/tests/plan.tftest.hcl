@@ -158,6 +158,22 @@ run "the_whole_estate_is_pinned_once_in_order" {
   }
 
   assert {
+    condition = local.alert_dimensions == {
+      "sqr-ldo-uks-default-001" = []
+      "sqr-ldo-uks-default-002" = []
+      "sqr-ldo-uks-default-003" = [{ name = "Workflow", operator = "Include", values = ["*"] }]
+      "sqr-ldo-uks-default-004" = []
+      "sqr-ldo-uks-default-005" = [{ name = "Workflow", operator = "Include", values = ["*"] }]
+    }
+    error_message = "The two alerts about failed runs split by the Logic App's name, every value of it, so each Logic App has an alert, and a ticket, of its own. The three about the automation as a whole are not split, so an outage raises one ticket, not one per incident it held up."
+  }
+
+  assert {
+    condition     = alltrue([for name in ["sqr-ldo-uks-default-003", "sqr-ldo-uks-default-005"] : strcontains(local.alert_rules[name].query, "Workflow = resource_workflowName_s")])
+    error_message = "The column the failed run alerts split by is one their query gives: the Logic App's name, as Workflow."
+  }
+
+  assert {
     condition     = local.activity_log_alerts["ala-ldo-uks-default-001"].criteria.service_health.locations == ["UK South", "Global"] && contains(local.activity_log_alerts["ala-ldo-uks-default-001"].criteria.service_health.services, "Azure Sentinel") && local.activity_log_alerts["ala-ldo-uks-default-001"].criteria.service_health.events == ["Incident"]
     error_message = "The Service Health alert watches incidents in this region and global ones, on the services the SOC runs on, by Service Health's own names."
   }
@@ -224,14 +240,29 @@ run "the_whole_estate_is_pinned_once_in_order" {
     condition = slice(
       [for p in local.dashboard_parts : try(p.metadata.settings.content.PartTitle, p.metadata.settings.content.title, "")],
       index([for p in local.dashboard_parts : try(p.metadata.settings.content.PartTitle, p.metadata.settings.content.title, "")], "Minutes from incident to ticket, by responder"),
-      index([for p in local.dashboard_parts : try(p.metadata.settings.content.PartTitle, p.metadata.settings.content.title, "")], "Minutes from incident to ticket, by responder") + 4
-    ) == ["Minutes from incident to ticket, by responder", "Failures by Logic App", "Incidents the default responder took, by product", "Logic Apps"]
-    error_message = "The tile of incidents the default responder took closes the Incidents section, under the wait and the failures."
+      index([for p in local.dashboard_parts : try(p.metadata.settings.content.PartTitle, p.metadata.settings.content.title, "")], "Minutes from incident to ticket, by responder") + 5
+    ) == ["Minutes from incident to ticket, by responder", "Failures by Logic App", "Closes a ticket system is holding", "Incidents the default responder took, by product", "Logic Apps"]
+    error_message = "The held closes sit under the wait and the failures, and the tile of incidents the default responder took closes the Incidents section."
   }
 
   assert {
-    condition     = one([for p in local.dashboard_parts : p.position if try(p.metadata.settings.content.PartTitle, "") == "Incidents the default responder took, by product"]) == { x = 0, y = one([for p in local.dashboard_parts : p.position.y + p.position.rowSpan if try(p.metadata.settings.content.PartTitle, "") == "Failures by Logic App"]), colSpan = 18, rowSpan = 4 }
-    error_message = "The tile of incidents the default responder took spans the 18 columns, four rows deep, straight under the failures."
+    condition     = one([for p in local.dashboard_parts : p.position if try(p.metadata.settings.content.PartTitle, "") == "Closes a ticket system is holding"]) == { x = 0, y = one([for p in local.dashboard_parts : p.position.y + p.position.rowSpan if try(p.metadata.settings.content.PartTitle, "") == "Failures by Logic App"]), colSpan = 18, rowSpan = 4 }
+    error_message = "The tile of held closes spans the 18 columns, four rows deep, straight under the failures."
+  }
+
+  # A held close fails no run and fires no alert, so the tile is the one place it shows.
+  assert {
+    condition = (
+      local.grid_tiles.held_closes.time_range == "P30D"
+      && strcontains(output.queries.held_closes, "| where Stage == \"held\"")
+      && strcontains(output.queries.held_closes, "Stage in (\"opened\", \"noted\", \"closed\", \"held\", \"deleted\")")
+    )
+    error_message = "The tile of held closes reads 30 days, and lists an incident while the latest row about its ticket is held."
+  }
+
+  assert {
+    condition     = one([for p in local.dashboard_parts : p.position if try(p.metadata.settings.content.PartTitle, "") == "Incidents the default responder took, by product"]) == { x = 0, y = one([for p in local.dashboard_parts : p.position.y + p.position.rowSpan if try(p.metadata.settings.content.PartTitle, "") == "Closes a ticket system is holding"]), colSpan = 18, rowSpan = 4 }
+    error_message = "The tile of incidents the default responder took spans the 18 columns, four rows deep, straight under the held closes."
   }
 
   assert {

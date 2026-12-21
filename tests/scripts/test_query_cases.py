@@ -37,13 +37,22 @@ class FakeSentinel:
         return [{**row, "Got": self.wrong.get(row["Case"], row["Got"])} for row in right(suite_of(kql))]
 
 
+# The tables each query reads. The tile of held closes reads the incident table alone.
+READS = {"held": ["SocIncidents_CL"]}
+
+
 class Build(unittest.TestCase):
-    def test_the_two_tables_are_made_up_before_the_query_reads_them(self):
+    def test_the_tables_a_query_reads_are_made_up_before_it_reads_them(self):
         for suite in SUITES:
             built = query_cases.build(suite)
-            reads = min(built.index("(SecurityIncident)"), built.index("(SocIncidents_CL"))
-            self.assertLess(built.index("let SecurityIncident = datatable"), reads, suite.name)
-            self.assertLess(built.index("let SocIncidents_CL = datatable"), reads, suite.name)
+            tables = READS.get(suite.name, ["SecurityIncident", "SocIncidents_CL"])
+            reads = min(built.index(f"({name}") for name in tables)
+            for name in tables:
+                self.assertLess(built.index(f"let {name} = datatable"), reads, suite.name)
+
+    def test_a_query_is_given_no_table_it_does_not_read(self):
+        built = query_cases.build(query_cases.SUITES["held"])
+        self.assertNotIn("SecurityIncident", built)
 
     def test_the_query_is_the_repositorys_own_from_its_first_statement(self):
         for suite in SUITES:
@@ -67,7 +76,7 @@ class Build(unittest.TestCase):
                 self.assertEqual(built.count(f'"{name}", "{suite.want(case)}"\n') + built.count(f'"{name}", "{suite.want(case)}",\n'), 1, name)
 
     def test_every_case_is_given_its_rows(self):
-        rows = {"sweep": lambda case: 1 + len(case[3]), "watch": lambda case: len(case[0]) + len(case[1]), "no-ticket": lambda case: len(case[0]) + len(case[1])}
+        rows = {"sweep": lambda case: 1 + len(case[3]), "watch": lambda case: len(case[0]) + len(case[1]), "no-ticket": lambda case: len(case[0]) + len(case[1]), "held": lambda case: len(case[0])}
         for suite in SUITES:
             built = query_cases.build(suite)
             for name, case in suite.cases.items():

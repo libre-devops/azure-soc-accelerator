@@ -214,9 +214,9 @@ variable "no_ticket_accounted_stages" {
 
   validation {
     condition = length(var.no_ticket_accounted_stages) > 0 && alltrue([
-      for s in var.no_ticket_accounted_stages : contains(["received", "claimed", "duplicate", "skipped", "dispatched", "opened", "noted", "closed", "linked", "failed", "redriven"], s)
+      for s in var.no_ticket_accounted_stages : contains(["received", "claimed", "duplicate", "skipped", "dispatched", "opened", "noted", "closed", "held", "deleted", "linked", "failed", "redriven"], s)
     ])
-    error_message = "no_ticket_accounted_stages must be a non-empty list of SocIncidents_CL stages: received, claimed, duplicate, skipped, dispatched, opened, noted, closed, linked, failed or redriven."
+    error_message = "no_ticket_accounted_stages must be a non-empty list of SocIncidents_CL stages: received, claimed, duplicate, skipped, dispatched, opened, noted, closed, held, deleted, linked, failed or redriven."
   }
 }
 

@@ -2,16 +2,17 @@
 """Prove the queries that read an incident's state on made-up incidents, in a real workspace's own
 query engine.
 
-Three queries decide what is done about an incident from what the workspace says of it: the sweep's
-(which incidents to drive through the dispatcher again), watch's (which to look at again after their
-ticket opened) and the alert's for an incident with no ticket. A query cannot be run offline. Each
-is run as it stands in the repository, with the two tables it reads replaced by made-up rows: a let
-statement of the same name comes before the query reads the table, so nothing is read from the
-workspace and nothing is written to it. Each case is one incident and the rows that belong to it,
-with what the query should say of it, or nothing.
+Four queries say what is done about an incident, or what people are shown of it, from what the
+workspace says: the sweep's (which incidents to drive through the dispatcher again, or hand to sync
+as deleted), watch's (which to look at again after their ticket opened), the alert's for an
+incident with no ticket, and the dashboard's for a close a ticket system is holding. A query cannot
+be run offline. Each is run as it stands in the repository, with the tables it reads replaced by
+made-up rows: a let statement of the same name comes before the query reads the table, so nothing
+is read from the workspace and nothing is written to it. Each case is one incident and the rows
+that belong to it, with what the query should say of it, or nothing.
 
 Usage: query_cases.py --environment dev          run every case and say which are wrong
-       query_cases.py --only watch               one query's cases: sweep, watch or no-ticket
+       query_cases.py --only watch               one query's cases: sweep, watch, no-ticket or held
        query_cases.py --print --only sweep       print the query that would be run, and stop
 
 Exits 0 when every case came out as expected, 1 when one did not or a query could not be run.
@@ -29,6 +30,7 @@ STATUS = "The incident's status is Closed and its ticket was last told New"
 NO_TICKET = "The incident has no ticket"
 FAILED = "A run for the incident failed after its ticket was last told"
 RAISED_CLOSED = "The incident was closed when its ticket was raised, and the ticket has not been told to close"
+DELETED = "The incident was deleted in Microsoft Sentinel, and its ticket has not been told"
 
 
 def tries(*minutes_ago, status="Closed"):
@@ -73,10 +75,27 @@ SWEEP_CASES = {
     "tries-before-the-ticket-was-last-told-do-not-count": ("Closed", "Low", 30, [*tries(180, 120, status="New"), ("opened", "New", "Low", 60)], STATUS),
     "no-ticket-and-failing": ("New", "Low", 30, [("failed", "New", "Low", 100), *tries(50, status="New"), ("failed", "New", "Low", 49)], f"{NO_TICKET} (try 2)"),
     "no-ticket-and-failing-waits-its-turn": ("New", "Low", 30, [("failed", "New", "Low", 100), *tries(12, status="New"), ("failed", "New", "Low", 11)], None),
-    # An incident someone deleted: Sentinel runs nothing on it, so it is never driven.
+    # A close the ticket system would not make: the two still differ, so the close is asked for again.
+    "close-held": ("Closed", "Low", 30, [("opened", "New", "Low", 180), ("held", "Closed", "Low", 60)], STATUS),
+    "close-held-waits-its-turn": ("Closed", "Low", 30, [("opened", "New", "Low", 180), *tries(15), ("held", "Closed", "Low", 14)], None),
+    "close-held-is-asked-again": ("Closed", "Low", 30, [("opened", "New", "Low", 180), *tries(70), ("held", "Closed", "Low", 69), *tries(45), ("held", "Closed", "Low", 44)], f"{STATUS} (try 3)"),
+    "close-held-then-made": ("Closed", "Low", 30, [("opened", "New", "Low", 180), ("held", "Closed", "Low", 60), ("closed", "Closed", "Low", 40)], None),
+    "close-held-then-the-incident-opened-again": ("Active", "Low", 30, [("opened", "New", "Low", 180), ("held", "Closed", "Low", 60), ("noted", "Active", "Low", 25)], None),
+    # An incident someone deleted: Sentinel runs nothing on it, so it is never driven, and it is
+    # listed only for its ticket to be told, while that ticket is open and has not been.
     "deleted-and-never-seen": ("Deleted", "Low", 30, [], None),
-    "deleted-with-its-ticket-open": ("Deleted", "Low", 30, [("opened", "New", "Low", 180)], None),
-    "deleted-after-a-close-that-failed": ("Deleted", "Low", 60, [("opened", "New", "Low", 180), ("failed", "Closed", "Low", 90), *tries(40)], None),
+    "deleted-with-its-ticket-open": ("Deleted", "Low", 30, [("opened", "New", "Low", 180)], DELETED),
+    "deleted-within-the-grace": ("Deleted", "Low", 5, [("opened", "New", "Low", 180)], None),
+    "deleted-after-a-close-that-failed": ("Deleted", "Low", 60, [("opened", "New", "Low", 180), ("failed", "Closed", "Low", 90)], DELETED),
+    "deleted-with-its-ticket-closed": ("Deleted", "Low", 30, [("opened", "New", "Low", 180), ("closed", "Closed", "Low", 90)], None),
+    "deleted-with-its-ticket-reopened": ("Deleted", "Low", 30, [("opened", "New", "Low", 180), ("closed", "Closed", "Low", 90), ("noted", "Active", "Low", 60)], DELETED),
+    "deleted-with-its-close-held": ("Deleted", "Low", 30, [("opened", "New", "Low", 180), ("held", "Closed", "Low", 90)], DELETED),
+    "deleted-and-its-ticket-told": ("Deleted", "Low", 60, [("opened", "New", "Low", 180), ("deleted", "Deleted", "Low", 30)], None),
+    "deleted-with-no-ticket-of-its-own": ("Deleted", "Low", 30, [("linked", "New", "Low", 180)], None),
+    "deleted-with-a-failed-run-and-no-ticket": ("Deleted", "Low", 30, [("failed", "New", "Low", 180)], None),
+    "deleted-one-try-since-waits-its-turn": ("Deleted", "Low", 60, [("opened", "New", "Low", 180), *tries(10, status="Deleted")], None),
+    "deleted-one-try-since-is-due": ("Deleted", "Low", 60, [("opened", "New", "Low", 180), *tries(40, status="Deleted")], f"{DELETED} (try 2)"),
+    "deleted-tries-before-it-was-deleted-do-not-count": ("Deleted", "Low", 30, [("opened", "New", "Low", 9 * DAY), *tries(8 * DAY, 100)], DELETED),
 }
 
 # Watch: which incidents it looks at again, and how long after their ticket opened. Times are minutes
@@ -127,6 +146,23 @@ NO_TICKET_CASES = {
     "skipped-while-closed-then-opened-again": ([("New", 90), ("Closed", 60), ("Active", 30)], [("skipped", "")], True),
 }
 
+# The dashboard's tile of closes a ticket system is holding: which incidents it lists, and how often
+# it says the close has been asked for since the ticket last stood otherwise.
+# name: (its rows as (stage, minutes ago), how often the tile should say the close was held, or None)
+HELD_CASES = {
+    "held-once": ([("opened", 180), ("held", 60)], 1),
+    "held-and-asked-again": ([("opened", 180), ("held", 90), ("held", 60), ("held", 20)], 3),
+    "held-then-the-close-went-through": ([("opened", 180), ("held", 60), ("closed", 30)], None),
+    "held-then-the-incident-opened-again": ([("opened", 180), ("held", 60), ("noted", 30)], None),
+    "held-again-after-the-incident-opened-again": ([("opened", 300), ("held", 240), ("held", 200), ("noted", 120), ("held", 30)], 1),
+    "held-then-the-incident-was-deleted": ([("opened", 180), ("held", 60), ("deleted", 30)], None),
+    "closed-and-never-held": ([("opened", 180), ("noted", 90), ("closed", 30)], None),
+    # Rows that say nothing of the ticket do not end a held close: the runs that asked again, and
+    # the sweep's own.
+    "held-with-runs-since-that-say-nothing-of-the-ticket": ([("opened", 180), ("held", 60), ("received", 30), ("dispatched", 30), ("redriven", 25), ("failed", 20)], 1),
+    "no-ticket-at-all": ([("received", 30), ("dispatched", 30)], None),
+}
+
 
 def table(name, columns, rows, extend):
     """A let statement that stands in for a table of that name: its made-up rows, then the columns
@@ -143,8 +179,10 @@ def sweep_tables(cases):
     rows = [(name, stage, status, severity, ago) for name, case in cases.items() for stage, status, severity, ago in case[3]]
     return [
         table("SecurityIncident", "IncidentName: string, IncidentNumber: int, Status: string, Severity: string, Ago: int", incidents,
-              'TimeGenerated = now() - 1m * Ago, LastModifiedTime = now() - 1m * Ago, ProviderIncidentId = ""'),
-        table("SocIncidents_CL", "CorrelationId: string, Stage: string, Status: string, Severity: string, Ago: int", rows, "TimeGenerated = now() - 1m * Ago"),
+              'TimeGenerated = now() - 1m * Ago, LastModifiedTime = now() - 1m * Ago, ProviderIncidentId = "", Title = IncidentName'),
+        # The rows that say something of a ticket carry its id, as the Logic Apps write them.
+        table("SocIncidents_CL", "CorrelationId: string, Stage: string, Status: string, Severity: string, Ago: int", rows,
+              'TimeGenerated = now() - 1m * Ago, TicketId = iff(Stage in ("opened", "noted", "closed", "held", "deleted"), "ticket", "")'),
     ]
 
 
@@ -167,6 +205,14 @@ def no_ticket_tables(cases):
     ]
 
 
+def held_tables(cases):
+    rows = [(name, stage, ago) for name, case in cases.items() for stage, ago in case[0]]
+    return [
+        table("SocIncidents_CL", "CorrelationId: string, Stage: string, Ago: int", rows,
+              'TimeGenerated = now() - 1m * Ago, IncidentNumber = 1, IncidentTitle = CorrelationId, TicketSystem = "servicenow", TicketNumber = "SIR0010001", TicketUrl = "", Detail = "The ticket could not be closed"'),
+    ]
+
+
 # One query and its cases. first is the query's first statement, where its opening comment ends.
 # after names the statement the made-up tables follow, for a query whose rows are timed from a value
 # it works out itself, and is None when the tables can come first. want gives what a case expects in
@@ -186,6 +232,10 @@ SUITES = {
     "no-ticket": Suite(
         "no-ticket", REPO / "stacks" / "03-observability" / "queries" / "incidents-without-ticket.kql", NO_TICKET_CASES, "let GracePeriod", None, no_ticket_tables,
         lambda case: "listed" if case[2] else "", "CorrelationId", '"listed"',
+    ),
+    "held": Suite(
+        "held", REPO / "stacks" / "03-observability" / "queries" / "held-closes.kql", HELD_CASES, "let SocIncidents", None, held_tables,
+        lambda case: f"held, asked {case[1]}" if case[1] else "", "CorrelationId", 'strcat("held, asked ", tostring(Tries))',
     ),
 }
 
@@ -228,7 +278,7 @@ def verdicts(suite, answer, cases=None):
 def main(argv=None, sentinel=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n", maxsplit=1)[0].replace("\n", " "))
     parser.add_argument("--environment", default="dev", help="the environment whose workspace runs the queries (default: dev)")
-    parser.add_argument("--only", choices=list(SUITES), help="run one query's cases, not all three")
+    parser.add_argument("--only", choices=list(SUITES), help="run one query's cases, not all of them")
     parser.add_argument("--print", action="store_true", dest="show", help="print each query that would be run, and stop")
     arguments = parser.parse_args(argv)
     suites = [SUITES[arguments.only]] if arguments.only else list(SUITES.values())

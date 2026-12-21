@@ -59,6 +59,7 @@ locals {
     "decisions-over-time",
     "default-responder-products",
     "failures",
+    "held-closes",
     "incident-journey",
     "incidents-over-time",
     "incidents-without-ticket",
@@ -98,8 +99,8 @@ locals {
 # Two action groups, both emailing alert_email_addresses.
 #
 # The first takes the SOC health alerts, and also posts each one to the SOAR's intake Logic App,
-# which raises a ticket when the alert fires and closes it when the alert resolves. The email still
-# goes when the ticket cannot be raised.
+# which raises a ticket when the alert fires and notes on it when the alert resolves, leaving it open
+# for a person to close. The email still goes when the ticket cannot be raised.
 #
 # The second takes what means tickets may not be raised at all: an Azure incident on a service the SOC
 # runs on, the workspace or the ledger going down, and intake itself failing. It only emails, so
@@ -158,6 +159,13 @@ locals {
   # than the window, because an incident waits for longer than one evaluation. The others count events
   # in the window. action_group says which group an alert goes to: health emails and raises a ticket,
   # outage only emails.
+  #
+  # split_by names the columns Azure Monitor splits a rule's rows by: it keeps an alert of its own for
+  # each value, which fires and resolves on its own and so gets a ticket of its own through intake.
+  # The two rules about failed runs split by the Logic App's name, so while one Logic App's alert is
+  # open, a failure in another still fires. The other three are about the automation as a whole and
+  # are not split: split by incident, an outage would raise a ticket for every incident it held up,
+  # where one ticket says what is wrong and the dashboard lists the incidents.
   alert_rules = {
     (local.sqr_incident_without_ticket_name) = {
       display_name = "An incident has no ticket"
@@ -167,6 +175,7 @@ locals {
       query        = local.queries.incidents_without_ticket
       open_items   = true
       action_group = "health"
+      split_by     = []
     }
 
     (local.sqr_unfinished_claim_name) = {
@@ -177,16 +186,18 @@ locals {
       query        = local.queries.unfinished_claims
       open_items   = true
       action_group = "health"
+      split_by     = []
     }
 
     (local.sqr_logic_app_run_failed_name) = {
       display_name = "A Logic App run failed"
-      description  = "A Logic App run ended Failed, TimedOut or Aborted, from the Logic Apps' own runtime diagnostics. The client tracking id on each run is the incident's correlation id. The runs that raise tickets for alerts are left out: they have an alert of their own, A ticket could not be raised."
+      description  = "A Logic App run ended Failed, TimedOut or Aborted, from the Logic Apps' own runtime diagnostics. Each Logic App has an alert of its own, which names it, so a failure in one is not hidden while another's alert is open. The client tracking id on each run is the incident's correlation id. The runs that raise tickets for alerts are left out: they have an alert of their own, A ticket could not be raised."
       severity     = 2
       enabled      = var.alert_logic_app_run_failed_enabled
       query        = "${local.queries.logic_app_failed_runs}\n| where not(${local.ticket_raising_runs})"
       open_items   = false
       action_group = "health"
+      split_by     = ["Workflow"]
     }
 
     (local.sqr_sentinel_health_name) = {
@@ -197,22 +208,32 @@ locals {
       query        = local.queries.sentinel_health
       open_items   = false
       action_group = "health"
+      split_by     = []
     }
 
     (local.sqr_ticket_not_raised_name) = {
       display_name = "A ticket could not be raised"
-      description  = "The intake Logic App, or a run it started for an alert, ended Failed, TimedOut or Aborted. A ticket an alert or another caller asked for may not exist (the ticket system may be down), or the ticket of an alert that has resolved may still be open, with a note on it saying the ticket system refused to close it. This alert only emails, so it cannot come back through intake. The logic-app-failed-runs query lists the runs."
+      description  = "The intake Logic App, or a run it started for an alert, ended Failed, TimedOut or Aborted. Each Logic App has an alert of its own, which names it. A ticket an alert or another caller asked for may not exist (the ticket system may be down), or the ticket of an alert that has resolved may lack the note saying so. Intake never closes an alert's ticket: a person does. This alert only emails, so it cannot come back through intake. The logic-app-failed-runs query lists the runs."
       severity     = 1
       enabled      = var.alert_ticket_not_raised_enabled
       query        = "${local.queries.logic_app_failed_runs}\n| where ${local.ticket_raising_runs}"
       open_items   = false
       action_group = "outage"
+      split_by     = ["Workflow"]
     }
   }
 
   action_group_ids = {
     health = module.action_group.ids[local.action_group_name]
     outage = module.action_group.ids[local.outage_action_group_name]
+  }
+
+  # Each rule's split_by as the rule's dimensions. Include with the value * takes every value the
+  # column has, those that first appear later included, so a Logic App added later is split out too.
+  alert_dimensions = {
+    for name, rule in local.alert_rules : name => [
+      for column in rule.split_by : { name = column, operator = "Include", values = ["*"] }
+    ]
   }
 
   # Where intake raises each SOC health alert's ticket: the alert's custom property "destination",
@@ -280,12 +301,13 @@ module "alerts" {
       window_duration      = var.alert_window_duration
 
       # Each query returns one row per incident, run or health event that needs a look, so any row
-      # at all fires the alert.
+      # at all fires the alert: for a split rule, any row with that value fires that value's alert.
       criteria = {
         query                   = rule.query
         operator                = "GreaterThan"
         threshold               = 0
         time_aggregation_method = "Count"
+        dimensions              = local.alert_dimensions[name]
       }
 
       action_group_ids  = [local.action_group_ids[rule.action_group]]
@@ -293,9 +315,9 @@ module "alerts" {
 
       identity = { type = "SystemAssigned" }
 
-      # Every alert resolves itself once its query returns nothing, so a condition that lasts several
-      # evaluations, or an event a wide window reads more than once, raises one alert rather than one
-      # per evaluation.
+      # Every alert resolves itself once its query returns nothing (for a split rule, nothing with its
+      # value), so a condition that lasts several evaluations, or an event a wide window reads more
+      # than once, raises one alert rather than one per evaluation.
       auto_mitigation_enabled   = true
       query_time_range_override = rule.open_items ? var.open_item_lookback : null
     }
@@ -696,6 +718,15 @@ locals {
       time_range = "P7D"
     }
 
+    # A close the ticket system holds fails no run, so no alert fires for it: this tile is where it
+    # shows. It reads 30 days, longer than the SOAR's sweep goes on asking, so a ticket nothing asks
+    # about any more is still listed for someone to close.
+    held_closes = {
+      title      = "Closes a ticket system is holding"
+      query      = local.queries.held_closes
+      time_range = "P30D"
+    }
+
     # A product that turns up here often is one no route names: worth a route, to a responder there is
     # or to one of its own.
     default_responder_products = {
@@ -913,6 +944,7 @@ locals {
           { x = 9, w = 9, metadata = local.grid_metadata.failures },
         ]
       },
+      { height = 4, parts = [{ x = 0, w = 18, metadata = local.grid_metadata.held_closes }] },
       { height = 4, parts = [{ x = 0, w = 18, metadata = local.grid_metadata.default_responder_products }] },
       { height = 1, parts = [{ x = 0, w = 18, metadata = local.section_metadata.logic_apps }] },
     ],

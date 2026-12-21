@@ -130,13 +130,19 @@ instead, follow [docs/jira.md](docs/jira.md), and name it before each recipe, as
 4. Every step writes a row to the custom log table `SocIncidents_CL` in the Sentinel workspace,
    and sets the Logic Apps' client tracking id to the correlation id, so one id follows an incident
    through every run, every row and the ticket.
-5. A timer, the sweep, reads Sentinel's own record of its incidents and sends any whose ticket is
-   missing or out of step through `dispatcher` again, so an incident a run failed on is not lost.
-6. Another timer, `watch`, sends each new ticket's incident through `dispatcher` again 5, 15, 35
-   and 75 minutes after the ticket opened, and an automation rule does the same whenever an alert
-   is added to the incident. `sync` then names on the ticket the alerts and entities Microsoft
-   Sentinel added after the ticket opened.
-7. Tickets that are not for an incident come in through `intake`: an Azure Monitor alert, from an
+5. A second automation rule runs `dispatcher` again when the incident's status, severity or owner
+   changes, or an alert is added to it. `dispatcher` finds the ticket on the ledger and calls
+   `sync`, which tells the ticket what changed, closes it with the incident, and reopens it or
+   carries it on in a new ticket when the incident needs an open one again. One run at a time
+   holds an incident, so one change is told once.
+6. A timer, the sweep, reads Sentinel's own record of its incidents and sends any whose ticket is
+   missing or out of step through `dispatcher` again, so an incident a run failed on is not lost,
+   and a close the ticket system held is asked for again. It tells the ticket of an incident
+   someone deleted, which nothing else can.
+7. Another timer, `watch`, sends each new ticket's incident through `dispatcher` again 5, 15, 35
+   and 75 minutes after the ticket opened, so `sync` names on the ticket the alerts and entities
+   Microsoft Sentinel added after it opened.
+8. Tickets that are not for an incident come in through `intake`: an Azure Monitor alert, from an
    action group, or a request from any other caller, raised where a named destination says (another
    ServiceNow table or Jira project), or where new tickets go.
 
@@ -306,7 +312,7 @@ just check     # every stack and module formatted, initialised without its backe
 | `just incident-trace <number>` | Shows what happened to an incident: its Logic App runs, its comments and its rows in `SocIncidents_CL`; changes nothing |
 | `just alert-e2e` | Proves intake end to end with a test alert from the health action group: see [Proving it works](#proving-it-works) |
 | `just query <file>` | Runs a KQL file in the environment's workspace, such as an analytics rule's query, and changes nothing |
-| `just query-cases` | Proves the three queries that read an incident's state (the sweep's, watch's, and the alert's for an incident with no ticket) on made-up incidents in the environment workspace's own query engine: it reads nothing from the workspace and changes nothing |
+| `just query-cases` | Proves the four queries that read an incident's state (the sweep's, watch's, the alert's for an incident with no ticket, and the dashboard's for a close a ticket system is holding) on made-up incidents in the environment workspace's own query engine: it reads nothing from the workspace and changes nothing |
 
 The checks walk `stacks/*/`, each stack's `prerequisites/` and `modules/*/`, so a new stack or
 module needs no change to the justfile, and every Terraform call runs the version in
@@ -377,15 +383,16 @@ just query stacks/02-content/rules/unapproved-role-assignment.kql   # what the r
 `just alert-e2e` does the same for alerts. The health action group sends its test alert to the
 `intake` Logic App, as Azure Monitor sends a log search alert in the common alert schema; it is sent
 to intake alone, not to the action group's email addresses. The script waits for the ticket, sends
-intake the same alert resolved, as Azure Monitor does when an alert clears, and waits for the ticket
-to close. Azure gives every test alert the same alert id, so intake keeps one ticket for all of
-them, and after the first run that ticket is closed. The action group's alert still proves it
-reaches intake; the script then sends intake the same alert under a new id, which raises a ticket
-of its own, and resolves that one. So it can be run as often as you like, and each run after the
-first raises and closes one ticket. It needs Monitoring Contributor on the platform's resource
-group, to have the action group send its test, and Reader on the SOAR's. The alerts after the first
-are sent to intake from your machine, so with `intake_allowed_caller_ips` set, your address has to
-be on it for the run.
+intake the same alert resolved, as Azure Monitor does when an alert clears, and waits for intake's
+note on the ticket. Intake never closes an alert's ticket, so the test ticket stays open: close it
+by hand when you are done. Azure gives every test alert the same alert id, so intake keeps one
+ticket for all of them, and a later run notes that ticket again while it is open. Once it has been
+closed, the action group's alert still proves it reaches intake; the script then sends intake the
+same alert under a new id, which raises a ticket of its own, and resolves that one. So it can be
+run as often as you like. It needs Monitoring Contributor on the platform's resource group, to have
+the action group send its test, and Reader on the SOAR's. The alert under a new id is sent to
+intake from your machine, so with `intake_allowed_caller_ips` set, your address has to be on it for
+the run.
 
 `scripts/soc_live.py` is the script behind the incident and alert recipes; `--help` lists
 everything it takes.

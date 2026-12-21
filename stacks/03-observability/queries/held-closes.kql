@@ -1,0 +1,33 @@
+// Closes a ticket system is holding: incidents closed in Microsoft Sentinel whose ticket would not
+// close with them, and has not closed since. Sync writes a "held" row each time the ticket system
+// answers a close with the ticket still open and a reason: ServiceNow keeping a security incident
+// open while it has open response tasks, or a Jira workflow with no way to a closed status from
+// where the issue stands. A held close fails no run and fires no alert, because nothing is broken
+// and only a person can do what the ticket system is waiting for, so this is where it shows. Each
+// line is a ticket for someone to finish and close.
+//
+// An incident is listed while the latest row about its ticket is "held". A later "closed" row (the
+// close went through), "noted" row (the incident was opened again) or "deleted" row takes it off.
+// HeldSince is the first "held" row since the ticket last stood otherwise, Tries is how often the
+// close has been asked for and held since then, and Reason is what the ticket system said last.
+// The sweep asks again for a while and then stops (sweep.lookback_days in the SOAR), so a line
+// whose LastAsked is days old is one nothing is asking about any more.
+//
+// The empty datatable gives the union a typed leg, so the query returns no rows rather than an error
+// while SocIncidents_CL has no rows yet.
+let SocIncidents = union isfuzzy=true
+    (datatable (TimeGenerated: datetime, CorrelationId: string, IncidentNumber: int, IncidentTitle: string, Stage: string, TicketSystem: string, TicketNumber: string, TicketUrl: string, Detail: string) []),
+    (SocIncidents_CL);
+let TicketRows = SocIncidents
+    | where isnotempty(CorrelationId) and Stage in ("opened", "noted", "closed", "held", "deleted");
+let Settled = TicketRows
+    | where Stage != "held"
+    | summarize SettledAt = max(TimeGenerated) by CorrelationId;
+TicketRows
+| where Stage == "held"
+| join kind=leftouter Settled on CorrelationId
+| where isnull(SettledAt) or TimeGenerated > SettledAt
+| summarize HeldSince = min(TimeGenerated), Tries = count(), arg_max(TimeGenerated, IncidentNumber, IncidentTitle, TicketSystem, TicketNumber, TicketUrl, Detail) by CorrelationId
+| extend DaysHeld = round((now() - HeldSince) / 1d, 1)
+| project HeldSince, LastAsked = TimeGenerated, DaysHeld, Tries, IncidentNumber, IncidentTitle, TicketSystem, TicketNumber, Reason = Detail, TicketUrl, CorrelationId
+| order by HeldSince asc
