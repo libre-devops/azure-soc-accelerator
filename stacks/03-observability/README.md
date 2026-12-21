@@ -50,7 +50,7 @@ on, and its identity.
 | --- | --- | --- |
 | Incidents received and tickets opened | Per hour: incidents that reached the dispatcher, and tickets opened. The lines should track each other. | 1 day |
 | Decisions, and tickets by responder | Per hour: what the dispatcher decided (open, resume, sync, skip, defer), and tickets opened by each product responder. | 1 day |
-| Incidents with no ticket | Open Sentinel incidents older than the grace period with no `opened` row and no other row that names a ticket. Should be empty. | `open_item_lookback` |
+| Incidents with no ticket | Sentinel incidents that are not closed or deleted, older than the grace period, with no `opened` row and no other row that names a ticket. Should be empty. | `open_item_lookback` |
 | Claims that never finished | Incidents whose latest row is `claimed` or `dispatched` and older than the grace period. Should be empty. | `open_item_lookback` |
 | Minutes from incident to ticket, by responder | Median and 95th percentile wait from Sentinel creating the incident to the ticket being opened. | 7 days |
 | Failures by Logic App | `failed` rows, by the Logic App that wrote them and the reason it gave. | 7 days |
@@ -124,7 +124,7 @@ variable. "Ticket" says whether the alert also raises a ticket, or only emails (
 
 | Alert | Severity | Ticket | Fires when | What to do |
 | --- | --- | --- | --- | --- |
-| An incident has no ticket | 1 | Yes | An open incident older than the grace period has no `opened` row, and no other row that names a ticket. | Run `incidents-without-ticket.kql` to list them, then the journey query for each. No rows at all means the dispatcher never ran: check the "Sentinel could not run" alert and the automation rule. A `failed` row says which step broke. Raise the ticket by hand if the fix will take a while. |
+| An incident has no ticket | 1 | Yes | An incident that is not closed or deleted, older than the grace period, has no `opened` row, and no other row that names a ticket. | Run `incidents-without-ticket.kql` to list them, then the journey query for each. No rows at all means the dispatcher never ran: check the "Sentinel could not run" alert and the automation rule. A `failed` row says which step broke. Raise the ticket by hand if the fix will take a while. |
 | A claim never finished | 2 | Yes | An incident's latest row is `claimed` or `dispatched` and older than the grace period. | Run `unfinished-claims.kql`, then the journey query: the last row names the Logic App and run. Open that run's history; if it failed, the "A Logic App run failed" alert has the error code. |
 | A Logic App run failed | 2 | Yes | A Logic App run ended Failed, TimedOut or Aborted, other than the runs that raise tickets for alerts. Timer runs (the sweep and watch) are covered too: their correlation id is the run's own id. | Run `logic-app-failed-runs.kql`: it gives the workflow, run id, error code and correlation id. Open the run's history in the portal to see the failing action. A failed watch run writes no row: its run history is the only record. A ticket it missed is sent through again at its next offset. |
 | Sentinel could not run a playbook or rule | 1 | Yes | `SentinelHealth` recorded an automation rule run or playbook trigger that did not succeed. | Run `sentinel-health.kql`: `Reason` and `Description` say why, and name the automation rule or playbook to fix. An incident whose playbook never started will usually show under "An incident has no ticket" too. |

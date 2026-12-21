@@ -316,13 +316,17 @@ incident-trace number:
 query file *args:
     python3 scripts/soc_live.py --environment "{{ workspace }}" query "$@"
 
-# Reads nothing from the workspace and writes nothing: the two tables the sweep's query reads are
-# replaced by made-up rows, and the workspace only lends its query engine. scripts/query_cases.py
-# holds the cases. Run it after any change to modules/soar/workflows/queries/sweep.kql.
-[doc("Prove the sweep's query on made-up incidents, in the environment workspace's own query engine. Example: just query-cases")]
+# Reads nothing from the workspace and writes nothing: the two tables each query reads are replaced
+# by made-up rows, and the workspace only lends its query engine. scripts/query_cases.py holds the
+# cases, for the sweep's query, watch's, and the alert's for an incident with no ticket. Run it
+# after any change to one of them: modules/soar/workflows/queries/sweep.kql and watch.kql, and
+# stacks/03-observability/queries/incidents-without-ticket.kql. Pass --only sweep, watch or
+# no-ticket for one of them, and --print to see the queries it would run.
+[doc("Prove the queries that read an incident's state on made-up incidents, in the environment workspace's own query engine. Example: just query-cases --only watch")]
 [group('prove it')]
-query-cases:
-    python3 scripts/query_cases.py --environment "{{ workspace }}"
+[positional-arguments]
+query-cases *args:
+    python3 scripts/query_cases.py --environment "{{ workspace }}" "$@"
 
 # Stop when the Terraform on PATH is not the one .terraform-version names.
 _terraform-version:

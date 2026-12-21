@@ -14,7 +14,10 @@
 // the last run's with no gap and no overlap.
 //
 // An incident whose latest row says it is closed is left out: its ticket has nothing more to be told
-// here. An incident in more than one window is listed once.
+// here. So is one Sentinel says was deleted (the last row of SecurityIncident for it has the status
+// Deleted): Sentinel runs nothing on an incident it no longer has. That row takes a few minutes to
+// arrive, so an incident deleted moments before a run can still be listed once, and that run fails
+// on it. An incident in more than one window is listed once.
 //
 // The stack sets the four let lines from its variables; the values here are its defaults, so the
 // query also runs as it stands in Log Analytics. Lookback bounds the rows read: the longest offset
@@ -38,7 +41,15 @@ let Opened = Rows
     | summarize Offset = min(Offset) by CorrelationId;
 let Latest = Rows
     | summarize arg_max(TimeGenerated, Status, Stage) by CorrelationId;
+let Deleted = union isfuzzy=true
+    (datatable (TimeGenerated: datetime, IncidentName: string, Status: string) []),
+    (SecurityIncident)
+    | where TimeGenerated > Now - Lookback and isnotempty(IncidentName)
+    | summarize arg_max(TimeGenerated, Status) by IncidentName
+    | where Status == "Deleted"
+    | project CorrelationId = IncidentName;
 Opened
 | join kind=inner Latest on CorrelationId
 | where Status != "Closed" and Stage != "closed"
+| join kind=leftanti Deleted on CorrelationId
 | project Incident = bag_pack("correlationId", CorrelationId, "minutesSinceOpened", Offset)

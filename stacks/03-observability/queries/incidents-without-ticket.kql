@@ -1,4 +1,4 @@
-// Microsoft Sentinel incidents that have no ticket: not closed, created longer ago than the grace
+// Microsoft Sentinel incidents that have no ticket: not closed or deleted, created longer ago than the grace
 // period, and with no row in SocIncidents_CL that accounts for them under their correlation id (the
 // incident's resource name, IncidentName in SecurityIncident). This is the query that proves nothing was
 // dropped: it reads Sentinel's own record of its incidents, so it still answers when no Logic App
@@ -16,7 +16,9 @@
 // query also runs as it stands in Log Analytics.
 //
 // SecurityIncident gains a row each time an incident changes, so the latest row per incident holds
-// its current status. The empty datatables give each union a typed leg, so the query returns no rows
+// its current status, and an incident someone deleted has a last row whose status is Deleted: nothing
+// can raise a ticket for an incident Sentinel no longer has, so it is not one that is waiting.
+// The empty datatables give each union a typed leg, so the query returns no rows
 // rather than an error while either table has no rows yet.
 let GracePeriod = 20m;
 let Lookback = 2d;
@@ -33,7 +35,7 @@ let Accounted = SocIncidents
 Incidents
 | where isnotempty(IncidentName)
 | summarize arg_max(TimeGenerated, IncidentNumber, Title, Severity, Status, CreatedTime) by IncidentName
-| where Status != "Closed"
+| where Status !in ("Closed", "Deleted")
 | where CreatedTime between (ago(Lookback) .. ago(GracePeriod))
 | join kind=leftanti Accounted on $left.IncidentName == $right.CorrelationId
 | extend MinutesWaiting = round((now() - CreatedTime) / 1m, 0)

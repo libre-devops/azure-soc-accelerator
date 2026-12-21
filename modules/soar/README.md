@@ -109,11 +109,12 @@ after the ticket is open; entities in particular arrive late. Two things carry t
   sweep does, and the run carries the incident as it stands then. It finds the tickets from their
   `opened` rows in `SocIncidents_CL`, timed by when each row reached the workspace rather than when
   it was written, so a row that is slow to arrive moves the runs later and is not missed. It leaves
-  out an incident whose latest row says it is closed. Each run reads one window of time for each
-  offset, as long as the timer's interval; the windows of one run follow on from the last run's, so
-  a ticket is sent through once for each offset (two offsets closer together than the interval can
-  fall in one run, which sends it through once for both). Watch writes no row, never touches the
-  ledger and decides nothing: the dispatcher and `sync` runs it starts record what they did.
+  out an incident whose latest row says it is closed, and one Sentinel says was deleted. Each run
+  reads one window of time for each offset, as long as the timer's interval; the windows of one run
+  follow on from the last run's, so a ticket is sent through once for each offset (two offsets
+  closer together than the interval can fall in one run, which sends it through once for both).
+  Watch writes no row, never touches the ledger and decides nothing: the dispatcher and `sync` runs
+  it starts record what they did.
 
 The ledger row keeps a key for each alert and each entity the ticket has been told of
 (`SyncedAlertIds` and `SyncedEntityKeys`, each a JSON list of at most 200 keys). The responder
@@ -199,6 +200,11 @@ their own.
   refusal that will never change, such as a ticket its own rules hold open, is asked about a few
   times a day for a week and then left to a person. The incident's next change, or anyone running
   the dispatcher on it by hand, starts it again. The sweep paces itself by its own `redriven` rows.
+- An incident someone deleted is left alone by the sweep and by watch. Sentinel keeps a last row
+  for it in `SecurityIncident` with the status `Deleted`, and will run nothing on an incident it no
+  longer has, so the dispatcher can never be run for one. Its ticket, if it has one, stays as it
+  was, for a person to close. That row takes a few minutes to reach the workspace, so a run that
+  starts just after a deletion can still try the incident once, and fails on it.
 - A query the sweep could not run, or an answer that is not whole, fails the run rather than being
   read as nothing to do. One incident the dispatcher cannot be run on does not stop the others: it
   gets a `failed` row under its own correlation id saying what Sentinel answered, and the run fails

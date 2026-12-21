@@ -29,6 +29,10 @@
 // SecurityIncident gains a row each time an incident changes, so the latest row per incident holds
 // its current state. The empty datatables give each union a typed leg, so the query returns no rows
 // rather than an error while either table has no rows yet.
+//
+// An incident someone deleted has a last row whose status is Deleted. Sentinel will run nothing on an
+// incident it no longer has, so the dispatcher can never be driven for one, and it is left out: its
+// ticket, if it has one, stays as it was, for a person to close.
 let Lookback = 7d;
 let Grace = 20m;
 let Batch = 20;
@@ -38,7 +42,7 @@ let Incidents = union isfuzzy=true
     (SecurityIncident)
     | where TimeGenerated > ago(Lookback) and isnotempty(IncidentName)
     | summarize arg_max(TimeGenerated, IncidentNumber, ProviderIncidentId, Severity, Status, LastModifiedTime) by IncidentName
-    | where LastModifiedTime < ago(Grace);
+    | where Status != "Deleted" and LastModifiedTime < ago(Grace);
 let Rows = union isfuzzy=true
     (datatable (TimeGenerated: datetime, CorrelationId: string, Stage: string, Severity: string, Status: string) []),
     (SocIncidents_CL)
