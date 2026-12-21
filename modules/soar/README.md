@@ -604,6 +604,11 @@ Microsoft's pages: [cases in the Defender portal](https://learn.microsoft.com/de
 | the ticket identities | none | | Each signs in to its own ticket system and to nothing in Azure. |
 | intake | none | | It calls the ticket Logic Apps, which needs no role, so it has no identity at all. |
 
+Each Logic App holds each role through an entry of its own, labelled by the Logic App and the role's
+purpose, such as `sweep_sentinel` or `responder_purview_ledger`, so adding or removing a responder
+never moves another Logic App's role assignments. `moved.tf` carries the assignments of a SOAR
+applied before that, with the seven responders the module comes with, to their new labels.
+
 A ticket system trusts whatever holds its ticket identity, so the identity is fenced in two ways.
 Its isolation scope is `Regional`, so it can be assigned only to resources in its own region (and
 global ones), and an assignment restriction lets it be assigned only to `Microsoft.Logic/workflows`.

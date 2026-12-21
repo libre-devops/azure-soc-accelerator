@@ -273,6 +273,51 @@ locals {
 
   principal_ids = { for name in local.row_writers : name => module.workflows.identities[name].principal_id }
 
+  # The same Logic Apps, keyed by the label their role assignments are known by: their part in the
+  # SOAR, which stays the same whichever other Logic Apps there are.
+  ledger_holders = merge(
+    { dispatcher = local.names.dispatcher, sync = local.names.sync },
+    { for key, name in local.names.responders : "responder_${key}" => name },
+  )
+  row_writer_holders = merge(local.ledger_holders, { sweep = local.names.sweep })
+
+  # One entry for each Logic App and role, never one entry listing several Logic Apps. The role
+  # assignment module keys an entry's assignments by each principal's place in its list, so in a
+  # shared list, adding a Logic App moves every assignment after it. Azure carries that out as a
+  # delete and a create, and each of those Logic Apps goes without its role in between.
+  workflow_role_assignments = merge(
+    # Claim, read and update ledger rows. The scope is the one table, not the storage account.
+    {
+      for holder, name in local.ledger_holders : "${holder}_ledger" => {
+        scope          = var.platform.ledger_table_id
+        principal_ids  = [local.principal_ids[name]]
+        role_names     = ["Storage Table Data Contributor"]
+        principal_type = "ServicePrincipal"
+      }
+    },
+
+    # Send rows to the incident table through the data collection rule.
+    {
+      for holder, name in local.row_writer_holders : "${holder}_incident_rows" => {
+        scope          = var.platform.dcr_id
+        principal_ids  = [local.principal_ids[name]]
+        role_names     = ["Monitoring Metrics Publisher"]
+        principal_type = "ServicePrincipal"
+      }
+    },
+
+    # Comment on incidents (the dispatcher's trigger also reads them through this role), and for the
+    # sweep, query the workspace and ask Sentinel to run the dispatcher on an incident.
+    {
+      for holder, name in local.row_writer_holders : "${holder}_sentinel" => {
+        scope          = var.platform.workspace_id
+        principal_ids  = [local.principal_ids[name]]
+        role_names     = ["Microsoft Sentinel Responder"]
+        principal_type = "ServicePrincipal"
+      }
+    },
+  )
+
   # Each ledger Logic App's resource id, built from its parts so it is known before the resource
   # group exists, and the ones the ledger's firewall does not name.
   ledger_workflow_ids = {
@@ -286,9 +331,7 @@ locals {
 
   # Watch queries the workspace and asks Sentinel to run the dispatcher on an incident, as the sweep
   # does. It writes no row, comments on nothing and never touches the ledger, so it holds these two
-  # roles and no other, and is in none of the lists above. Its roles are entries of their own: an
-  # assignment is keyed by its principal's place in its entry's list, so adding watch to a list other
-  # workflows are in would move their assignments.
+  # roles and no other, and is in none of the lists above.
   watch_role_assignments = {
     watch_sentinel = {
       scope          = var.platform.workspace_id
@@ -329,32 +372,7 @@ module "role_assignments" {
   source  = "libre-devops/role-assignment/azurerm"
   version = "~> 5.1"
 
-  role_assignments = merge({
-    # Claim, read and update ledger rows. The scope is the one table, not the storage account.
-    ledger = {
-      scope          = var.platform.ledger_table_id
-      principal_ids  = [for name in local.ledger_workflows : local.principal_ids[name]]
-      role_names     = ["Storage Table Data Contributor"]
-      principal_type = "ServicePrincipal"
-    }
-
-    # Send rows to the incident table through the data collection rule.
-    incident_rows = {
-      scope          = var.platform.dcr_id
-      principal_ids  = [for name in local.row_writers : local.principal_ids[name]]
-      role_names     = ["Monitoring Metrics Publisher"]
-      principal_type = "ServicePrincipal"
-    }
-
-    # Comment on incidents (the dispatcher's trigger also reads them through this role), and for the sweep,
-    # query the workspace and ask Sentinel to run the dispatcher on an incident.
-    sentinel = {
-      scope          = var.platform.workspace_id
-      principal_ids  = [for name in local.row_writers : local.principal_ids[name]]
-      role_names     = ["Microsoft Sentinel Responder"]
-      principal_type = "ServicePrincipal"
-    }
-
+  role_assignments = merge(local.workflow_role_assignments, {
     # The sweep names the dispatcher as the playbook to run, which Sentinel allows only to a caller that can
     # read it.
     sweep_runs_dispatcher = {

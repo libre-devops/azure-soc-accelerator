@@ -285,6 +285,58 @@ run "watch_can_be_turned_off" {
   }
 }
 
+run "each_logic_app_holds_its_roles_in_entries_of_its_own" {
+  command = plan
+
+  assert {
+    condition     = alltrue([for e in values(local.workflow_role_assignments) : length(e.principal_ids) == 1 && length(e.role_names) == 1])
+    error_message = "Each Logic App holds each role in an entry of its own. The role assignment module keys an entry's assignments by each principal's place in its list, so a list shared by several Logic Apps moves their assignments whenever one is added."
+  }
+
+  assert {
+    condition = toset(keys(local.workflow_role_assignments)) == toset(flatten([
+      for holder in ["dispatcher", "sync", "sweep", "responder_cloud", "responder_default", "responder_email", "responder_endpoint", "responder_identity", "responder_purview", "responder_xdr"] : concat(
+        ["${holder}_incident_rows", "${holder}_sentinel"],
+        holder == "sweep" ? [] : ["${holder}_ledger"],
+      )
+    ]))
+    error_message = "The roles are labelled by the Logic App that holds them and what they are for, and every Logic App but the sweep writes to the ledger."
+  }
+
+  assert {
+    condition = (
+      local.workflow_role_assignments.responder_purview_ledger.scope == var.platform.ledger_table_id
+      && tolist(local.workflow_role_assignments.responder_purview_ledger.role_names) == tolist(["Storage Table Data Contributor"])
+      && local.workflow_role_assignments.sweep_incident_rows.scope == var.platform.dcr_id
+      && tolist(local.workflow_role_assignments.sweep_incident_rows.role_names) == tolist(["Monitoring Metrics Publisher"])
+      && local.workflow_role_assignments.dispatcher_sentinel.scope == var.platform.workspace_id
+      && tolist(local.workflow_role_assignments.dispatcher_sentinel.role_names) == tolist(["Microsoft Sentinel Responder"])
+    )
+    error_message = "The ledger role is on the ledger table, the row role on the data collection rule, and the Sentinel role on the workspace."
+  }
+}
+
+run "fewer_responders_leave_the_others_roles_where_they_were" {
+  command = plan
+
+  variables {
+    responders = {
+      default = {}
+      xdr     = { priority = 90, products = ["Microsoft Defender XDR", "Microsoft 365 Defender"] }
+    }
+  }
+
+  assert {
+    condition = toset(keys(local.workflow_role_assignments)) == toset(flatten([
+      for holder in ["dispatcher", "sync", "sweep", "responder_default", "responder_xdr"] : concat(
+        ["${holder}_incident_rows", "${holder}_sentinel"],
+        holder == "sweep" ? [] : ["${holder}_ledger"],
+      )
+    ]))
+    error_message = "A Logic App's roles keep their labels whichever other responders there are, so removing or adding one moves no other Logic App's assignments."
+  }
+}
+
 run "watch_reads_and_runs_but_writes_nothing_and_never_touches_the_ledger" {
   command = plan
 
