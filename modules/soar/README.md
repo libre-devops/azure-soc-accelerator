@@ -369,11 +369,16 @@ error, `{ "error": { "code": "", "message": "" } }`:
 | --- | --- | --- |
 | 400 | `UnknownDestination` | The request names a destination the deployment does not have. |
 | 400 | `CorrelationIdRefused`, `TicketIdRefused` | `ticket-servicenow`: an id that could change what a query finds or which record an address names. Nothing was sent to ServiceNow. |
-| 409 | `TicketMismatch` | `ticket-servicenow`: the ticket named does not carry the request's correlation id, as far as the ticket identity can read. Nothing was changed. |
-| 409 | `TicketNotClosed` | `ticket-servicenow`: ServiceNow refused a close, out loud with a 403 or by keeping the ticket open. |
+| 400 | `InvalidRequest` | `ticket-jira`: the app does not take the request, and the message names the part. |
+| 404 | `TicketNotFound` | `ticket-jira`: Jira has no such issue, or the app may not see it. |
+| 409 | `TicketMismatch` | The ticket named does not carry the request's correlation id, as far as the ticket identity can read. Nothing was changed. |
+| 409 | `TicketNotClosed` | The ticket system refused a close: ServiceNow out loud with a 403 or by keeping the ticket open, Jira by refusing the move. |
+| 409 | `NoTransition`, `TicketNotReopened` | `ticket-jira`: the workflow offers no such move, or Jira refused a reopen. |
 | 502 | `TicketFailed` | A call to the ticket system failed. The message starts with the call and the status it got. |
 
-A 400 or a 409 is the same however often it is asked, so no caller asks again at once.
+A 400, a 404 or a 409 is the same however often it is asked, so no caller asks again at once. A
+request the caller got wrong (a 400, a 404 or `TicketMismatch`) ends the ticket Logic App's run
+Succeeded, and a move the ticket system refused ends it Failed: someone has to act on the ticket.
 [docs/servicenow.md](../../docs/servicenow.md#what-is-checked-before-a-ticket-is-changed) has what
 `ticket-servicenow` checks and why.
 
@@ -407,10 +412,14 @@ by every layer it passes through:
   run is recorded, and the incident is taken up again by the dispatcher once its claim has gone
   quiet, or by the sweep.
 - **Intake** asks once for a ticket request, since its caller is waiting and decides for itself.
-  For an alert it asks again only where a second try is sure to find the first try's ticket:
-  ServiceNow answers a lookup with a record made a moment ago. Jira's search trails a new issue
-  by a moment, so a second try straight away could find nothing and raise a second issue; there
-  the run fails, and the failed run is how people hear of it.
+  Nothing drives an alert through again, so for an alert's open and close it asks again itself
+  when the call fails: twice more, ten minutes apart, whatever the ticket system. The wait is what
+  makes a second open safe. A ticket Logic App gives up on an open within about 8 minutes, so the
+  try before has ended, and Jira's search, which trails a new issue by a moment, has caught up:
+  the lookup finds a ticket the earlier try made. A refusal (a 400 or a 409) is not asked again.
+  After the third try the run fails, and the failed run is how people hear of it: an outage
+  longer than about 20 minutes leaves the alert without a ticket, with only the alert's own
+  email and "A ticket could not be raised" to say so.
 
 ![Libre DevOps - Ticket Sign-in Diagram](../../docs/diagrams/export/soc-accelerator-Ticket-sign-in.svg)
 
@@ -468,10 +477,14 @@ It takes two shapes of request, told apart by `schemaId`, which only an alert ca
   its results or to the alert, and the resources it fired on. The correlation id is `alert-` and
   the alert's own GUID, so the call when it resolves finds the ticket and closes it. An alert that
   resolves before it has a ticket gets one opened and closed, so there is a record of it, and a
-  ticket someone has closed already is left as they left it. An alert names its destination in
-  the custom property `destination`, set on the alert rule. An alert's id is checked like any
-  other correlation id, since whoever holds intake's address chooses what it says: one that holds
-  another character, or is longer than 100 characters, raises no ticket and fails the run.
+  ticket someone has closed already is left as they left it. When the ticket system refuses the
+  close (ServiceNow keeps a security incident open while it has open response tasks), intake
+  notes on the ticket that the alert resolved and what the ticket system said, and the run fails:
+  nothing asks again for an alert, so the note is how whoever works the ticket knows to close it
+  by hand. An alert names its destination in the custom property `destination`, set on the alert
+  rule. An alert's id is checked like any other correlation id, since whoever holds intake's
+  address chooses what it says: one that holds another character, or is longer than 100
+  characters, raises no ticket and fails the run.
 
 With no destination named, a ticket goes where new tickets go. A name that is not set up is
 refused before anything is called: a ticket request is answered 400, `UnknownDestination`, and an

@@ -119,8 +119,9 @@ A refusal is the status below and a body of the same shape every time:
 | 405 | `MethodNotAllowed` | Anything but a POST. |
 | 409 | `TicketMismatch` | The issue does not carry the request's correlation id. |
 | 409 | `NoTransition` | The workflow offers no transition to a closed status, or to an open one for a reopen. |
+| 409 | `TicketNotClosed`, `TicketNotReopened` | Jira refused the move itself (a 400, a 403 or a 422): a validator, a field the transition's screen requires, a permission, or a workflow that is set up wrongly. The message carries Jira's status and reason. |
 | 500 | `Unexpected` | A fault in the app. Its log has the detail. |
-| 502 | `JiraFailed` | Jira refused a call or could not be reached. The message carries Jira's status and reason. |
+| 502 | `JiraFailed` | Jira refused any other call or could not be reached. The message carries Jira's status and reason. |
 | 503 | `NotConfigured` | A setting below is missing or malformed. The log says which. |
 | 503 | `KeysUnavailable` | The tenant's signing keys could not be read, so no token can be checked. |
 

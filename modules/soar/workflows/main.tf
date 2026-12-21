@@ -199,7 +199,17 @@ locals {
       closeResolution = d.close_resolution != null ? d.close_resolution : var.jira.close_resolution
     } if d.system == "jira" && var.jira != null
   }
-  ticket_tokens = { for k, s in local.ticket_settings : k => { identity_id = s.identity_id, audience = s.audience } }
+  # What the Forge app answers when it will not carry out a request, passed to the caller as it is:
+  # the same steps after the open and after the other operations, so they are written once. Jira's
+  # template alone uses them: ServiceNow has no app in between, and its template makes its own
+  # checks.
+  app_refusal_fragment = "${path.module}/templates/fragments/app-refusal.json.tftpl"
+  ticket_tokens = { for k, s in local.ticket_settings : k => {
+    identity_id          = s.identity_id
+    audience             = s.audience
+    open_refusal_actions = templatefile(local.app_refusal_fragment, { call = "HTTP_-_Open_ticket", step = "Open" })
+    tell_refusal_actions = indent(2, templatefile(local.app_refusal_fragment, { call = "HTTP_-_Tell_ticket", step = "Tell" }))
+  } }
   ticket_calls = {
     for k, tokens in local.ticket_tokens : k => distinct(flatten(regexall(local.call_pattern, templatefile(local.ticket_templates[k], merge(tokens, local.no_failure)))))
   }
@@ -221,31 +231,26 @@ locals {
   # verbose.
   alert_severity_map = { Sev0 = "High", Sev1 = "High", Sev2 = "Medium", Sev3 = "Low", Sev4 = "Informational" }
 
-  # Whether intake asks a ticket Logic App again at once when an alert's open fails, and the sentence
-  # that says so in the step's own description. A responder never asks again, because it holds a
-  # claim that must not outlast its time. Intake holds none, and nothing drives an alert through
-  # again, so it asks again where a second try is sure to find the first try's ticket: ServiceNow
-  # answers a lookup with a record made a moment ago. Jira's search trails a new issue by a moment,
-  # so there the open is left to fail, and the failed run is how people hear of it.
-  intake_open = {
-    servicenow = {
-      retried = true
-      note    = "A failed call is tried again in the platform's usual way: ServiceNow answers a lookup with a ticket made a moment ago, so a second try finds the first try's ticket."
-    }
-    jira = {
-      retried = false
-      note    = "A failed call is not tried again at once: Jira's search trails a new issue by a moment, so a second try could miss the first try's issue and make another. The run fails instead, and the failed run is how people hear of it."
-    }
+  # How intake asks a ticket Logic App again when an alert's open or close fails. A responder never
+  # asks again, because it holds a claim that must not outlast its time, and the sweep takes its
+  # incident up later. Intake holds no claim and nothing drives an alert through again, so it asks
+  # again itself: twice more, ten minutes apart. The wait is what makes a second open safe. A ticket
+  # Logic App gives up on an open within about 8 minutes, so the try before has ended whatever became
+  # of it, and Jira's search, which trails a new issue by a moment, has caught up: the lookup finds a
+  # ticket the earlier try made. It is the same ten minutes claim_stale_minutes can be no shorter
+  # than, for the same reason.
+  intake_alert_tries = {
+    count   = 2
+    minutes = 10
   }
 
   intake_template = "${path.module}/templates/intake.json.tftpl"
   intake_tokens = {
     ticket_systems = [for k in sort(keys(local.ids.tickets)) : {
-      key             = k
-      workflow_id     = local.ids.tickets[k]
-      open_retried    = local.intake_open[k].retried
-      open_retry_note = local.intake_open[k].note
+      key         = k
+      workflow_id = local.ids.tickets[k]
     }]
+    alert_tries = local.intake_alert_tries
   }
   intake_calls = distinct(flatten(regexall(local.call_pattern, templatefile(local.intake_template, merge(local.intake_tokens, local.no_failure)))))
 

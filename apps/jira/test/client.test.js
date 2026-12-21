@@ -86,6 +86,15 @@ describe('the Jira client', () => {
     await assert.rejects(jira.search({}), refused(/^Jira answered 500 to search for the issue: no reason was given$/));
   });
 
+  it('keeps the status and the reason apart from the sentence, for a caller that tells a refusal from an outage', async () => {
+    const { jira } = setup({ status: 400, body: { errorMessages: [], errors: { resolution: 'Resolution is required.' } } }, new Error('socket hang up'));
+    await assert.rejects(jira.transition('10042', {}), (error) => {
+      assert.deepEqual(error.jira, { status: 400, reason: 'resolution: Resolution is required.' });
+      return true;
+    });
+    await assert.rejects(jira.transition('10042', {}), (error) => error.jira === undefined, 'a call that never reached Jira has no status');
+  });
+
   it('says Jira could not be reached when the call itself fails', async () => {
     const { jira } = setup(new Error('socket hang up'));
     await assert.rejects(jira.search({}), refused(/^Jira could not be reached to search for the issue\.$/));

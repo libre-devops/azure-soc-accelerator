@@ -542,7 +542,7 @@
                           "actions": {
                             "Workflow_-_Open_alert_ticket_${s.key}": {
                               "type": "Workflow",
-                              "description": "Asks the ${s.key} ticket Logic App to open the ticket and waits for its answer. It looks for a ticket with this correlation id before it creates one, so an alert sent twice gets one ticket. ${s.open_retry_note}",
+                              "description": "Asks the ${s.key} ticket Logic App to open the ticket and waits for its answer. It looks for a ticket with this correlation id before it creates one, so an alert sent twice gets one ticket. Nothing drives an alert through again, so a call that fails is made again here, ${alert_tries.count} more times and ${alert_tries.minutes} minutes apart. The wait is what makes asking again safe: a ticket Logic App gives up on an open within about 8 minutes, so the try before has ended, and Jira's search, which trails a new issue by a moment, has caught up. The lookup then finds a ticket the earlier try made, and no second one is raised. A refusal is not asked again.",
                               "inputs": {
                                 "host": {
                                   "triggerName": "When_called",
@@ -555,10 +555,12 @@
                                   "correlationId": "@{outputs('Compose_-_Correlation_id')}",
                                   "destination": "@{outputs('Compose_-_Destination')}",
                                   "ticket": "@outputs('Compose_-_Alert_ticket')"
-                                }%{ if !s.open_retried },
+                                },
                                 "retryPolicy": {
-                                  "type": "none"
-                                }%{ endif }
+                                  "type": "fixed",
+                                  "count": ${alert_tries.count},
+                                  "interval": "PT${alert_tries.minutes}M"
+                                }
                               },
                               "runAfter": {}
                             },
@@ -630,6 +632,12 @@
                             ]
                           },
                           "actions": {
+                            "Compose_-_Ticket_to_close": {
+                              "type": "Compose",
+                              "description": "The ticket the open found or made: its id, which the close and any note name it by, and its number. Kept here because the steps below put how the close ended where the open's answer was.",
+                              "inputs": "@variables('answer')?['body']",
+                              "runAfter": {}
+                            },
                             "Switch_-_Ticket_system_for_close": {
                               "type": "Switch",
                               "description": "The close goes to the ticket Logic App that opened the ticket. One case per ticket system deployed.",
@@ -641,7 +649,7 @@
                                   "actions": {
                                     "Workflow_-_Close_alert_ticket_${s.key}": {
                                       "type": "Workflow",
-                                      "description": "Asks the ${s.key} ticket Logic App to close the ticket, saying Azure Monitor resolved the alert, and when it did if the alert says. Closing a closed ticket changes nothing, so this keeps the platform's usual retries.",
+                                      "description": "Asks the ${s.key} ticket Logic App to close the ticket, saying Azure Monitor resolved the alert, and when it did if the alert says. Closing a closed ticket changes nothing, and nothing asks again for an alert once this run ends, so a call that fails is made again as the open is: ${alert_tries.count} more times, ${alert_tries.minutes} minutes apart. A refusal is not asked again: the steps below deal with it.",
                                       "inputs": {
                                         "host": {
                                           "triggerName": "When_called",
@@ -653,11 +661,35 @@
                                           "operation": "close",
                                           "correlationId": "@{outputs('Compose_-_Correlation_id')}",
                                           "destination": "@{outputs('Compose_-_Destination')}",
-                                          "ticketId": "@{variables('answer')?['body']?['ticketId']}",
+                                          "ticketId": "@{outputs('Compose_-_Ticket_to_close')?['ticketId']}",
                                           "resolution": "@{concat('Azure Monitor resolved the alert', if(empty(coalesce(triggerBody()?['data']?['essentials']?['resolvedDateTime'], '')), '', concat(' at ', triggerBody()?['data']?['essentials']?['resolvedDateTime'], ' (UTC)')), '.')}"
+                                        },
+                                        "retryPolicy": {
+                                          "type": "fixed",
+                                          "count": ${alert_tries.count},
+                                          "interval": "PT${alert_tries.minutes}M"
                                         }
                                       },
                                       "runAfter": {}
+                                    },
+                                    "Set_variable_-_Close_answer_from_${s.key}": {
+                                      "type": "SetVariable",
+                                      "description": "Keeps how the close ended, a refusal included, for the steps below. It runs however the close ended, so a close that did not happen is dealt with there. When the ticket Logic App could not answer at all, a 502 stands in for its answer.",
+                                      "inputs": {
+                                        "name": "answer",
+                                        "value": {
+                                          "status": "@{actions('Workflow_-_Close_alert_ticket_${s.key}')?['status']}",
+                                          "statusCode": "@coalesce(actions('Workflow_-_Close_alert_ticket_${s.key}')?['outputs']?['statusCode'], 502)",
+                                          "body": "@coalesce(actions('Workflow_-_Close_alert_ticket_${s.key}')?['outputs']?['body'], json('{\"error\":{\"code\":\"TicketFailed\",\"message\":\"The ticket Logic App did not answer.\"}}'))"
+                                        }
+                                      },
+                                      "runAfter": {
+                                        "Workflow_-_Close_alert_ticket_${s.key}": [
+                                          "Succeeded",
+                                          "Failed",
+                                          "TimedOut"
+                                        ]
+                                      }
                                     }
                                   }
                                 }%{ if i < length(ticket_systems) - 1 },%{ endif }
@@ -666,7 +698,113 @@
                               "default": {
                                 "actions": {}
                               },
-                              "runAfter": {}
+                              "runAfter": {
+                                "Compose_-_Ticket_to_close": [
+                                  "Succeeded"
+                                ]
+                              }
+                            },
+                            "Condition_-_Close_not_done": {
+                              "type": "If",
+                              "description": "A close that did not happen is never left unsaid. Nothing asks again for an alert once this run ends, so without this a ticket the ticket system kept open would stay open with no word, on the ticket or anywhere else, that its alert had resolved.",
+                              "expression": {
+                                "and": [
+                                  {
+                                    "not": {
+                                      "equals": [
+                                        "@variables('answer')?['status']",
+                                        "Succeeded"
+                                      ]
+                                    }
+                                  }
+                                ]
+                              },
+                              "actions": {
+                                "Condition_-_Close_refused": {
+                                  "type": "If",
+                                  "description": "A 409 is the ticket system refusing the close, as ServiceNow does for a security incident that still has open response tasks. The ticket is there and takes a note, so it is told that the alert resolved: whoever works the ticket then knows, and closes it once what held it open is done. Any other failure is the ticket system not answering, when a note would fail as the close did.",
+                                  "expression": {
+                                    "and": [
+                                      {
+                                        "equals": [
+                                          "@coalesce(variables('answer')?['statusCode'], 502)",
+                                          409
+                                        ]
+                                      }
+                                    ]
+                                  },
+                                  "actions": {
+                                    "Switch_-_Ticket_system_for_resolved_note": {
+                                      "type": "Switch",
+                                      "description": "The note goes to the ticket Logic App that refused the close. One case per ticket system deployed.",
+                                      "expression": "@outputs('Compose_-_Ticket_system')",
+                                      "cases": {
+%{ for i, s in ticket_systems ~}
+                                        "Resolved_note_in_${s.key}": {
+                                          "case": "${s.key}",
+                                          "actions": {
+                                            "Workflow_-_Note_alert_resolved_${s.key}": {
+                                              "type": "Workflow",
+                                              "description": "Asks the ${s.key} ticket Logic App to note on the ticket that Azure Monitor resolved the alert, that the ticket was left open, and what the ticket system said when it refused the close. It is asked once: the ticket Logic App tries a note three times itself.",
+                                              "inputs": {
+                                                "host": {
+                                                  "triggerName": "When_called",
+                                                  "workflow": {
+                                                    "id": "${s.workflow_id}"
+                                                  }
+                                                },
+                                                "body": {
+                                                  "operation": "note",
+                                                  "correlationId": "@{outputs('Compose_-_Correlation_id')}",
+                                                  "destination": "@{outputs('Compose_-_Destination')}",
+                                                  "ticketId": "@{outputs('Compose_-_Ticket_to_close')?['ticketId']}",
+                                                  "note": "@{concat('Azure Monitor resolved the alert', if(empty(coalesce(triggerBody()?['data']?['essentials']?['resolvedDateTime'], '')), '', concat(' at ', triggerBody()?['data']?['essentials']?['resolvedDateTime'], ' (UTC)')), '. This ticket was left open, because the ticket system refused to close it. Close it by hand once what holds it open is dealt with. What the ticket system said: ', take(string(coalesce(variables('answer')?['body']?['error']?['message'], 'it gave no reason')), 600))}"
+                                                },
+                                                "retryPolicy": {
+                                                  "type": "none"
+                                                }
+                                              },
+                                              "runAfter": {}
+                                            }
+                                          }
+                                        }%{ if i < length(ticket_systems) - 1 },%{ endif }
+%{ endfor ~}
+                                      },
+                                      "default": {
+                                        "actions": {}
+                                      },
+                                      "runAfter": {}
+                                    }
+                                  },
+                                  "else": {
+                                    "actions": {}
+                                  },
+                                  "runAfter": {}
+                                },
+                                "Set_variable_-_Close_not_done": {
+                                  "type": "SetVariable",
+                                  "description": "Hands the close that did not happen to the failure exit, whether or not the note landed: the run fails, and the failed run is how people hear that a resolved alert's ticket is still open.",
+                                  "inputs": {
+                                    "name": "fault",
+                                    "value": "@{concat('Azure Monitor resolved the alert, and its ticket ', coalesce(outputs('Compose_-_Ticket_to_close')?['ticketNumber'], ''), ' could not be closed (', string(coalesce(variables('answer')?['statusCode'], 502)), '): ', take(string(coalesce(variables('answer')?['body'], '')), 300))}"
+                                  },
+                                  "runAfter": {
+                                    "Condition_-_Close_refused": [
+                                      "Succeeded",
+                                      "Failed",
+                                      "TimedOut"
+                                    ]
+                                  }
+                                }
+                              },
+                              "else": {
+                                "actions": {}
+                              },
+                              "runAfter": {
+                                "Switch_-_Ticket_system_for_close": [
+                                  "Succeeded"
+                                ]
+                              }
                             }
                           },
                           "else": {

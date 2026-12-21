@@ -596,8 +596,8 @@ run "jira_alone" {
   }
 
   assert {
-    condition     = jsondecode(module.definitions.workflows["logic-ldo-uks-default-intake"].definition).actions["Scope_-_Intake"].actions["Condition_-_Request_accepted"].actions["Switch_-_Kind"].cases.Alert.actions["Switch_-_Ticket_system_for_alert"].cases.Alert_in_jira.actions["Workflow_-_Open_alert_ticket_jira"].inputs.retryPolicy.type == "none"
-    error_message = "With Jira, intake does not ask again at once when an alert's open fails: Jira's search trails a new issue, and a second try could make a second."
+    condition     = jsondecode(module.definitions.workflows["logic-ldo-uks-default-intake"].definition).actions["Scope_-_Intake"].actions["Condition_-_Request_accepted"].actions["Switch_-_Kind"].cases.Alert.actions["Switch_-_Ticket_system_for_alert"].cases.Alert_in_jira.actions["Workflow_-_Open_alert_ticket_jira"].inputs.retryPolicy == { type = "fixed", count = 2, interval = "PT10M" }
+    error_message = "With Jira too, intake asks again for an alert's ticket only after ten minutes: Jira's search trails a new issue by a moment, so a second try straight away could make a second, and by ten minutes it has caught up."
   }
 }
 

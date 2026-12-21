@@ -156,7 +156,7 @@
           "actions": {
             "HTTP_-_Open_ticket": {
               "type": "Http",
-              "description": "Asks the Forge app in Jira to open the issue, signed in as this workflow's managed identity: the app checks the token Microsoft Entra issues for it, so no password, key or API token exists anywhere. The app looks for an issue that already carries this correlation id before it creates one. It is not retried: Jira's search trails a new issue by a moment, so asking again at once could find nothing and create a second. A failure goes to the caller, and by the time the incident is tried again the search has caught up.",
+              "description": "Asks the Forge app in Jira to open the issue, signed in as this workflow's managed identity: the app checks the token Microsoft Entra issues for it, so no password, key or API token exists anywhere. The app looks for an issue that already carries this correlation id before it creates one. It is not retried: Jira's search trails a new issue by a moment, so asking again at once could find nothing and create a second. A failure goes to the caller, and by the time the incident is tried again the search has caught up. A request the app refuses is not a failure, and the steps below pass it on.",
               "inputs": {
                 "method": "POST",
                 "uri": "@parameters('web_trigger_url')",
@@ -199,13 +199,14 @@
                   "Succeeded"
                 ]
               }
-            }
+            },
+${open_refusal_actions}
           },
           "else": {
             "actions": {
               "HTTP_-_Tell_ticket": {
                 "type": "Http",
-                "description": "Asks the Forge app to add a note to the issue, close it or reopen it, signed in the same way. The app touches an issue only if it carries this correlation id. Closing a closed issue and reopening an open one change nothing, so these are safe to try again: three times, ten seconds apart, and no more, since the caller asks once and waits for the answer.",
+                "description": "Asks the Forge app to add a note to the issue, close it or reopen it, signed in the same way. The app touches an issue only if it carries this correlation id. Closing a closed issue and reopening an open one change nothing, so these are safe to try again: three times, ten seconds apart, and no more, since the caller asks once and waits for the answer. A refusal is never tried again: the app refuses with a 400, a 404 or a 409, and the steps below pass it on.",
                 "inputs": {
                   "method": "POST",
                   "uri": "@parameters('web_trigger_url')",
@@ -250,7 +251,8 @@
                     "Succeeded"
                   ]
                 }
-              }
+              },
+  ${tell_refusal_actions}
             }
           },
           "runAfter": {

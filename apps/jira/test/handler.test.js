@@ -245,6 +245,29 @@ describe('answering a request', () => {
       const named = await send(ask('close', { ticketId: '10042', jira: { ...SETTINGS, closeStatus: 'Resolved' } }), { jira: fakeJira({ issues: [issue(TO_DO)], transitions: WORKFLOW }) });
       assert.match(named.body.error.message, /to the status Resolved\./);
     });
+
+    // What the client throws when Jira answers a call with a status that is not a success.
+    const jiraSaid = (status, reason) => Object.assign(new Refusal(502, 'JiraFailed', `Jira answered ${status} to move the issue: ${reason}`), { jira: { status, reason } });
+
+    it('says Jira refused the close, and not that Jira failed, when a rule of the workflow stops the move', async () => {
+      for (const [status, reason] of [[400, 'resolution: Resolution is required.'], [403, 'You do not have permission to transition this issue.'], [422, 'The workflow is misconfigured.']]) {
+        const refuse = { transition: jiraSaid(status, reason) };
+        const { status: answered, body, jira } = await send(ask('close', { ticketId: '10042' }), { jira: fakeJira({ issues: [issue(IN_PROGRESS)], transitions: WORKFLOW, refuse }) });
+        assert.deepEqual([answered, body.error.code, body.error.message], [409, 'TicketNotClosed', `Jira refused to close SOC-7 (${status}): ${reason}`]);
+        assert.equal(jira.named('comment').length, 0, 'an issue that was not closed is not told it was');
+      }
+    });
+
+    it('still says Jira failed when the move met an outage, another change at the same moment, or an issue that has gone', async () => {
+      for (const status of [404, 409, 429, 500, 503]) {
+        const refuse = { transition: jiraSaid(status, 'no reason was given') };
+        const { status: answered, body } = await send(ask('close', { ticketId: '10042' }), { jira: fakeJira({ issues: [issue(IN_PROGRESS)], transitions: WORKFLOW, refuse }) });
+        assert.deepEqual([answered, body.error.code], [502, 'JiraFailed'], `Jira's ${status}`);
+      }
+      const unreachable = { transition: new Refusal(502, 'JiraFailed', 'Jira could not be reached to move the issue.') };
+      const { status: answered, body } = await send(ask('close', { ticketId: '10042' }), { jira: fakeJira({ issues: [issue(IN_PROGRESS)], transitions: WORKFLOW, refuse: unreachable }) });
+      assert.deepEqual([answered, body.error.code], [502, 'JiraFailed']);
+    });
   });
 
   describe('reopen', () => {
@@ -261,6 +284,13 @@ describe('answering a request', () => {
 
       const named = await send(ask('reopen', { ticketId: '10042', jira: { ...SETTINGS, reopenStatus: 'To Do' } }), { jira: fakeJira({ issues: [issue(DONE)], transitions: WORKFLOW }) });
       assert.deepEqual(named.jira.named('transition')[0][2], { transition: { id: '11' } });
+    });
+
+    it('says Jira refused the reopen when a rule of the workflow stops the move', async () => {
+      const refuse = { transition: Object.assign(new Refusal(502, 'JiraFailed', 'Jira answered 400 to move the issue: x'), { jira: { status: 400, reason: 'Only the reporter may reopen.' } }) };
+      const { status, body, jira } = await send(ask('reopen', { ticketId: '10042' }), { jira: fakeJira({ issues: [issue(DONE)], transitions: WORKFLOW, refuse }) });
+      assert.deepEqual([status, body.error.code, body.error.message], [409, 'TicketNotReopened', 'Jira refused to reopen SOC-7 (400): Only the reporter may reopen.']);
+      assert.equal(jira.named('comment').length, 0);
     });
 
     it('changes nothing when the issue is already open', async () => {

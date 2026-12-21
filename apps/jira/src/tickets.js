@@ -81,6 +81,13 @@ async function owned(jira, ask, config) {
   return issue;
 }
 
+// What Jira answers when it will not make a move and asking again cannot help until someone changes
+// something: a validator or a field the transition's screen requires said no (400), the app may not
+// make the move (403), or the workflow is set up in a way that stops it (422). A 409 from Jira is
+// another change to the issue at the same moment and a 404 an issue that has gone, so those stay
+// failures, which the Logic App tries again.
+const MOVE_REFUSED = [400, 403, 422];
+
 function sameName(one, other) {
   return String(one ?? '').trim().toLowerCase() === String(other ?? '').trim().toLowerCase();
 }
@@ -88,7 +95,8 @@ function sameName(one, other) {
 // Moves an issue to a closed or an open status with one workflow transition. The status is the
 // one the deployment names, or else the first the workflow offers in the right category: done to
 // close, in progress (or failing that, to do) to reopen. A workflow that offers no such transition
-// from where the issue stands is a refusal that says what it does offer.
+// from where the issue stands is a refusal that says what it does offer, and so is a transition
+// Jira will not carry out: both are answered 409, which no caller asks again at once.
 async function move(jira, issue, wanted, settings) {
   const offered = (await jira.transitions(issue.id)).filter((transition) => transition?.isAvailable !== false);
   const named = wanted === 'close' ? settings.closeStatus : settings.reopenStatus;
@@ -111,7 +119,15 @@ async function move(jira, issue, wanted, settings) {
 
   const change = { transition: { id: chosen.id } };
   if (wanted === 'close' && settings.closeResolution) change.fields = { resolution: { name: settings.closeResolution } };
-  await jira.transition(issue.id, change);
+  try {
+    await jira.transition(issue.id, change);
+  } catch (error) {
+    if (error instanceof Refusal && MOVE_REFUSED.includes(error.jira?.status)) {
+      const code = wanted === 'close' ? 'TicketNotClosed' : 'TicketNotReopened';
+      throw new Refusal(409, code, `Jira refused to ${wanted} ${issue.key} (${error.jira.status}): ${error.jira.reason}`);
+    }
+    throw error;
+  }
 }
 
 async function note(jira, ask, config, siteUrl) {

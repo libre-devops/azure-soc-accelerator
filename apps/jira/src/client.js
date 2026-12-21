@@ -40,7 +40,11 @@ function forgeClient(api, route) {
       }
     }
     if (response.status < 200 || response.status > 299) {
-      throw new Refusal(502, 'JiraFailed', `Jira answered ${response.status} to ${what}: ${reason(body)}`);
+      const refusal = new Refusal(502, 'JiraFailed', `Jira answered ${response.status} to ${what}: ${reason(body)}`);
+      // What Jira said, kept apart from the sentence: the one caller that can tell a refusal from an
+      // outage (a move, in tickets.js) reads the status here and never out of the message.
+      refusal.jira = { status: response.status, reason: reason(body) };
+      throw refusal;
     }
     return body;
   }

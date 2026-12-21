@@ -772,12 +772,15 @@ scenario("the take is refused (403) and the row is unchanged: the run fails", "r
     ("comment id", lambda run: same(run.sent("HTTP_-_Comment_failure_on_incident")["uri"].rsplit("/", 1)[1].split("?")[0], "000000f2-2222-3333-4444-555555555555")),
 ], exit=True)
 
+# The trigger's schema refuses an envelope with no row version, or an empty one, before a run starts
+# (see the refusals below). This is the run's own guard behind it, so the scenario goes past the
+# trigger on purpose.
 scenario("a call that carries no row version is refused: the take is never unconditional", "responder-identity", {**ENVELOPE, "ledgerEtag": ""},
     {"HTTP_-_Take_incident": refused(400), "HTTP_-_Confirm_take": rows(row('W/"h0"', State="claimed", ClaimedBy="dispatcher-run")), **EXIT}, "Failed", [
     ("the take cannot match any row", lambda run: same(run.sent("HTTP_-_Take_incident")["headers"]["If-Match"], "missing")),
     ("take state", lambda run: same(run.gave("Compose_-_Take_state"), "refused")),
     ("no ticket", lambda run: idle(run, "Workflow_-_Open_ticket")),
-], exit=True)
+], exit=True, fits=False)
 
 scenario("the ticket system refuses: the run fails with what it said, and the ledger is not touched", "responder-identity", ENVELOPE,
     {**TAKEN, "Workflow_-_Open_ticket": refused(502, {"error": {"code": "TicketFailed", "message": "HTTP_-_Create_ticket failed (403): User Not Authorized"}}), **EXIT}, "Failed", [
@@ -1201,18 +1204,80 @@ scenario("reopen", "ticket-jira", ask(operation="reopen", ticketId="10042", note
     ("answer", lambda run: same(run.body("Response_-_Told")["state"], "open")),
 ])
 
-scenario("the app refuses a close (409, the issue is not this incident's): the caller is told why and the run fails", "ticket-jira", ask(operation="close", ticketId="10042"),
-    {"HTTP_-_Tell_ticket": refused(409, {"error": {"code": "TicketMismatch", "message": "The issue SOC-7 does not carry this correlation id, so it is left alone."}})}, "Failed", [
-    ("answer", lambda run: same((run.sent("Response_-_Failed")["statusCode"], run.body("Response_-_Failed")["error"]["code"]), (502, "TicketFailed"))),
-    ("what failed", lambda run: starts(run.body("Response_-_Failed")["error"]["message"], "HTTP_-_Tell_ticket failed (409): ")),
-    ("why", lambda run: True if "TicketMismatch" in run.body("Response_-_Failed")["error"]["message"] else "the app's reason is missing"),
-], exit=True)
+# What the app says when it will not carry out a request is an answer, and the caller is given it
+# as it is. Answered 502 like an outage, a wrong ticket id sent to intake failed two runs and raised
+# the failure alerts, and a close Jira's workflow refuses was asked three times over.
+MISMATCH = {"error": {"code": "TicketMismatch", "message": "The issue SOC-7 does not carry this correlation id, so it is left alone."}}
 
-scenario("the app cannot check a token for an open (503): the run fails, and the open is not sent again", "ticket-jira", ask(operation="open", ticket=ASKED),
-    {"HTTP_-_Open_ticket": refused(503, {"error": {"code": "KeysUnavailable", "message": "Microsoft Entra ID's signing keys could not be read, so no token can be checked."}})}, "Failed", [
-    ("what failed", lambda run: starts(run.body("Response_-_Failed")["error"]["message"], "HTTP_-_Open_ticket failed (503): ")),
+
+def passed_on(step, status, body):
+    """The checks for a refusal of the app's given to the caller as the app gave it."""
+    return [
+        ("answer", lambda run: same((run.sent(f"Response_-_{step}_refused")["statusCode"], run.body(f"Response_-_{step}_refused")), (status, body))),
+        ("not answered as a failure", lambda run: same((idle(run, f"Response_-_{step}_failed"), idle(run, "Response_-_Failed")), (True, True))),
+    ]
+
+
+scenario("the issue is not this caller's (409, TicketMismatch): the caller is told so as the app said it, and the run ends as a check that worked", "ticket-jira",
+    ask(operation="close", ticketId="10042"), {"HTTP_-_Tell_ticket": refused(409, MISMATCH)}, "Succeeded", passed_on("Tell", 409, MISMATCH) + [
+    ("asked of the app three times at most, and a refusal never again", lambda run: same(run.sent("HTTP_-_Tell_ticket")["retryPolicy"], TRIES)),
+    ("no answer of success", lambda run: idle(run, "Response_-_Told")),
+])
+
+NO_ISSUE = {"error": {"code": "TicketNotFound", "message": "Jira has no issue 10042, or this app may not see it."}}
+scenario("Jira has no such issue (404, TicketNotFound): passed on, and the run ends as a check that worked", "ticket-jira",
+    ask(operation="note", ticketId="10042", note="x"), {"HTTP_-_Tell_ticket": refused(404, NO_ISSUE)}, "Succeeded", passed_on("Tell", 404, NO_ISSUE))
+
+NOT_TAKEN = {"error": {"code": "InvalidRequest", "message": "ticket.title is missing."}}
+scenario("an open the app does not take (400, InvalidRequest): passed on, and the run ends as a check that worked", "ticket-jira",
+    ask(operation="open", ticket=ASKED), {"HTTP_-_Open_ticket": refused(400, NOT_TAKEN)}, "Succeeded", passed_on("Open", 400, NOT_TAKEN) + [
     ("no answer of success", lambda run: idle(run, "Response_-_Opened")),
-], exit=True)
+])
+
+for code, said in (("TicketNotClosed", "Jira refused to close SOC-7 (400): resolution: Resolution is required."),
+                   ("NoTransition", "The workflow has no transition from where SOC-7 stands to a closed status. It offers: To Do, In Progress.")):
+    scenario(f"Jira's workflow will not close the issue (409, {code}): the caller is told in Jira's words, and the run fails, since someone has to act", "ticket-jira",
+        ask(operation="close", ticketId="10042"), {"HTTP_-_Tell_ticket": refused(409, {"error": {"code": code, "message": said}})}, "Failed",
+        passed_on("Tell", 409, {"error": {"code": code, "message": said}}) + [
+        ("the run's error", lambda run, code=code, said=said: same(run.sent("Terminate_-_Tell_not_done")["runError"], {"code": code, "message": said})),
+    ])
+
+scenario("Jira's workflow will not reopen the issue (409, TicketNotReopened): passed on, and the run fails", "ticket-jira",
+    ask(operation="reopen", ticketId="10042"), {"HTTP_-_Tell_ticket": refused(409, {"error": {"code": "TicketNotReopened", "message": "Jira refused to reopen SOC-7 (400): Only the reporter may reopen."}})}, "Failed", [
+    ("answer", lambda run: same((run.sent("Response_-_Tell_refused")["statusCode"], run.body("Response_-_Tell_refused")["error"]["code"]), (409, "TicketNotReopened"))),
+    ("the run's error", lambda run: same(run.sent("Terminate_-_Tell_not_done")["runError"]["code"], "TicketNotReopened")),
+])
+
+scenario("the app cannot check a token for an open (503): answered 502, the run fails, and the open is not sent again", "ticket-jira", ask(operation="open", ticket=ASKED),
+    {"HTTP_-_Open_ticket": refused(503, {"error": {"code": "KeysUnavailable", "message": "Microsoft Entra ID's signing keys could not be read, so no token can be checked."}})}, "Failed", [
+    ("answer", lambda run: same((run.sent("Response_-_Open_failed")["statusCode"], run.body("Response_-_Open_failed")["error"]["code"]), (502, "TicketFailed"))),
+    ("what failed", lambda run: starts(run.body("Response_-_Open_failed")["error"]["message"], "HTTP_-_Open_ticket failed (503): ")),
+    ("not passed on as a refusal", lambda run: idle(run, "Response_-_Open_refused")),
+    ("no answer of success", lambda run: idle(run, "Response_-_Opened")),
+    ("the run's error", lambda run: same(run.sent("Terminate_-_Open_failed")["runError"]["code"], "TicketFailed")),
+])
+
+# Only the app's own refusals are passed on. A 404 can also be the app's address being wrong, and a
+# 403 the app not having been told to answer this identity: those are faults of the deployment, and
+# read as a refusal they would end the run Succeeded and raise no alert.
+NOT_ALLOWED = {"code": "CallerNotAllowed", "message": "The token is good, but it is for an identity this app has not been told to answer."}
+for title, code, body, read in (("a 404 that is a page and not the app's answer", 404, "<html><body>Not Found</body></html>", {}),
+                                ("a 404 whose error is a word and not the app's code and sentence", 404, {"error": "Not Found", "message": "No such web trigger"}, {}),
+                                ("a 409 with a code the app does not have", 409, {"error": {"code": "SomethingElse", "message": "x"}}, {"code": "SomethingElse", "message": "x"}),
+                                ("a code that is a number", 409, {"error": {"code": 409, "message": "x"}}, {"code": 409, "message": "x"}),
+                                ("the app not having been told to answer this identity (403)", 403, {"error": NOT_ALLOWED}, NOT_ALLOWED),
+                                ("a failure with no answer at all", 502, None, {})):
+    # Not run here: text that starts like an object and is not one. In Azure the step that reads it
+    # fails, the scope fails with it and the failure exit answers 502; an offline run stops on an
+    # expression that cannot be worked out, so it cannot show that.
+    scenario(f"{title}: answered 502 and the run fails, never passed on as a refusal", "ticket-jira", ask(operation="close", ticketId="10042"),
+        {"HTTP_-_Tell_ticket": refused(code, body)}, "Failed", [
+        ("what was read of it", lambda run, read=read: same(run.gave("Compose_-_Tell_refusal"), read)),
+        ("answer", lambda run, code=code: (same((run.sent("Response_-_Tell_failed")["statusCode"], run.body("Response_-_Tell_failed")["error"]["code"]), (502, "TicketFailed")) is True
+                                           and starts(run.body("Response_-_Tell_failed")["error"]["message"], f"HTTP_-_Tell_ticket failed ({code}): "))),
+        ("not passed on", lambda run: idle(run, "Response_-_Tell_refused")),
+        ("the run's error", lambda run: same(run.sent("Terminate_-_Tell_failed")["runError"]["code"], "TicketFailed")),
+    ])
 
 # A named destination: the render sets up service-desk, the OPS project with its own issue type.
 scenario("open with a destination: the issue goes in that destination's project, and the app is not sent the destination's name", "ticket-jira",
@@ -1763,6 +1828,9 @@ REQUEST = {
 FOUND = {**TICKET, "created": False}
 CLOSED = {**TICKET, "state": "closed", "created": False}
 OPENED = {"Workflow_-_Open_alert_ticket_servicenow": ok(200, TICKET)}
+# How intake asks again for an alert's ticket: twice more, ten minutes apart, and never at once.
+ALERT_TRIES = {"type": "fixed", "count": 2, "interval": "PT10M"}
+NOT_CLOSED = {"error": {"code": "TicketNotClosed", "message": "ServiceNow refused to close the ticket (403): Operation against file 'sn_si_incident' was aborted by Business Rule 'Abort close with open tasks'."}}
 
 
 def alert(condition="Fired", destination=None, context=None, **essentials):
@@ -1823,7 +1891,7 @@ scenario("a fired alert: answered at once, then a ticket is opened for it, with 
         {"Alert rule": "A Logic App run failed", "Severity": "Sev1", "Monitoring service": "Log Alerts V2", "Signal type": "Log", "Fired (UTC)": "2026-01-09T23:50:00.0000000Z",
          "Affected resources": "log-ldo-uks-dev-001", "Alert id": ALERT_ID, "Correlation id": ALERT_CID})),
     ("sections", lambda run: same(run.body("Workflow_-_Open_alert_ticket_servicenow")["ticket"]["sections"], [{"heading": "Affected resource ids", "lines": [WORKSPACE_ARM]}])),
-    ("with ServiceNow a failed open keeps the platform's retries", lambda run: same(run.sent("Workflow_-_Open_alert_ticket_servicenow").get("retryPolicy"), None)),
+    ("a failed open is asked again only after a wait that makes it safe", lambda run: same(run.sent("Workflow_-_Open_alert_ticket_servicenow").get("retryPolicy"), ALERT_TRIES)),
     ("nothing is closed", lambda run: idle(run, "Workflow_-_Close_alert_ticket_servicenow")),
     ("no fault", lambda run: same(run.gave("Compose_-_Run_result"), "ok")),
 ])
@@ -1841,8 +1909,60 @@ scenario("a resolved alert: its ticket is found and closed, saying when Azure Mo
     ("the ticket is found first", lambda run: same(run.body("Workflow_-_Open_alert_ticket_servicenow")["operation"], "open")),
     ("close", lambda run: same(run.body("Workflow_-_Close_alert_ticket_servicenow"),
         {"operation": "close", "correlationId": ALERT_CID, "destination": "", "ticketId": "9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b", "resolution": "Azure Monitor resolved the alert at 2026-01-10T00:00:00.0000000Z (UTC)."})),
-    ("a close is safe to try again", lambda run: same(run.sent("Workflow_-_Close_alert_ticket_servicenow").get("retryPolicy"), None)),
+    ("a failed close is asked again as the open is", lambda run: same(run.sent("Workflow_-_Close_alert_ticket_servicenow").get("retryPolicy"), ALERT_TRIES)),
+    ("the close happened, so nothing more is said", lambda run: same((idle(run, "Workflow_-_Note_alert_resolved_servicenow"), idle(run, "Set_variable_-_Close_not_done")), (True, True))),
+    ("no fault", lambda run: same(run.gave("Compose_-_Run_result"), "ok")),
 ])
+
+# Nothing asks again for an alert once its run ends, so a close that did not happen has to be said
+# where people will see it: on the ticket when the ticket system refused, and in the failed run.
+scenario("a resolved alert whose ticket the ticket system will not close: the ticket is told the alert resolved, and the run fails", "intake",
+    alert("Resolved", resolvedDateTime="2026-01-10T00:00:00.0000000Z"),
+    {"Workflow_-_Open_alert_ticket_servicenow": ok(200, FOUND), "Workflow_-_Close_alert_ticket_servicenow": refused(409, NOT_CLOSED), "Workflow_-_Note_alert_resolved_servicenow": ok(200, FOUND)}, "Failed", [
+    ("the note", lambda run: same(run.body("Workflow_-_Note_alert_resolved_servicenow"), {
+        "operation": "note", "correlationId": ALERT_CID, "destination": "", "ticketId": "9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b",
+        "note": "Azure Monitor resolved the alert at 2026-01-10T00:00:00.0000000Z (UTC). This ticket was left open, because the ticket system refused to close it. "
+                "Close it by hand once what holds it open is dealt with. What the ticket system said: " + NOT_CLOSED["error"]["message"]})),
+    ("the note is asked once", lambda run: same(run.sent("Workflow_-_Note_alert_resolved_servicenow").get("retryPolicy"), {"type": "none"})),
+    ("the fault names the ticket", lambda run: starts(run.sent("Set_variable_-_Close_not_done")["value"], "Azure Monitor resolved the alert, and its ticket SIR0010042 could not be closed (409): ")),
+    ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "Workflow_-_Close_alert_ticket_servicenow failed (409): ")),
+    ("the run's error", lambda run: same(run.sent("Terminate_-_Run_failed")["runError"]["code"], "IntakeFailed")),
+], exit=True)
+
+scenario("a resolved alert whose close cannot be made at all: no note is tried, and the run fails", "intake", alert("Resolved"),
+    {"Workflow_-_Open_alert_ticket_servicenow": ok(200, FOUND), "Workflow_-_Close_alert_ticket_servicenow": refused(502, {"error": {"code": "TicketFailed", "message": "HTTP_-_Close_ticket failed (503)"}})}, "Failed", [
+    ("no note", lambda run: idle(run, "Workflow_-_Note_alert_resolved_servicenow")),
+    ("the fault", lambda run: starts(run.sent("Set_variable_-_Close_not_done")["value"], "Azure Monitor resolved the alert, and its ticket SIR0010042 could not be closed (502): ")),
+    ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "Workflow_-_Close_alert_ticket_servicenow failed (502): ")),
+], exit=True)
+
+scenario("a resolved alert whose close is never answered: a 502 stands in for the answer, no note is tried, and the run fails", "intake", alert("Resolved"),
+    {"Workflow_-_Open_alert_ticket_servicenow": ok(200, FOUND), "Workflow_-_Close_alert_ticket_servicenow": {"status": "TimedOut", "code": "ActionTimedOut"}}, "Failed", [
+    ("no note", lambda run: idle(run, "Workflow_-_Note_alert_resolved_servicenow")),
+    ("the fault", lambda run: (starts(run.sent("Set_variable_-_Close_not_done")["value"], "Azure Monitor resolved the alert, and its ticket SIR0010042 could not be closed (502): ") is True
+                               and holds(run.sent("Set_variable_-_Close_not_done")["value"], "The ticket Logic App did not answer."))),
+    ("failed", lambda run: same(run.gave("Compose_-_Run_result"), "failed")),
+], exit=True)
+
+scenario("a refused close whose note cannot be written either: the run still fails", "intake", alert("Resolved"),
+    {"Workflow_-_Open_alert_ticket_servicenow": ok(200, FOUND), "Workflow_-_Close_alert_ticket_servicenow": refused(409, NOT_CLOSED),
+     "Workflow_-_Note_alert_resolved_servicenow": refused(502, {"error": {"code": "TicketFailed", "message": "HTTP_-_Add_note failed (503)"}})}, "Failed", [
+    ("the fault is still handed on", lambda run: starts(run.sent("Set_variable_-_Close_not_done")["value"], "Azure Monitor resolved the alert, and its ticket SIR0010042 could not be closed (409): ")),
+    ("a log search alert gives no time it resolved", lambda run: starts(run.body("Workflow_-_Note_alert_resolved_servicenow")["note"], "Azure Monitor resolved the alert. This ticket was left open")),
+    ("failed", lambda run: same(run.gave("Compose_-_Run_result"), "failed")),
+], exit=True)
+
+scenario("a resolved alert in Jira whose issue will not close: the note goes to Jira's ticket Logic App, under the destination's name", "intake",
+    alert("Resolved", destination="service-desk"),
+    {"Workflow_-_Open_alert_ticket_jira": ok(200, {**ISSUE, "created": False}),
+     "Workflow_-_Close_alert_ticket_jira": refused(409, {"error": {"code": "TicketNotClosed", "message": "Jira refused to close SOC-7 (400): resolution: Resolution is required."}}),
+     "Workflow_-_Note_alert_resolved_jira": ok(200, {**ISSUE, "created": False})}, "Failed", [
+    ("the close names the issue", lambda run: same((run.body("Workflow_-_Close_alert_ticket_jira")["ticketId"], run.sent("Workflow_-_Close_alert_ticket_jira").get("retryPolicy")), ("10042", ALERT_TRIES))),
+    ("the note", lambda run: same({key: run.body("Workflow_-_Note_alert_resolved_jira")[key] for key in ("operation", "destination", "ticketId")}, {"operation": "note", "destination": "service-desk", "ticketId": "10042"})),
+    ("what Jira said is in it", lambda run: holds(run.body("Workflow_-_Note_alert_resolved_jira")["note"], "What the ticket system said: Jira refused to close SOC-7 (400): resolution: Resolution is required.")),
+    ("ServiceNow is not called", lambda run: same((idle(run, "Workflow_-_Close_alert_ticket_servicenow"), idle(run, "Workflow_-_Note_alert_resolved_servicenow")), (True, True))),
+    ("the fault names the issue", lambda run: starts(run.sent("Set_variable_-_Close_not_done")["value"], "Azure Monitor resolved the alert, and its ticket SOC-7 could not be closed (409): ")),
+], exit=True)
 
 scenario("an alert that resolved before it had a ticket: one is opened and closed, so there is a record", "intake", alert("Resolved"),
     {"Workflow_-_Open_alert_ticket_servicenow": ok(200, TICKET), "Workflow_-_Close_alert_ticket_servicenow": ok(200, CLOSED)}, "Succeeded", [
@@ -1859,7 +1979,7 @@ scenario("an alert naming a destination: raised by the ticket Logic App of that 
     {"Workflow_-_Open_alert_ticket_jira": ok(200, ISSUE)}, "Succeeded", [
     ("Jira's ticket Logic App", lambda run: same(run.sent("Workflow_-_Open_alert_ticket_jira")["host"]["workflow"]["id"].rsplit("/", 1)[1], "logic-ldo-uks-dev-ticket-jira")),
     ("the name goes with it", lambda run: same(run.body("Workflow_-_Open_alert_ticket_jira")["destination"], "service-desk")),
-    ("with Jira a failed open is not tried again at once", lambda run: same(run.sent("Workflow_-_Open_alert_ticket_jira").get("retryPolicy"), {"type": "none"})),
+    ("with Jira too a failed open is asked again only after the wait, by when its search has caught up", lambda run: same(run.sent("Workflow_-_Open_alert_ticket_jira").get("retryPolicy"), ALERT_TRIES)),
     ("ServiceNow is not called", lambda run: idle(run, "Workflow_-_Open_alert_ticket_servicenow")),
 ])
 
@@ -1875,10 +1995,10 @@ scenario("a log search alert of the earlier kind: its own link is used", "intake
     ("link", lambda run: same(run.body("Workflow_-_Open_alert_ticket_servicenow")["ticket"]["sourceUrl"], "https://portal.azure.com/#v1/filtered")),
 ])
 
-scenario("with Jira for new tickets: an alert naming no destination is raised through Jira's ticket Logic App, and a failed open is not tried again at once", "jira-intake", alert(),
+scenario("with Jira for new tickets: an alert naming no destination is raised through Jira's ticket Logic App, and a failed open is never asked again at once", "jira-intake", alert(),
     {"Workflow_-_Open_alert_ticket_jira": ok(200, ISSUE)}, "Succeeded", [
     ("Jira's ticket Logic App", lambda run: same(run.sent("Workflow_-_Open_alert_ticket_jira")["host"]["workflow"]["id"].rsplit("/", 1)[1], "logic-ldo-uks-dev-jira-ticket-jira")),
-    ("not tried again", lambda run: same(run.sent("Workflow_-_Open_alert_ticket_jira").get("retryPolicy"), {"type": "none"})),
+    ("asked again only after the wait", lambda run: same(run.sent("Workflow_-_Open_alert_ticket_jira").get("retryPolicy"), ALERT_TRIES)),
 ])
 
 scenario("an alert naming a destination this deployment does not have: answered, nothing is called, and the run fails, so the failure is heard of", "intake", alert(destination="nowhere"), {}, "Failed", [
@@ -2002,6 +2122,7 @@ refusal("an operation the contract does not have", "ticket-servicenow", {"operat
 refusal("a request with no correlation id", "ticket-servicenow", {"operation": "open", "ticket": {"title": "Disk full on db01"}})
 refusal("a note that is not text", "ticket-servicenow", {"operation": "note", "correlationId": "change-4471", "ticketId": "9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b", "note": {"text": "x"}})
 refusal("an envelope with no row version", "responder-identity", {key: value for key, value in ENVELOPE.items() if key != "ledgerEtag"})
+refusal("an envelope with an empty row version", "responder-identity", {**ENVELOPE, "ledgerEtag": ""})
 refusal("an envelope with no incident", "sync", {key: value for key, value in SYNC.items() if key != "incident"})
 
 scenario("the ticket Logic App refuses a ticket request: the caller is given the refusal as it was, and the run fails", "intake", REQUEST,

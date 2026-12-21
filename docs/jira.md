@@ -275,9 +275,17 @@ forge logs -e production
 | 404 `TicketNotFound` | Jira has no such issue, or the app may not see it: the issue was deleted, or its project or security level keeps the app out. |
 | 409 `TicketMismatch` | The issue does not carry this incident's correlation id, so the app left it alone. The ledger's ticket id points at an issue the app did not open for this incident. |
 | 409 `NoTransition` | The workflow offers no transition from where the issue stands to a closed status, or to an open one for a reopen. The message lists the statuses it does offer. Name one in `jira_close_status` or `jira_reopen_status`, or add the transition to the workflow. |
-| 502 `JiraFailed` | Jira refused a call or could not be reached. The message carries Jira's status and its reason, such as a field that is not on the issue type's create screen, an issue type the project does not have, or a transition that asks for a resolution (`jira_close_resolution`). |
+| 409 `TicketNotClosed`, `TicketNotReopened` | Jira refused the move itself, and the message carries its status and reason: a transition that asks for a resolution (`jira_close_resolution`), a validator, or a permission the app does not have in the project. Asking again cannot help until someone changes that, so no caller asks again at once: for an incident's issue the sweep does, later. |
+| 502 `JiraFailed` | Jira refused any other call or could not be reached. The message carries Jira's status and its reason, such as a field that is not on the issue type's create screen or an issue type the project does not have. |
 | 500 `Unexpected` | A fault in the app. The caller is told only that, and the app's log has the detail. |
 | 405 `MethodNotAllowed` | Something other than a POST. |
+
+`ticket-jira` gives its caller four of these as they are, with the app's code and sentence: 400
+`InvalidRequest`, 404 `TicketNotFound`, and the 409s. The first two and `TicketMismatch` are a
+request the caller got wrong, so that run of `ticket-jira` ends Succeeded; a move Jira would not
+make ends it Failed, since someone has to act. Everything else in the table is a fault of the
+deployment or an outage, and `ticket-jira` answers its caller 502 `TicketFailed` with the app's
+status and words in the message, and its run fails.
 
 And one the app never sees:
 
@@ -293,12 +301,18 @@ And one the app never sees:
   incident is picked up again by the dispatcher once its claim has gone quiet
   (`claim_stale_minutes`, 15 by default) or by the sweep (`sweep.grace_minutes`, 20 by default), and
   by then the search has caught up. `note`, `close` and `reopen` are safe to repeat, so
-  `ticket-jira` tries each three times, ten seconds apart; `sync` asks `ticket-jira` once.
+  `ticket-jira` tries each three times, ten seconds apart; `sync` asks `ticket-jira` once. Intake
+  has nothing to pick an alert up again, so for an alert's ticket it asks again itself, twice more
+  and ten minutes apart, which is long after the search has caught up.
 - **The app sets six fields on a new issue:** project, issue type, summary, description, priority
   and labels. A project whose issue type insists on another field at creation refuses the create,
   and Jira's message names the field.
 - **One transition closes, one reopens.** A workflow that needs two moves to get from where an issue
   stands to a closed status refuses the close as `NoTransition`.
+- **An issue Jira will not reopen stays closed.** ServiceNow's closed security incident is carried on
+  in a new ticket; here the reopen is refused (`NoTransition` or `TicketNotReopened`), `sync`'s run
+  fails, and the sweep asks again later. Give the workflow a transition out of its closed statuses,
+  or name the status in `jira_reopen_status`.
 - **The resolution matters only where a transition asks for one.** Team-managed and company-managed
   projects both work without `jira_close_resolution`, unless the workflow's close transition has a
   screen that requires a resolution.

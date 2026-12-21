@@ -1,0 +1,146 @@
+            "Compose_-_${step}_answer": {
+              "type": "Compose",
+              "description": "What the failed call was answered, as an object, or an empty object when the answer is not one: a page of HTML from something in between, or nothing at all. A property cannot be asked of text, and every part of an expression is worked out whichever way an if goes, so the answer is looked at as text and only text that starts like an object is read as one.",
+              "inputs": "@json(if(startsWith(trim(string(coalesce(actions('${call}')?['outputs']?['body'], ''))), '{'), string(coalesce(actions('${call}')?['outputs']?['body'], '')), '{}'))",
+              "runAfter": {
+                "${call}": [
+                  "Failed"
+                ]
+              }
+            },
+            "Compose_-_${step}_refusal": {
+              "type": "Compose",
+              "description": "The code and the sentence the app gave with its answer, or an empty object when the answer carries none. The app says no with both in an error object. An answer whose error is a word, as a gateway's can be, is not the app's, and is read the same careful way.",
+              "inputs": "@json(if(startsWith(trim(string(coalesce(outputs('Compose_-_${step}_answer')?['error'], ''))), '{'), string(coalesce(outputs('Compose_-_${step}_answer')?['error'], '')), '{}'))",
+              "runAfter": {
+                "Compose_-_${step}_answer": [
+                  "Succeeded"
+                ]
+              }
+            },
+            "Condition_-_${step}_refused": {
+              "type": "If",
+              "description": "A request the app will not carry out is an answer and not a fault: the issue is not this caller's, Jira has no such issue, the request is not one the app takes, or Jira's workflow will not make the move. The caller is given the app's own code and sentence, with a 400, a 404 or a 409, which no caller asks again at once. Any other failure is answered as every failure is.",
+              "expression": {
+                "and": [
+                  {
+                    "contains": [
+                      "@createArray('InvalidRequest', 'TicketNotFound', 'TicketMismatch', 'NoTransition', 'TicketNotClosed', 'TicketNotReopened')",
+                      "@string(coalesce(outputs('Compose_-_${step}_refusal')?['code'], ''))"
+                    ]
+                  }
+                ]
+              },
+              "actions": {
+                "Response_-_${step}_refused": {
+                  "type": "Response",
+                  "kind": "Http",
+                  "description": "Gives the caller the app's refusal: its code, its sentence, and the status that goes with the code. Nothing else the app might send reaches the caller.",
+                  "inputs": {
+                    "statusCode": "@if(equals(outputs('Compose_-_${step}_refusal')?['code'], 'InvalidRequest'), 400, if(equals(outputs('Compose_-_${step}_refusal')?['code'], 'TicketNotFound'), 404, 409))",
+                    "headers": {
+                      "Content-Type": "application/json"
+                    },
+                    "body": {
+                      "error": {
+                        "code": "@{outputs('Compose_-_${step}_refusal')?['code']}",
+                        "message": "@{take(string(coalesce(outputs('Compose_-_${step}_refusal')?['message'], 'The app gave no reason.')), 600)}"
+                      }
+                    }
+                  },
+                  "runAfter": {}
+                },
+                "Condition_-_${step}_refusal_needs_someone": {
+                  "type": "If",
+                  "description": "A request the caller got wrong ends the run Succeeded: the check worked, and the caller is told. A move Jira's workflow will not make needs someone to act on the issue or on the workflow, so that run fails, and a failed run is what raises the alert.",
+                  "expression": {
+                    "and": [
+                      {
+                        "contains": [
+                          "@createArray('NoTransition', 'TicketNotClosed', 'TicketNotReopened')",
+                          "@string(coalesce(outputs('Compose_-_${step}_refusal')?['code'], ''))"
+                        ]
+                      }
+                    ]
+                  },
+                  "actions": {
+                    "Terminate_-_${step}_not_done": {
+                      "type": "Terminate",
+                      "description": "Ends the run as failed: a move Jira refused needs someone to act, and a failed run is what raises the alert.",
+                      "inputs": {
+                        "runStatus": "Failed",
+                        "runError": {
+                          "code": "@{outputs('Compose_-_${step}_refusal')?['code']}",
+                          "message": "@{take(string(coalesce(outputs('Compose_-_${step}_refusal')?['message'], 'The app gave no reason.')), 600)}"
+                        }
+                      },
+                      "runAfter": {}
+                    }
+                  },
+                  "else": {
+                    "actions": {
+                      "Terminate_-_${step}_refused": {
+                        "type": "Terminate",
+                        "description": "Ends the run Succeeded: refusing a request the caller got wrong is the check working, and the caller is told why. A caller that meant its own issue, as sync does, fails its own run on this answer, and that is where the fault shows.",
+                        "inputs": {
+                          "runStatus": "Succeeded"
+                        },
+                        "runAfter": {}
+                      }
+                    }
+                  },
+                  "runAfter": {
+                    "Response_-_${step}_refused": [
+                      "Succeeded",
+                      "Failed",
+                      "TimedOut"
+                    ]
+                  }
+                }
+              },
+              "else": {
+                "actions": {
+                  "Response_-_${step}_failed": {
+                    "type": "Response",
+                    "kind": "Http",
+                    "description": "Any other failure is answered as the failure exit answers every failure: a 502 naming the call, its status and what was said. It is answered here because the step above has taken this failure from the failure exit.",
+                    "inputs": {
+                      "statusCode": 502,
+                      "headers": {
+                        "Content-Type": "application/json"
+                      },
+                      "body": {
+                        "error": {
+                          "code": "TicketFailed",
+                          "message": "${call} failed (@{coalesce(actions('${call}')?['outputs']?['statusCode'], actions('${call}')?['code'])}): @{take(string(coalesce(actions('${call}')?['outputs']?['body'], actions('${call}')?['error'], '')), 300)}"
+                        }
+                      }
+                    },
+                    "runAfter": {}
+                  },
+                  "Terminate_-_${step}_failed": {
+                    "type": "Terminate",
+                    "description": "A caught failure is still a failure: without this the run would report Succeeded and every alert built on run status would stay quiet.",
+                    "inputs": {
+                      "runStatus": "Failed",
+                      "runError": {
+                        "code": "TicketFailed",
+                        "message": "${call} failed (@{coalesce(actions('${call}')?['outputs']?['statusCode'], actions('${call}')?['code'])}): @{take(string(coalesce(actions('${call}')?['outputs']?['body'], actions('${call}')?['error'], '')), 300)}"
+                      }
+                    },
+                    "runAfter": {
+                      "Response_-_${step}_failed": [
+                        "Succeeded",
+                        "Failed",
+                        "TimedOut"
+                      ]
+                    }
+                  }
+                }
+              },
+              "runAfter": {
+                "Compose_-_${step}_refusal": [
+                  "Succeeded"
+                ]
+              }
+            }

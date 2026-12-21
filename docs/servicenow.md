@@ -173,6 +173,11 @@ hours, for a week (`sweep` in the module's variables). So the ticket closes with
 whatever held it open being done, and sooner if the incident changes or the dispatcher is run on it
 by hand.
 
+The ticket of an Azure Monitor alert has no incident, and nothing asks again for it. So when
+ServiceNow refuses to close one whose alert has resolved, `intake` notes on the ticket that the
+alert resolved and what ServiceNow said, and its run fails: whoever works the ticket closes it by
+hand once what held it open is done.
+
 A closed security incident is final. Its write rules refuse every change to a Closed or Cancelled
 record, admin included, though a work note still lands. So when an incident is reopened in
 Microsoft Sentinel after its ticket closed, the ticket cannot follow, and `ticket-servicenow`
