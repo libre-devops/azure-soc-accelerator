@@ -1,0 +1,204 @@
+# The Microsoft Graph strings behind each permission key in role-model.yaml, and the identifiers
+# behind each data source and Microsoft Sentinel workspace. Nothing is confirmed until it has been
+# read from a tenant (README.md, The first run in a tenant), and the stack refuses to deploy a role
+# that uses anything unconfirmed. A hint is a string seen in Microsoft's own examples: a place to
+# start looking, never deployed. `just discover --write` rewrites this file, so keep notes in the
+# README rather than in comments here.
+
+version: 1
+
+permissions:
+  "security_data_basics:read":
+    actions: []
+    confirmed: false
+    confirmed_on: null
+  "alerts:manage":
+    actions: []
+    hint: "microsoft.xdr/secops/securitydata/alerts/manage"
+    confirmed: false
+    confirmed_on: null
+  "response:manage":
+    actions: []
+    hint: "microsoft.xdr/secops/securitydata/response/manage"
+    confirmed: false
+    confirmed_on: null
+  "basic_live_response:manage":
+    actions: []
+    confirmed: false
+    confirmed_on: null
+  "advanced_live_response:manage":
+    actions: []
+    confirmed: false
+    confirmed_on: null
+  "file_collection:manage":
+    actions: []
+    confirmed: false
+    confirmed_on: null
+  "email_quarantine:manage":
+    actions: []
+    confirmed: false
+    confirmed_on: null
+  "email_advanced_actions:manage":
+    actions: []
+    confirmed: false
+    confirmed_on: null
+  "automation_rules:read":
+    actions: []
+    confirmed: false
+    confirmed_on: null
+  "automation_rules:manage":
+    actions: []
+    confirmed: false
+    confirmed_on: null
+  "playbooks:read":
+    actions: []
+    confirmed: false
+    confirmed_on: null
+  "playbooks:manage":
+    actions: []
+    confirmed: false
+    confirmed_on: null
+  "integrations:read":
+    actions: []
+    confirmed: false
+    confirmed_on: null
+  "integrations:manage":
+    actions: []
+    confirmed: false
+    confirmed_on: null
+  "execute_query_actions:manage":
+    actions: []
+    confirmed: false
+    confirmed_on: null
+  "execute_soft_actions:manage":
+    actions: []
+    confirmed: false
+    confirmed_on: null
+  "execute_hard_actions:manage":
+    actions: []
+    confirmed: false
+    confirmed_on: null
+  "approve_soft_actions:manage":
+    actions: []
+    confirmed: false
+    confirmed_on: null
+  "approve_hard_actions:manage":
+    actions: []
+    confirmed: false
+    confirmed_on: null
+  "email_metadata:read":
+    actions: []
+    confirmed: false
+    confirmed_on: null
+  "email_content:read":
+    actions: []
+    confirmed: false
+    confirmed_on: null
+  "email_content_alert_linked:read":
+    actions: []
+    confirmed: false
+    confirmed_on: null
+  "email_content_quarantine:read":
+    actions: []
+    confirmed: false
+    confirmed_on: null
+  "vulnerability_management:read":
+    actions: []
+    confirmed: false
+    confirmed_on: null
+  "exception_handling:manage":
+    actions: []
+    confirmed: false
+    confirmed_on: null
+  "remediation_handling:manage":
+    actions: []
+    confirmed: false
+    confirmed_on: null
+  "application_handling:manage":
+    actions: []
+    confirmed: false
+    confirmed_on: null
+  "security_baseline_assessment:manage":
+    actions: []
+    confirmed: false
+    confirmed_on: null
+  "exposure_management:read":
+    actions: []
+    confirmed: false
+    confirmed_on: null
+  "exposure_management:manage":
+    actions: []
+    confirmed: false
+    confirmed_on: null
+  "run_scan:manage":
+    actions: []
+    confirmed: false
+    confirmed_on: null
+  "upload_results:manage":
+    actions: []
+    confirmed: false
+    confirmed_on: null
+  "scan_results:read":
+    actions: []
+    confirmed: false
+    confirmed_on: null
+  "scan_results:manage":
+    actions: []
+    confirmed: false
+    confirmed_on: null
+  "authorization:read":
+    actions: []
+    confirmed: false
+    confirmed_on: null
+  "authorization:manage":
+    actions: []
+    confirmed: false
+    confirmed_on: null
+  "core_security_settings:read":
+    actions: []
+    hint: "microsoft.xdr/configuration/security/read"
+    confirmed: false
+    confirmed_on: null
+  "core_security_settings:manage":
+    actions: []
+    hint: "microsoft.xdr/configuration/security/manage"
+    confirmed: false
+    confirmed_on: null
+  "detection_tuning:manage":
+    actions: []
+    confirmed: false
+    confirmed_on: null
+  "system_settings:read":
+    actions: []
+    confirmed: false
+    confirmed_on: null
+  "system_settings:manage":
+    actions: []
+    confirmed: false
+    confirmed_on: null
+  "data:manage":
+    actions: []
+    confirmed: false
+    confirmed_on: null
+  "analytics_jobs_schedule:read":
+    actions: []
+    confirmed: false
+    confirmed_on: null
+  "analytics_jobs_schedule:manage":
+    actions: []
+    confirmed: false
+    confirmed_on: null
+
+data_sources:
+  endpoint: { identifier: null, hint: "Mde", confirmed: false, confirmed_on: null }
+  identity: { identifier: null, hint: "Mdi", confirmed: false, confirmed_on: null }
+  office365: { identifier: null, hint: "Mdo", confirmed: false, confirmed_on: null }
+  cloud_apps: { identifier: null, hint: "Mda", confirmed: false, confirmed_on: null }
+
+sentinel_workspaces:
+  log-ldo-uks-prd-001: { app_scope_id: null, confirmed: false, confirmed_on: null }
+
+# Strings seen in Microsoft's examples that no key is matched to yet.
+unplaced_hints:
+  - "microsoft.xdr/secops/rawdata/huntingschema/read"
+  - "microsoft.xdr/securityposture/read"

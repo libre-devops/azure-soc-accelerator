@@ -1,0 +1,21 @@
+# MADE UP FOR THE TESTS: a role model whose data source sets nest five levels deep, one more than
+# the stack expands, which it must refuse to plan.
+version: 1
+
+permission_catalogue:
+  test:
+    - one:read
+
+data_source_sets:
+  level_1: [level_2]
+  level_2: [level_3]
+  level_3: [level_4]
+  level_4: [level_5]
+  level_5: [endpoint]
+
+roles:
+  XDR-Test-A:
+    description: Covers a set nested too deep.
+    data_sources: level_1
+    access_tier: A
+    permissions: [one:read]

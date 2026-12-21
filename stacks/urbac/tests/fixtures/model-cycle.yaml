@@ -1,0 +1,26 @@
+# MADE UP FOR THE TESTS: a role model whose inheritance goes round in a cycle, which the stack
+# must refuse to plan.
+
+version: 1
+
+permission_catalogue:
+  test:
+    - one:read
+    - two:read
+
+data_source_sets:
+  workloads: [endpoint]
+
+roles:
+  XDR-Test-A:
+    description: Inherits B.
+    data_sources: workloads
+    access_tier: A
+    inherits: XDR-Test-B
+    permissions: [one:read]
+  XDR-Test-B:
+    description: Inherits A.
+    data_sources: workloads
+    access_tier: A
+    inherits: XDR-Test-A
+    permissions: [two:read]

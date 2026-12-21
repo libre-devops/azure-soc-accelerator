@@ -1,8 +1,9 @@
 # The offline gates, on every pull request and on main: formatting, each stack and module
 # initialised without its backend and validated, tflint, trivy, the tests of each, the Logic App
-# definitions rendered, checked and run through their scenarios, the scripts' tests, the Jira app's
-# tests and its dependencies, and a secret scan. Nothing here signs in to Azure; deploy.yml and
-# destroy.yml are the only workflows that do, and only by hand. The same checks run on your own
+# definitions rendered, checked and run through their scenarios, the scripts' tests, the unified
+# RBAC role model's checks and its tool's tests and dependencies, the Jira app's tests and its
+# dependencies, and a secret scan. Nothing here signs in to Azure; deploy.yml, destroy.yml and
+# urbac.yml are the only workflows that do, and only by hand. The same checks run on your own
 # machine with `just ci`.
 name: CI
 
@@ -39,6 +40,9 @@ env:
   # ldo-go-linux-amd64, from the release's SHA256SUMS. The release also carries a build provenance
   # attestation: gh attestation verify ldo-go-linux-amd64 --repo libre-devops/ldo-go-cli
   LDO_GO_SHA256: bdf482d11cde1a582ba084739c69a0a072860afa4aeecf5e5f2725ffa5b9a3ab
+  # renovate: datasource=github-releases depName=astral-sh/uv
+  UV_VERSION: 0.12.9
+  # No hash for uv: astral-sh/setup-uv downloads it and checks it against the checksums it carries.
 
 jobs:
   folders:
@@ -224,6 +228,56 @@ jobs:
             ForEach-Object { Invoke-ScriptAnalyzer -Path $_.FullName -Severity Error,Warning }
           if ($found) { $found | Format-Table -AutoSize | Out-String | Write-Host; exit 1 }
           'PSScriptAnalyzer: clean'
+
+  urbac:
+    name: Unified RBAC model (ruff, pytest, the twelve rules and dependencies)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: stacks/urbac/tool
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+
+      # Exactly what uv.lock names, or a failure: a dependency nobody reviewed is never installed.
+      # uv installs a Python the project allows if the runner has none.
+      - name: Install the tool and its dependencies
+        run: uv sync --locked
+
+      - name: ruff
+        run: |
+          uv run --locked ruff check
+          uv run --locked ruff format --check
+
+      # The rules' pass and fail cases, the catalogue checks, the matrix kept current, and diff and
+      # discover against a stand-in for Microsoft Graph: nothing leaves the runner.
+      - name: pytest
+        run: uv run --locked pytest -q
+
+      # The committed role model and permission catalogue against the twelve rules and each other.
+      - name: The role model's lint
+        run: uv run --locked urbac-model lint
+
+      - name: Install trivy
+        run: |
+          archive="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          curl -sSfL -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/$archive"
+          echo "${TRIVY_SHA256}  $RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" trivy
+
+      # Every package uv.lock names, the tests' and ruff's included.
+      - name: Check the dependencies against known vulnerabilities (a high or critical one fails)
+        run: '"$RUNNER_TEMP/trivy" fs --scanners vuln --severity HIGH,CRITICAL --exit-code 1 .'
 
   style:
     name: House style (no en dashes or em dashes)

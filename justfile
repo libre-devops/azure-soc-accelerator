@@ -2,8 +2,9 @@
 # list the recipes, and `just tools` to see which of the tools they need are on this machine.
 #
 # The checks need bash, Python 3, Node.js 22 or later, Terraform (through tfenv or tenv, or the
-# version .terraform-version names on PATH), tflint, trivy, gitleaks and ldo-go. None of them signs
-# in to Azure: each stack is initialised without its backend, and nothing is planned or applied.
+# version .terraform-version names on PATH), tflint, trivy, gitleaks, ldo-go and uv (for the unified
+# RBAC tool). None of them signs in to Azure: each stack is initialised without its backend, and
+# nothing is planned or applied.
 # They walk stacks/*/, each stack's prerequisites/ and modules/*/, so a new stack or module needs no
 # change here.
 #
@@ -52,7 +53,7 @@ default:
 # Which of the tools the recipes need are on this machine, and at what version.
 [group('start here')]
 tools:
-    @for tool in bash python3 node terraform tflint trivy gitleaks "{{ ldo_go }}" pwsh az jq "{{ container }}"; do \
+    @for tool in bash python3 node terraform tflint trivy gitleaks "{{ ldo_go }}" uv pwsh az jq "{{ container }}"; do \
       if command -v "$tool" > /dev/null 2>&1; then \
         case "$tool" in \
           terraform) version="$(terraform version 2>&1 || true)" ;; \
@@ -78,6 +79,9 @@ stacks:
     @echo "all, for a destroy:          observability, soar-{{ soar }}, content, platform"
     @echo "SOAR prerequisites, applied by name once before the SOAR and destroyed after it (stack=prerequisites):"
     @for d in stacks/soar-*/prerequisites/; do [ -d "$d" ] || continue; d="${d%/prerequisites/}"; d="${d#stacks/}"; printf '  %-36s soar=%s\n' "$d/prerequisites" "${d#soar-}"; done
+    @echo "Stacks all never takes, applied only by name, and their prerequisites (stack=<name>-prerequisites):"
+    @echo "  urbac                                stack=urbac, once per tenant: stacks/urbac/README.md"
+    @echo "  urbac/prerequisites                  stack=urbac-prerequisites"
 
 # Every stack and module formatted, initialised without its backend, and valid.
 [group('check')]
@@ -120,11 +124,12 @@ lint: init
     done; \
     [ -z "$failed" ] || { echo "Failed:$failed" >&2; exit 1; }
 
-# trivy's misconfiguration checks over the whole repository, then the Jira app's dependencies against known vulnerabilities: a HIGH or CRITICAL finding fails, bar those .trivyignore.yaml lists with a reason.
+# trivy's misconfiguration checks over the whole repository, then the Jira app's dependencies and the unified RBAC tool's against known vulnerabilities: a HIGH or CRITICAL finding fails, bar those .trivyignore.yaml lists with a reason.
 [group('check')]
 scan: init
     trivy config --ignorefile .trivyignore.yaml --severity HIGH,CRITICAL --exit-code 1 .
     trivy fs --scanners vuln --severity HIGH,CRITICAL --exit-code 1 apps/jira
+    trivy fs --scanners vuln --severity HIGH,CRITICAL --exit-code 1 stacks/urbac/tool
 
 # Render every Logic App definition from its template into build/definitions, with made-up values and no Azure sign-in.
 [group('check')]
@@ -178,7 +183,7 @@ dashes:
 
 # Everything CI checks, and the tests.
 [group('check')]
-ci: check lint scan gate test test-scripts test-app pwsh-analyze secrets dashes
+ci: check lint scan gate test test-scripts test-app urbac-lint urbac-test pwsh-analyze secrets dashes
 
 # Every name is a parameter; `just rebrand --help` lists them. Without --dry-run it rewrites the
 # code, the tests and the docs, and brand.toml with them. Run `just ci` afterwards.
@@ -196,12 +201,46 @@ diagrams:
       {{ container }} run --rm -v "{{ justfile_directory() }}/$dir:/data:Z" -w /data {{ drawio_export }} --format svg --output export --embed-diagram --embed-svg-images --embed-svg-fonts false --border 10 . || exit 1; \
     done
 
-# Remove what the recipes and Terraform leave behind: .terraform folders, plan files, rendered definitions and Python caches. State and lock files are kept.
+# Remove what the recipes and Terraform leave behind: .terraform folders, plan files, rendered definitions, Python caches and the unified RBAC tool's environment. State and lock files are kept.
 [group('make it yours')]
 clean:
     find . -path ./.git -prune -o -type d \( -name .terraform -o -name __pycache__ \) -prune -exec rm -rf {} +
+    rm -rf stacks/urbac/tool/.venv
     find . -path ./.git -prune -o -type f \( -name 'tfplan*' -o -name '*.tfplan' \) -exec rm -f {} +
     rm -rf build
+
+# The Defender unified RBAC stack's own recipes, run in stacks/urbac by its justfile, which says more.
+# They need uv. Only urbac-diff and urbac-discover reach a tenant, and both only read.
+urbac := quote(just_executable()) + " --justfile stacks/urbac/justfile --working-directory stacks/urbac"
+
+# ruff over the tool, then the role model and the permission catalogue against the twelve rules and each other.
+[group('unified rbac')]
+urbac-lint:
+    {{ urbac }} lint
+
+# The unified RBAC tool's tests: no tenant and no network.
+[group('unified rbac')]
+urbac-test:
+    {{ urbac }} test
+
+# Write stacks/urbac/docs/role-matrix.md from the role model. --xlsx <file> also writes a workbook, relative to stacks/urbac, never committed.
+[group('unified rbac')]
+[positional-arguments]
+urbac-matrix *args:
+    {{ urbac }} matrix "$@"
+
+# Compare the tenant's unified RBAC roles and assignments with the model, reading only. Needs a Graph token that may read them: stacks/urbac/README.md.
+[doc('Compare the tenant with the role model. Example: just urbac-diff --roles XDR-SOC-Reader,XDR-Auditor')]
+[group('unified rbac')]
+[positional-arguments]
+urbac-diff *args:
+    {{ urbac }} diff "$@"
+
+# Read the urbac-discover roles made by hand in the portal and propose catalogue entries; --write records them as confirmed today.
+[group('unified rbac')]
+[positional-arguments]
+urbac-discover *args:
+    {{ urbac }} discover "$@"
 
 # Install LibreDevOpsHelpers, the PowerShell module plan, apply and destroy run, or update it to the newest on the PowerShell Gallery.
 [group('deploy')]
@@ -250,8 +289,10 @@ servicenow-teardown *args:
 
 # stack is all, platform, content, observability, soar (the SOAR `soar` names) or prerequisites
 # (what that SOAR needs before its first apply: for ServiceNow, the app registration ServiceNow
-# accepts tokens for, applied by someone who may create one). Changes nothing in the estate: it
-# opens the state account's firewall to this machine for the run, and shuts it.
+# accepts tokens for, applied by someone who may create one). urbac, the Defender unified RBAC
+# roles, and urbac-prerequisites, the identity it runs as, are taken only by name, never by all.
+# Changes nothing in the estate: it opens the state account's firewall to this machine for the
+# run, and shuts it.
 [doc('Plan a stack, or all of them in order, against the remote state. Example: just plan platform')]
 [group('deploy')]
 plan stack="all": (_stack "plan" stack)

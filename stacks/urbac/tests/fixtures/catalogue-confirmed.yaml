@@ -1,0 +1,240 @@
+# MADE UP FOR THE TESTS. Every action string, identifier and app_scope_id below is a stand-in
+# (microsoft.xdr/test/..., test-...), never something read from a tenant. Mde, Mdi and Mdo are the
+# values the module documents for its data_sources; cloud_apps is given an identifier the module does
+# not know, to prove such an identifier goes to app_scope_ids.
+
+version: 1
+
+permissions:
+  "security_data_basics:read":
+    actions:
+      - "microsoft.xdr/test/security-data-basics/read"
+    confirmed: true
+    confirmed_on: "2026-01-01"
+  "alerts:manage":
+    actions:
+      - "microsoft.xdr/test/alerts/manage"
+    confirmed: true
+    confirmed_on: "2026-01-01"
+  "response:manage":
+    actions:
+      - "microsoft.xdr/test/response/manage"
+    confirmed: true
+    confirmed_on: "2026-01-01"
+  "basic_live_response:manage":
+    actions:
+      - "microsoft.xdr/test/basic-live-response/manage"
+    confirmed: true
+    confirmed_on: "2026-01-01"
+  "advanced_live_response:manage":
+    actions:
+      - "microsoft.xdr/test/advanced-live-response/manage"
+    confirmed: true
+    confirmed_on: "2026-01-01"
+  "file_collection:manage":
+    actions:
+      - "microsoft.xdr/test/file-collection/manage"
+    confirmed: true
+    confirmed_on: "2026-01-01"
+  "email_quarantine:manage":
+    actions:
+      - "microsoft.xdr/test/email-quarantine/manage"
+    confirmed: true
+    confirmed_on: "2026-01-01"
+  "email_advanced_actions:manage":
+    actions:
+      - "microsoft.xdr/test/email-advanced-actions/manage"
+    confirmed: true
+    confirmed_on: "2026-01-01"
+  "automation_rules:read":
+    actions:
+      - "microsoft.xdr/test/automation-rules/read"
+    confirmed: true
+    confirmed_on: "2026-01-01"
+  "automation_rules:manage":
+    actions:
+      - "microsoft.xdr/test/automation-rules/manage"
+    confirmed: true
+    confirmed_on: "2026-01-01"
+  "playbooks:read":
+    actions:
+      - "microsoft.xdr/test/playbooks/read"
+    confirmed: true
+    confirmed_on: "2026-01-01"
+  "playbooks:manage":
+    actions:
+      - "microsoft.xdr/test/playbooks/manage"
+    confirmed: true
+    confirmed_on: "2026-01-01"
+  "integrations:read":
+    actions:
+      - "microsoft.xdr/test/integrations/read"
+    confirmed: true
+    confirmed_on: "2026-01-01"
+  "integrations:manage":
+    actions:
+      - "microsoft.xdr/test/integrations/manage"
+    confirmed: true
+    confirmed_on: "2026-01-01"
+  "execute_query_actions:manage":
+    actions:
+      - "microsoft.xdr/test/execute-query-actions/manage"
+    confirmed: true
+    confirmed_on: "2026-01-01"
+  "execute_soft_actions:manage":
+    actions:
+      - "microsoft.xdr/test/execute-soft-actions/manage"
+    confirmed: true
+    confirmed_on: "2026-01-01"
+  "execute_hard_actions:manage":
+    actions:
+      - "microsoft.xdr/test/execute-hard-actions/manage"
+    confirmed: true
+    confirmed_on: "2026-01-01"
+  "approve_soft_actions:manage":
+    actions:
+      - "microsoft.xdr/test/approve-soft-actions/manage"
+    confirmed: true
+    confirmed_on: "2026-01-01"
+  "approve_hard_actions:manage":
+    actions:
+      - "microsoft.xdr/test/approve-hard-actions/manage"
+    confirmed: true
+    confirmed_on: "2026-01-01"
+  "email_metadata:read":
+    actions:
+      - "microsoft.xdr/test/email-metadata/read"
+    confirmed: true
+    confirmed_on: "2026-01-01"
+  "email_content:read":
+    actions:
+      - "microsoft.xdr/test/email-content/read"
+    confirmed: true
+    confirmed_on: "2026-01-01"
+  "email_content_alert_linked:read":
+    actions:
+      - "microsoft.xdr/test/email-content-alert-linked/read"
+    confirmed: true
+    confirmed_on: "2026-01-01"
+  "email_content_quarantine:read":
+    actions:
+      - "microsoft.xdr/test/email-content-quarantine/read"
+    confirmed: true
+    confirmed_on: "2026-01-01"
+  "vulnerability_management:read":
+    actions:
+      - "microsoft.xdr/test/vulnerability-management/read"
+    confirmed: true
+    confirmed_on: "2026-01-01"
+  "exception_handling:manage":
+    actions:
+      - "microsoft.xdr/test/exception-handling/manage"
+    confirmed: true
+    confirmed_on: "2026-01-01"
+  "remediation_handling:manage":
+    actions:
+      - "microsoft.xdr/test/remediation-handling/manage"
+    confirmed: true
+    confirmed_on: "2026-01-01"
+  "application_handling:manage":
+    actions:
+      - "microsoft.xdr/test/application-handling/manage"
+    confirmed: true
+    confirmed_on: "2026-01-01"
+  "security_baseline_assessment:manage":
+    actions:
+      - "microsoft.xdr/test/security-baseline-assessment/manage"
+    confirmed: true
+    confirmed_on: "2026-01-01"
+  "exposure_management:read":
+    actions:
+      - "microsoft.xdr/test/exposure-management/read"
+    confirmed: true
+    confirmed_on: "2026-01-01"
+  "exposure_management:manage":
+    actions:
+      - "microsoft.xdr/test/exposure-management/manage"
+    confirmed: true
+    confirmed_on: "2026-01-01"
+  "run_scan:manage":
+    actions:
+      - "microsoft.xdr/test/run-scan/manage"
+    confirmed: true
+    confirmed_on: "2026-01-01"
+  "upload_results:manage":
+    actions:
+      - "microsoft.xdr/test/upload-results/manage"
+    confirmed: true
+    confirmed_on: "2026-01-01"
+  "scan_results:read":
+    actions:
+      - "microsoft.xdr/test/scan-results/read"
+    confirmed: true
+    confirmed_on: "2026-01-01"
+  "scan_results:manage":
+    actions:
+      - "microsoft.xdr/test/scan-results/manage"
+    confirmed: true
+    confirmed_on: "2026-01-01"
+  "authorization:read":
+    actions:
+      - "microsoft.xdr/test/authorization/read"
+    confirmed: true
+    confirmed_on: "2026-01-01"
+  "authorization:manage":
+    actions:
+      - "microsoft.xdr/test/authorization/manage"
+    confirmed: true
+    confirmed_on: "2026-01-01"
+  "core_security_settings:read":
+    actions:
+      - "microsoft.xdr/test/core-security-settings/read"
+    confirmed: true
+    confirmed_on: "2026-01-01"
+  "core_security_settings:manage":
+    actions:
+      - "microsoft.xdr/test/core-security-settings/manage"
+    confirmed: true
+    confirmed_on: "2026-01-01"
+  "detection_tuning:manage":
+    actions:
+      - "microsoft.xdr/test/detection-tuning/manage"
+    confirmed: true
+    confirmed_on: "2026-01-01"
+  "system_settings:read":
+    actions:
+      - "microsoft.xdr/test/system-settings/read"
+    confirmed: true
+    confirmed_on: "2026-01-01"
+  "system_settings:manage":
+    actions:
+      - "microsoft.xdr/test/system-settings/manage"
+    confirmed: true
+    confirmed_on: "2026-01-01"
+  "data:manage":
+    actions:
+      - "microsoft.xdr/test/data/manage"
+    confirmed: true
+    confirmed_on: "2026-01-01"
+  "analytics_jobs_schedule:read":
+    actions:
+      - "microsoft.xdr/test/analytics-jobs-schedule/read"
+    confirmed: true
+    confirmed_on: "2026-01-01"
+  "analytics_jobs_schedule:manage":
+    actions:
+      - "microsoft.xdr/test/analytics-jobs-schedule/manage"
+    confirmed: true
+    confirmed_on: "2026-01-01"
+
+data_sources:
+  endpoint: { identifier: "Mde", confirmed: true, confirmed_on: "2026-01-01" }
+  identity: { identifier: "Mdi", confirmed: true, confirmed_on: "2026-01-01" }
+  office365: { identifier: "Mdo", confirmed: true, confirmed_on: "2026-01-01" }
+  cloud_apps: { identifier: "test-cloud-apps-scope", confirmed: true, confirmed_on: "2026-01-01" }
+
+sentinel_workspaces:
+  log-ldo-uks-prd-001: { app_scope_id: "test-sentinel-scope", confirmed: true, confirmed_on: "2026-01-01" }
+
+# Strings seen in Microsoft's examples that no key is matched to yet.
+unplaced_hints: []

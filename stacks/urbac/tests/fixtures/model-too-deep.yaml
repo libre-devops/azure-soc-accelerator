@@ -1,0 +1,49 @@
+# MADE UP FOR THE TESTS: a role model whose inheritance runs five roles deep, one more than the
+# stack resolves, which it must refuse to plan.
+
+version: 1
+
+permission_catalogue:
+  test:
+    - one:read
+    - two:read
+
+data_source_sets:
+  workloads: [endpoint]
+
+roles:
+  XDR-Test-L0:
+    description: Link 0.
+    data_sources: workloads
+    access_tier: A
+    permissions: [one:read]
+  XDR-Test-L1:
+    description: Link 1.
+    data_sources: workloads
+    access_tier: A
+    inherits: XDR-Test-L0
+    permissions: [one:read]
+  XDR-Test-L2:
+    description: Link 2.
+    data_sources: workloads
+    access_tier: A
+    inherits: XDR-Test-L1
+    permissions: [one:read]
+  XDR-Test-L3:
+    description: Link 3.
+    data_sources: workloads
+    access_tier: A
+    inherits: XDR-Test-L2
+    permissions: [one:read]
+  XDR-Test-L4:
+    description: Link 4.
+    data_sources: workloads
+    access_tier: A
+    inherits: XDR-Test-L3
+    permissions: [one:read]
+  XDR-Test-L5:
+    description: Link 5.
+    data_sources: workloads
+    access_tier: A
+    inherits: XDR-Test-L4
+    permissions: [one:read]

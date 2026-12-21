@@ -1,0 +1,18 @@
+# MADE UP FOR THE TESTS: a role model with a role that names a permission key its
+# permission_catalogue does not list, which the stack must refuse to plan.
+
+version: 1
+
+permission_catalogue:
+  test:
+    - one:read
+
+data_source_sets:
+  workloads: [endpoint]
+
+roles:
+  XDR-Test-A:
+    description: Names a key the catalogue does not list.
+    data_sources: workloads
+    access_tier: A
+    permissions: [one:read, misspelt:read]

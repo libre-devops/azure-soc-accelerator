@@ -1,0 +1,8 @@
+# The review workbook `just matrix --xlsx <file>` writes is for reading, not for committing: the
+# Markdown table in docs/ is the one kept with the model.
+*.xlsx
+
+# What uv and the tool's checks leave behind: the tool's environment and their caches. uv.lock is kept.
+.venv/
+.pytest_cache/
+.ruff_cache/

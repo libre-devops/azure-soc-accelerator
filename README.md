@@ -47,6 +47,9 @@ which closed when the incident did.
 - The Logic Apps run on Consumption: the get-started tier, the cheapest way in, but not an
   enterprise design. The enterprise tier, the same definitions on Logic App Standard in an App
   Service Environment, is a design for now. See [Two tiers](#two-tiers).
+- Defender XDR unified RBAC, `stacks/urbac`, is built and tested offline and not yet applied to a
+  tenant: it deploys no role until the Graph strings behind it are read from one. See
+  [Defender unified RBAC](#defender-unified-rbac).
 
 ## Get started
 
@@ -166,6 +169,7 @@ An environment has the three numbered stacks and one SOAR stack.
 | `stacks/03-observability` | A portal dashboard that pins every resource in the estate, the Logic Apps in a section of their own with a row for each role, with the data collection rule's, the ledger's and the Logic Apps' metrics, and Azure Monitor alerts over `SocIncidents_CL`, the Logic App run logs and `SentinelHealth`. `all` applies it after the SOAR |
 | `stacks/soar-servicenow-oidc` | The whole SOAR, raising its tickets in ServiceNow and signing in to it with a managed identity |
 | `stacks/soar-jira` | The whole SOAR, raising its tickets in Jira Cloud through the Forge app in `apps/jira` |
+| `stacks/urbac` | Microsoft Defender XDR unified RBAC: the SOC's custom roles, each assigned to one security group over the data sources it names. Tenant-wide, opt in, and never part of `all`: see [Defender unified RBAC](#defender-unified-rbac) |
 
 A SOAR stack is the Logic Apps (the dispatcher, the product responders, the ticket Logic App, sync,
 the sweep, watch and intake), the ticket identity, the roles, the Sentinel connection and the
@@ -186,6 +190,21 @@ in `dev`, the platform's resource group is `rg-ldo-uks-dev-001` and the Sentinel
 `log-ldo-uks-dev-001`.
 
 ![Libre DevOps - SOC Stacks Diagram](docs/diagrams/export/soc-accelerator-Stacks.svg)
+
+## Defender unified RBAC
+
+`stacks/urbac` gives the people in the SOC their access to Microsoft Defender XDR and Microsoft
+Sentinel through unified RBAC, from a role model kept in the repository: twenty roles by function
+(reader, three analyst tiers, lead, engineers, administrators, auditor), each assigned to one
+Microsoft Entra ID security group over the data sources it names, never every data source. A
+Python tool checks the model against twelve rules (separation of duties among them) and writes it
+out as a table for review.
+
+It stands apart from the estate: one deployment per tenant, applied by `urbac.yml` as a managed
+identity of its own, and nothing is deployed until roles are named. A role is refused until the
+Graph strings and identifiers behind it have been read from a tenant and recorded, and none have
+been yet. It has not yet been applied to a real tenant. [stacks/urbac/README.md](stacks/urbac/README.md)
+has the first run, in order.
 
 ## Two tiers
 
@@ -263,8 +282,9 @@ with the whole design, are in [docs/enterprise-tier.md](docs/enterprise-tier.md)
 You need bash, Python 3, Node.js 22 or later, [just](https://just.systems), Terraform 1.17.3 (with
 [tenv](https://github.com/tofuutils/tenv) or [tfenv](https://github.com/tfutils/tfenv), which read
 `.terraform-version`), [tflint](https://github.com/terraform-linters/tflint),
-[trivy](https://github.com/aquasecurity/trivy), [gitleaks](https://github.com/gitleaks/gitleaks)
-and [ldo-go](https://github.com/libre-devops/ldo-go-cli). To plan, apply or destroy from your own
+[trivy](https://github.com/aquasecurity/trivy), [gitleaks](https://github.com/gitleaks/gitleaks),
+[ldo-go](https://github.com/libre-devops/ldo-go-cli) and, for the unified RBAC tool,
+[uv](https://docs.astral.sh/uv/). To plan, apply or destroy from your own
 machine you also need [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/installing-powershell),
 the [LibreDevOpsHelpers](https://www.powershellgallery.com/packages/LibreDevOpsHelpers) module
 (`just update-ldo-pwsh` installs it), the
@@ -298,7 +318,7 @@ just check     # every stack and module formatted, initialised without its backe
 | `just ci` | All of the checks: everything CI runs, and the tests |
 | `just rebrand` (or `just brand`) | Renames the estate for your organisation: see [Making it yours](#making-it-yours) |
 | `just diagrams` | Exports each page of the draw.io diagrams as an SVG, with podman (or `just container=docker diagrams`) |
-| `just clean` | Removes what Terraform and the recipes leave behind: `.terraform` folders, plan files, rendered definitions |
+| `just clean` | Removes what Terraform and the recipes leave behind: `.terraform` folders, plan files, rendered definitions, the unified RBAC tool's environment |
 | `just update-ldo-pwsh` | Installs LibreDevOpsHelpers, or updates it to the newest |
 | `just defender-unified-actions` | Adds Microsoft's UnifiedActions service principal to the signed-in tenant if it is missing, once per tenant: see [docs/defender.md](docs/defender.md) |
 | `just servicenow-setup` | Sets the ServiceNow instance up to accept the ticket identity, with the ids looked up in Azure; `--dry-run` shows what it would write |
@@ -306,6 +326,9 @@ just check     # every stack and module formatted, initialised without its backe
 | `just servicenow-ticket <ticket>` | Shows a ticket, by its number or its correlation id, and whether the ticket identity raised it; changes nothing |
 | `just servicenow-teardown` | Deactivates the users setup made for ticket identities that are gone, which each destroy leaves behind; `--delete` deletes them, `--dry-run` changes nothing |
 | `just plan`, `just apply`, `just destroy` | Plans, applies or destroys a stack, or all of them in order, or what a SOAR needs before its first apply (`prerequisites`): see below |
+| `just urbac-lint`, `just urbac-test` | Checks the unified RBAC role model and catalogue against the twelve rules and each other, after ruff over the tool; runs the tool's tests |
+| `just urbac-matrix` | Writes the role model out as tables in `stacks/urbac/docs/role-matrix.md`; `--xlsx <file>` also writes a workbook for review |
+| `just urbac-diff`, `just urbac-discover` | Read the tenant's unified RBAC roles through Microsoft Graph and change nothing: compare them with the model, or propose catalogue entries from roles made by hand for discovery |
 | `just e2e` | Proves a deployed SOAR end to end with a test incident: see [Proving it works](#proving-it-works) |
 | `just incident-raise`, `just incident-close <number>` | Raises a test incident, or closes an incident, and waits for its ticket to open or close |
 | `just incident-delete <number>` | Deletes a test incident (one whose title starts "End-to-end test", and no other), to see what is done about an incident Sentinel no longer has |
@@ -355,7 +378,9 @@ the environment (`TF_WORKSPACE` sets it too), and `soar` names the SOAR stack wi
 folder inside it: for ServiceNow, the app registration ServiceNow accepts tokens for, whose
 `servicenow_audience` output is the one above. Someone who may create app registrations applies it,
 once for each environment; `all` never takes it, and a destroy of `all` leaves it for
-`just destroy prerequisites`. The script runs on its own as well:
+`just destroy prerequisites`. `urbac` and `urbac-prerequisites` are the unified RBAC stack and the
+identity it runs as, which `all` never takes either: see [stacks/urbac/README.md](stacks/urbac/README.md).
+The script runs on its own as well:
 `pwsh scripts/Invoke-SocStack.ps1 -Operation plan -Stack all -Soar jira`.
 
 ### Proving it works
@@ -431,6 +456,10 @@ subscription or state, on that GitHub environment:
 | `JIRA_WEB_TRIGGER_URL` | For `soar-jira`: the web trigger of the Forge app on your Jira site: see [docs/jira.md](docs/jira.md) |
 | `JIRA_AUDIENCE` | For `soar-jira`: the audience the ticket identity asks for a token for, `api://<application id>` |
 | `JIRA_PROJECT` | For `soar-jira`: the key of the Jira project issues are raised in |
+| `URBAC_CLIENT_ID` | For `urbac.yml`: the client id of the managed identity `stacks/urbac/prerequisites` makes, which it signs in as |
+| `URBAC_ROLES` | For `urbac.yml`: the unified RBAC roles to deploy, as a JSON list; unset, none |
+| `URBAC_CREATE_GROUPS`, `URBAC_GROUP_OBJECT_IDS`, `URBAC_GROUP_OWNER_OBJECT_IDS`, `URBAC_SENTINEL_WORKSPACE_NAMES` | For `urbac.yml`: the stack's other inputs, as JSON: see [stacks/urbac/README.md](stacks/urbac/README.md#inputs) |
+| `URBAC_WORKSPACE`, `URBAC_RUNS_ON`, `URBAC_SIGN_IN` | For `urbac.yml`: the Terraform workspace its state is kept in (`prd` unset), the runner as JSON (GitHub-hosted unset) and `managed-identity` to sign in as the runner's own identity (OIDC unset) |
 
 The ticket system values are addresses and names, not credentials. A run's log shows the plan, and
 so those values, to anyone who may read the log, which for a public repository is everyone. The
@@ -443,6 +472,12 @@ environment as its subject (`repo:<owner>/azure-soc-accelerator:environment:dev`
 The identity needs the roles to create what the stacks create, role assignments among them. Each
 stack keeps its own state, under the key `azure-soc-accelerator-stacks-<folder>.tfstate`, in each
 workspace.
+
+`urbac.yml` plans, applies or destroys `stacks/urbac` and nothing else, by hand, in the GitHub
+environment `urbac`, as the managed identity the stack's prerequisites make. It runs the role
+model's lint before the plan, and a destroy goes ahead only once `urbac` is typed to confirm it. It
+can run on your own runners, as their managed identity:
+[stacks/urbac/README.md](stacks/urbac/README.md#running-it) has both ways.
 
 ## Making it yours
 
@@ -485,7 +520,8 @@ top of this page by hand, if you wish.
 | Script tests | a script that sends the wrong thing, or makes something twice; a rename that misses a name, touches what it should not, or cannot be run back | `just test-scripts`, CI |
 | PowerShell | a PSScriptAnalyzer error or warning in the deploy script | `just pwsh-analyze`, CI |
 | App tests | a token the Jira app should refuse and does not, or an operation that does the wrong thing in Jira | `just test-app`, CI |
-| App dependencies | an npm package the Jira app depends on with a known vulnerability | `just scan`, CI |
+| Unified RBAC model | a role that breaks one of the twelve rules, a permission catalogue out of step with the model, a role matrix out of date, or a fault in the tool, with Microsoft Graph replaced by a stand-in | `just urbac-lint`, `just urbac-test`, CI |
+| Dependencies | an npm package the Jira app depends on, or a Python package the unified RBAC tool depends on, with a known vulnerability | `just scan`, CI |
 | Secrets | a key, token or password in the working tree, or in any commit | `just secrets`, CI |
 | CodeQL | security and quality findings in the workflows, the scripts and the Jira app | CI and weekly |
 | Dependency review | a pull request that adds a dependency with a known advisory | CI, on pull requests |
@@ -531,6 +567,7 @@ stacks/02-content/            what raises incidents: solutions, rules, connector
 stacks/03-observability/      the dashboard and the alerts
 stacks/soar-servicenow-oidc/  the SOAR for ServiceNow, signed in to with a managed identity
 stacks/soar-jira/             the SOAR for Jira Cloud
+stacks/urbac/                 Defender unified RBAC: the role model, the stack, its identity and its tool
 modules/soar/                 the SOAR itself: the Logic Apps, the identities and how Sentinel runs them
 modules/soar/workflows/       the Logic App definitions, as a module that creates nothing
 apps/jira/                    the Forge app that lets the Jira ticket Logic App sign in with its identity
@@ -538,7 +575,7 @@ docs/                         connecting a ticket system, and the Defender porta
 docs/diagrams/                the draw.io diagrams, and each page exported as an SVG
 scripts/                      rendering the definitions, deploying, renaming, and the one-time setup steps
 tests/                        the scenario tests for the definitions, and the scripts' tests
-.github/workflows/            CI, CodeQL, dependency review, Scorecard, and the manual deploy and destroy
+.github/workflows/            CI, CodeQL, dependency review, Scorecard, the manual deploy and destroy, and urbac
 brand.toml                    the names the estate goes by, which just rebrand changes
 justfile                      the checks, the rename and the deploy, as just recipes
 ```

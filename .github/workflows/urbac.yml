@@ -1,0 +1,127 @@
+# Plans, applies or destroys the Defender unified RBAC stack (stacks/urbac), and only when run by
+# hand. It signs in through libre-devops/terraform-azure with OIDC, as the managed identity
+# stacks/urbac/prerequisites makes, so no secret is stored. That identity's federated credential
+# names the urbac GitHub environment, so the job runs there and nowhere else, and the environment's
+# protection rules, its required reviewers included, hold for every run.
+#
+# It takes the urbac stack and nothing else: there is no way to name another stack or all of them.
+# The roles to deploy come from the URBAC_ variables (stacks/urbac/README.md); with none set, it
+# plans and applies nothing.
+#
+# Unified RBAC is tenant-wide, so where the state is kept is set once and never chosen for a run:
+# the Terraform workspace is the URBAC_WORKSPACE variable, prd when unset. A second workspace
+# against the same tenant would hold a second state that thinks it owns the same roles.
+#
+# It runs on a GitHub-hosted runner unless the repository variable URBAC_RUNS_ON names your own, as
+# JSON: a label, or a list of labels such as ["self-hosted", "linux"]. With URBAC_SIGN_IN set to
+# managed-identity it signs in as the managed identity attached to that runner, URBAC_CLIENT_ID
+# naming which, and needs no federated credential.
+name: Unified RBAC
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: plan only, plan and apply, or plan and destroy.
+        type: choice
+        options: [plan, apply, destroy]
+        default: plan
+      confirm:
+        description: For a destroy, type urbac to confirm.
+        type: string
+        required: false
+
+permissions: {}
+
+env:
+  # The uv that runs the model's lint, the same as ci.yml's. setup-uv checks the download against the
+  # checksums it carries.
+  # renovate: datasource=github-releases depName=astral-sh/uv
+  UV_VERSION: 0.12.9
+
+concurrency:
+  # One run at a time: every run changes the same tenant-wide roles. Never cancelled halfway.
+  group: urbac
+  cancel-in-progress: false
+
+jobs:
+  urbac:
+    name: ${{ inputs.operation }} unified RBAC
+    # Chosen before the urbac environment's variables can be read, so URBAC_RUNS_ON is a variable on
+    # the repository or the organisation, never on the environment.
+    runs-on: ${{ fromJSON(vars.URBAC_RUNS_ON || '"ubuntu-latest"') }}
+    environment: urbac
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      # The token the action exchanges for one for the managed identity.
+      id-token: write
+    env:
+      # What to deploy, from variables on the repository or the urbac environment. Each one unset is
+      # the stack's default: no roles, no groups created, the model's Sentinel workspaces.
+      TF_VAR_roles: ${{ vars.URBAC_ROLES || '[]' }}
+      TF_VAR_create_groups: ${{ vars.URBAC_CREATE_GROUPS || 'false' }}
+      TF_VAR_group_object_ids: ${{ vars.URBAC_GROUP_OBJECT_IDS || '{}' }}
+      TF_VAR_group_owner_object_ids: ${{ vars.URBAC_GROUP_OWNER_OBJECT_IDS || '[]' }}
+      TF_VAR_sentinel_workspace_names: ${{ vars.URBAC_SENTINEL_WORKSPACE_NAMES || 'null' }}
+    steps:
+      - name: Check the confirmation
+        if: inputs.operation == 'destroy'
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          if [ "$CONFIRM" != "urbac" ]; then
+            echo "::error::A destroy takes the roles away from everyone who holds them. Type urbac in the confirm box to go ahead; nothing was destroyed."
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+
+      # The model and the catalogue are checked before Terraform reads them: a model that breaks a
+      # rule is never planned.
+      - name: The role model's lint
+        working-directory: stacks/urbac/tool
+        run: |
+          uv sync --locked
+          uv run --locked urbac-model lint
+
+      - name: Read the Terraform version
+        id: terraform
+        run: echo "version=$(tr -d '[:space:]' < .terraform-version)" >> "$GITHUB_OUTPUT"
+
+      - name: ${{ inputs.operation }}
+        uses: libre-devops/terraform-azure@3b6488e447065ba997b656b68a13b7a5264e29dc # v1.0.6
+        with:
+          terraform-code-location: stacks
+          # Only ever this one stack.
+          terraform-stack-to-run-json: '["urbac"]'
+          terraform-workspace: ${{ vars.URBAC_WORKSPACE || 'prd' }}
+          terraform-version: ${{ steps.terraform.outputs.version }}
+          run-terraform-plan: ${{ inputs.operation != 'destroy' }}
+          run-terraform-apply: ${{ inputs.operation == 'apply' }}
+          run-terraform-plan-destroy: ${{ inputs.operation == 'destroy' }}
+          run-terraform-destroy: ${{ inputs.operation == 'destroy' }}
+          tflint-config-file: ${{ github.workspace }}/.tflint.hcl
+          # OIDC through the federated credential, or the managed identity attached to your own runner.
+          use-azure-oidc-login: ${{ vars.URBAC_SIGN_IN != 'managed-identity' }}
+          use-azure-managed-identity-login: ${{ vars.URBAC_SIGN_IN == 'managed-identity' }}
+          arm-client-id: ${{ vars.URBAC_CLIENT_ID }}
+          arm-tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          arm-subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          firewall-storage-account-name: ${{ vars.TFSTATE_STORAGE_ACCOUNT }}
+          firewall-storage-resource-group: ${{ vars.TFSTATE_RESOURCE_GROUP }}
+          # The key deploy.yml would give the stack: azure-soc-accelerator-stacks-urbac.tfstate.
+          terraform-init-create-backend-state-file-prefix: azure-soc-accelerator
+          # No -upgrade, so init keeps to the stack's committed lock file.
+          terraform-init-extra-args-json: >-
+            ["-reconfigure",
+            "-backend-config=resource_group_name=${{ vars.TFSTATE_RESOURCE_GROUP }}",
+            "-backend-config=storage_account_name=${{ vars.TFSTATE_STORAGE_ACCOUNT }}",
+            "-backend-config=container_name=${{ vars.TFSTATE_BLOB_CONTAINER }}"]

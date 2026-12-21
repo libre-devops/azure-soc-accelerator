@@ -25,8 +25,9 @@
 .PARAMETER Stack
     all, a numbered stack by its name without the number (platform, content, observability), soar for
     the SOAR that -Soar names, prerequisites for what that SOAR needs before its first apply (the
-    prerequisites folder inside it, which all never takes), or any other folder under stacks/ by its
-    name.
+    prerequisites folder inside it, which all never takes), <stack>-prerequisites for the
+    prerequisites folder inside any other stack (urbac-prerequisites is stacks/urbac/prerequisites),
+    or any other folder under stacks/ by its name.
 
 .PARAMETER Workspace
     The environment, which is the Terraform workspace: dev, tst, uat, ppd or prd.
@@ -36,7 +37,7 @@
 
 .PARAMETER StateKeyPrefix
     What every state key starts with. Each stack's key is <prefix>-stacks-<folder>.tfstate, and a
-    SOAR's prerequisites' is <prefix>-<SOAR folder>-prerequisites.tfstate.
+    stack's prerequisites' is <prefix>-<stack folder>-prerequisites.tfstate.
 
 .PARAMETER ConftestPoliciesPath
     A folder of Rego policies to check each plan against. Unset, the LDO_CONFTEST_POLICIES
@@ -61,6 +62,9 @@
 
 .EXAMPLE
     ./scripts/Invoke-SocStack.ps1 -Operation apply -Stack prerequisites -Soar servicenow-oidc
+
+.EXAMPLE
+    ./scripts/Invoke-SocStack.ps1 -Operation apply -Stack urbac-prerequisites -Workspace prd
 
 .EXAMPLE
     ./scripts/Invoke-SocStack.ps1 -Operation destroy -Stack all -PrintOnly
@@ -110,13 +114,15 @@ $names = switch ($Stack) {
 Import-Module LibreDevOpsHelpers -Force
 Set-LdoLogFormat -Format Text
 
-# Names in the order given; a numbered folder answers to its name without the number. A SOAR's
+# Names in the order given; a numbered folder answers to its name without the number. A stack's
 # prerequisites are a folder inside it, applied once before it by someone who may change Microsoft
-# Entra ID and destroyed after it, so only their own name takes them, and all never does.
-if ($Stack -eq 'prerequisites') {
-    $prerequisites = Join-Path $stacksRoot $soarStack 'prerequisites'
+# Entra ID and destroyed after it, so only their own name takes them, and all never does:
+# prerequisites for the SOAR's, <stack>-prerequisites for any other stack's.
+if ($Stack -eq 'prerequisites' -or $Stack -match '^(?<owner>[A-Za-z0-9._-]+)-prerequisites$') {
+    $owner = if ($Stack -eq 'prerequisites') { $soarStack } else { $Matches.owner }
+    $prerequisites = Join-Path $stacksRoot $owner 'prerequisites'
     if (-not (Test-Path -Path (Join-Path $prerequisites '*.tf'))) {
-        throw "$soarStack has no prerequisites folder: nothing has to be applied before it."
+        throw "There is no stacks/$owner/prerequisites folder: nothing has to be applied before $owner."
     }
     $folders = @((Resolve-Path -LiteralPath $prerequisites).Path)
 }

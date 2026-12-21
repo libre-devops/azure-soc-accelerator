@@ -1,0 +1,52 @@
+# The unified RBAC stack's own recipes: the role model's checks, the role matrix, and the read-only
+# comparison with a tenant. Run `just` in this folder to list them; the repository's justfile runs
+# the same ones as urbac-lint, urbac-test, urbac-matrix, urbac-diff and urbac-discover.
+#
+# They need uv, which installs the Python the tool asks for and its packages from tool/uv.lock. Only
+# diff and discover reach a tenant, and both only read: see README.md.
+
+set shell := ["bash", "-euo", "pipefail", "-c"]
+
+# List the recipes.
+default:
+    @just --list
+
+# ruff over the tool, then the role model and the catalogue checked against the twelve rules and each other.
+lint: _sync
+    uv run --project tool --locked ruff check tool
+    uv run --project tool --locked ruff format --check tool
+    uv run --project tool --locked urbac-model lint
+
+# The tool's tests: every rule's pass and fail case, inheritance, the catalogue checks, the matrix kept current, and diff and discover against a stand-in for Graph.
+test: _sync
+    uv run --project tool --locked pytest tool -q
+
+# Format the tool's Python with ruff, and this folder's Terraform.
+fmt: _sync
+    uv run --project tool --locked ruff format tool
+    uv run --project tool --locked ruff check --fix tool
+    terraform fmt -recursive .
+
+# Write docs/role-matrix.md from the role model. --xlsx <file> also writes a workbook for review, which is never committed.
+[positional-arguments]
+matrix *args: _sync
+    uv run --project tool --locked urbac-model matrix "$@"
+
+# Each role's permission keys and data sources after inheritance, as JSON.
+[positional-arguments]
+resolve *args: _sync
+    uv run --project tool --locked urbac-model resolve "$@"
+
+# Reads the tenant's unified RBAC roles and assignments and says how they differ from the model. --roles names the roles deployed. Exits 0 when they match, 1 on a difference, 2 when it could not compare.
+[positional-arguments]
+diff *args: _sync
+    uv run --project tool --locked urbac-model diff "$@"
+
+# Reads the roles and assignments named "urbac-discover ..." made by hand in the portal, and says what they show. --write records it in the catalogue as confirmed today.
+[positional-arguments]
+discover *args: _sync
+    uv run --project tool --locked urbac-model discover "$@"
+
+# The tool's environment, exactly as tool/uv.lock has it.
+_sync:
+    @uv sync --project tool --locked --quiet

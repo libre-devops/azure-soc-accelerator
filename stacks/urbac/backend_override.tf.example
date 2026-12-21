@@ -1,0 +1,9 @@
+# For a plan on your own machine without the remote state: copy this to backend_override.tf (git
+# ignores it) and run terraform init -reconfigure. Never commit it, and never apply from it to a
+# tenant urbac.yml manages: that state would not know about the roles the workflow made, and would
+# try to make them again.
+terraform {
+  backend "local" {
+    path = "terraform.tfstate.local"
+  }
+}

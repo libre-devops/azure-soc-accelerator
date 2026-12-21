@@ -10,3 +10,9 @@ useDefault = true
 [[allowlists]]
 description = "Terraform's working directory"
 paths = ['''(^|/)\.terraform/''']
+
+# What uv installs for the unified RBAC tool (`just urbac-lint` and the rest): the Python packages
+# uv.lock names. Git ignores it, as it ignores .terraform.
+[[allowlists]]
+description = "The unified RBAC tool's environment"
+paths = ['''(^|/)stacks/urbac/tool/\.venv/''']

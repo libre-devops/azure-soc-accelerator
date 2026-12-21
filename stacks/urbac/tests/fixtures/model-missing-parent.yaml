@@ -1,0 +1,20 @@
+# MADE UP FOR THE TESTS: a role model with a role that inherits from a role it does not have,
+# which the stack must refuse to plan.
+
+version: 1
+
+permission_catalogue:
+  test:
+    - one:read
+    - two:read
+
+data_source_sets:
+  workloads: [endpoint]
+
+roles:
+  XDR-Test-A:
+    description: Inherits a role that is not there.
+    data_sources: workloads
+    access_tier: A
+    inherits: XDR-Test-Missing
+    permissions: [one:read]
