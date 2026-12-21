@@ -158,6 +158,31 @@ to closed from some states refuses that update, and the refusal is recorded like
 a `failed` row in `SocIncidents_CL` and a comment on the incident, each with ServiceNow's own
 message.
 
+ServiceNow does not always refuse out loud. It answers an update with the record whether or not it
+took the change: a business rule such as the one that keeps a security incident open while it has
+open response tasks leaves the record as it was and answers 200. So `ticket-servicenow` reads the
+ticket's state in the answer, and counts a ticket as closed when it is no longer active or is in
+the state `servicenow_close_fields` sets, since a resolved ticket in the incident table is still
+active. A close that did not land is answered with a 409, `TicketNotClosed`, naming the state the
+ticket was kept in. The run fails, `sync` leaves the ledger as it was, and the sweep closes the
+ticket once whatever held it open is done.
+
+A closed security incident is final. Its write rules refuse every change to a Closed or Cancelled
+record, admin included, though a work note still lands. So when an incident is reopened in
+Microsoft Sentinel after its ticket closed, the ticket cannot follow, and `ticket-servicenow`
+carries the incident on in a new ticket instead:
+
+- the new ticket takes the closed one's title and severity, and its description begins "Continues
+  SIR0010042", with a link, before repeating what the closed one said; the reopen note is its first
+  work note;
+- it is made in the same table with the fields every new ticket gets, and the same correlation id;
+- the closed ticket is given a work note naming the new one, with a link;
+- the ledger takes the new ticket, and the `noted` row reads "Reopened. SIR0010050 continues
+  SIR0010042, which could not be reopened."
+
+Before it makes one, it looks for an open ticket with the correlation id, so a run asked twice
+never makes two, and a lookup for the incident's ticket finds an open ticket before a closed one.
+
 ## 5. Prove it
 
 `just e2e` does it for you: it raises a test incident, waits for its ticket, closes the incident,

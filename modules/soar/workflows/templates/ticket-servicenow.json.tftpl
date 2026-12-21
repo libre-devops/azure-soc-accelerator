@@ -151,6 +151,16 @@
             ]
           }
         },
+        "Compose_-_Closed_state": {
+          "type": "Compose",
+          "description": "The state a closed ticket has in this place: the state the deployment closes tickets with, or nothing when it closes them some other way. Every answer below reads a ticket as closed when it is no longer active or is in this state, because the ITSM incident table keeps a resolved ticket active, and both readings come from this one step so they never disagree.",
+          "inputs": "@string(coalesce(outputs('Compose_-_Place')?['close_fields']?['state'], ''))",
+          "runAfter": {
+            "Condition_-_Unknown_destination": [
+              "Succeeded"
+            ]
+          }
+        },
         "Switch_-_Operation": {
           "type": "Switch",
           "description": "One case per operation in the contract. Each makes one change in ServiceNow through the Table API, signed in as this workflow's managed identity: ServiceNow trusts the token Microsoft Entra issues for it, so no password, key or client secret exists anywhere.",
@@ -161,13 +171,13 @@
               "actions": {
                 "HTTP_-_Find_ticket": {
                   "type": "Http",
-                  "description": "Looks for a ticket that already carries this correlation id before creating one, so asking twice for the same incident gives the same ticket. It looks in the place's table only, and takes the oldest. A failure here stops the run: an outage is never read as no ticket found.",
+                  "description": "Looks for a ticket that already carries this correlation id before creating one, so asking twice for the same incident gives the same ticket. It looks in the place's table only, and takes an open ticket before a closed one, then the oldest: an incident whose ticket could not be reopened is carried on by a newer ticket, and that is the one to give. A failure here stops the run: an outage is never read as no ticket found.",
                   "inputs": {
                     "method": "GET",
                     "uri": "@{parameters('instance_url')}/api/now/table/@{outputs('Compose_-_Place')?['table']}",
                     "queries": {
-                      "sysparm_query": "correlation_id=@{triggerBody()?['correlationId']}^ORDERBYsys_created_on",
-                      "sysparm_fields": "sys_id,number,active",
+                      "sysparm_query": "correlation_id=@{triggerBody()?['correlationId']}^ORDERBYDESCactive^ORDERBYsys_created_on",
+                      "sysparm_fields": "sys_id,number,active,state",
                       "sysparm_limit": "1"
                     },
                     "headers": {
@@ -267,7 +277,7 @@
                         "method": "POST",
                         "uri": "@{parameters('instance_url')}/api/now/table/@{outputs('Compose_-_Place')?['table']}",
                         "queries": {
-                          "sysparm_fields": "sys_id,number,active"
+                          "sysparm_fields": "sys_id,number,active,state"
                         },
                         "headers": {
                           "Accept": "application/json",
@@ -303,7 +313,7 @@
                           "ticketId": "@{body('HTTP_-_Create_ticket')?['result']?['sys_id']}",
                           "ticketNumber": "@{body('HTTP_-_Create_ticket')?['result']?['number']}",
                           "ticketUrl": "@{parameters('instance_url')}/nav_to.do?uri=%2F@{outputs('Compose_-_Place')?['table']}.do%3Fsys_id%3D@{body('HTTP_-_Create_ticket')?['result']?['sys_id']}",
-                          "state": "@{if(equals(toLower(string(coalesce(body('HTTP_-_Create_ticket')?['result']?['active'], 'true'))), 'false'), 'closed', 'open')}",
+                          "state": "@{if(or(equals(toLower(string(coalesce(body('HTTP_-_Create_ticket')?['result']?['active'], 'true'))), 'false'), and(not(empty(outputs('Compose_-_Closed_state'))), equals(string(coalesce(body('HTTP_-_Create_ticket')?['result']?['state'], '')), outputs('Compose_-_Closed_state')))), 'closed', 'open')}",
                           "created": true
                         }
                       },
@@ -330,7 +340,7 @@
                             "ticketId": "@{outputs('Compose_-_Found')?['sys_id']}",
                             "ticketNumber": "@{outputs('Compose_-_Found')?['number']}",
                             "ticketUrl": "@{parameters('instance_url')}/nav_to.do?uri=%2F@{outputs('Compose_-_Place')?['table']}.do%3Fsys_id%3D@{outputs('Compose_-_Found')?['sys_id']}",
-                            "state": "@{if(equals(toLower(string(coalesce(outputs('Compose_-_Found')?['active'], 'true'))), 'false'), 'closed', 'open')}",
+                            "state": "@{if(or(equals(toLower(string(coalesce(outputs('Compose_-_Found')?['active'], 'true'))), 'false'), and(not(empty(outputs('Compose_-_Closed_state'))), equals(string(coalesce(outputs('Compose_-_Found')?['state'], '')), outputs('Compose_-_Closed_state')))), 'closed', 'open')}",
                             "created": false
                           }
                         },
@@ -356,7 +366,7 @@
                     "method": "PATCH",
                     "uri": "@{parameters('instance_url')}/api/now/table/@{outputs('Compose_-_Place')?['table']}/@{triggerBody()?['ticketId']}",
                     "queries": {
-                      "sysparm_fields": "sys_id,number,active"
+                      "sysparm_fields": "sys_id,number,active,state"
                     },
                     "headers": {
                       "Accept": "application/json",
@@ -385,7 +395,7 @@
                       "ticketId": "@{body('HTTP_-_Add_note')?['result']?['sys_id']}",
                       "ticketNumber": "@{body('HTTP_-_Add_note')?['result']?['number']}",
                       "ticketUrl": "@{parameters('instance_url')}/nav_to.do?uri=%2F@{outputs('Compose_-_Place')?['table']}.do%3Fsys_id%3D@{body('HTTP_-_Add_note')?['result']?['sys_id']}",
-                      "state": "@{if(equals(toLower(string(coalesce(body('HTTP_-_Add_note')?['result']?['active'], 'true'))), 'false'), 'closed', 'open')}",
+                      "state": "@{if(or(equals(toLower(string(coalesce(body('HTTP_-_Add_note')?['result']?['active'], 'true'))), 'false'), and(not(empty(outputs('Compose_-_Closed_state'))), equals(string(coalesce(body('HTTP_-_Add_note')?['result']?['state'], '')), outputs('Compose_-_Closed_state')))), 'closed', 'open')}",
                       "created": false
                     }
                   },
@@ -402,12 +412,12 @@
               "actions": {
                 "HTTP_-_Close_ticket": {
                   "type": "Http",
-                  "description": "Closes the ticket: the fields the deployment sets on close, and the resolution in the field it names for it.",
+                  "description": "Closes the ticket: the fields the deployment sets on close, and the resolution in the field it names for it. The answer carries the ticket's state as ServiceNow now holds it, which the step below reads.",
                   "inputs": {
                     "method": "PATCH",
                     "uri": "@{parameters('instance_url')}/api/now/table/@{outputs('Compose_-_Place')?['table']}/@{triggerBody()?['ticketId']}",
                     "queries": {
-                      "sysparm_fields": "sys_id,number,active"
+                      "sysparm_fields": "sys_id,number,active,state"
                     },
                     "headers": {
                       "Accept": "application/json",
@@ -422,22 +432,79 @@
                   },
                   "runAfter": {}
                 },
-                "Response_-_Closed": {
-                  "type": "Response",
-                  "kind": "Http",
-                  "description": "The same answer, for the ticket that was closed.",
-                  "inputs": {
-                    "statusCode": 200,
-                    "headers": {
-                      "Content-Type": "application/json"
-                    },
-                    "body": {
-                      "ticketSystem": "servicenow",
-                      "ticketId": "@{body('HTTP_-_Close_ticket')?['result']?['sys_id']}",
-                      "ticketNumber": "@{body('HTTP_-_Close_ticket')?['result']?['number']}",
-                      "ticketUrl": "@{parameters('instance_url')}/nav_to.do?uri=%2F@{outputs('Compose_-_Place')?['table']}.do%3Fsys_id%3D@{body('HTTP_-_Close_ticket')?['result']?['sys_id']}",
-                      "state": "@{if(equals(toLower(string(coalesce(body('HTTP_-_Close_ticket')?['result']?['active'], 'true'))), 'false'), 'closed', 'open')}",
-                      "created": false
+                "Condition_-_Closed": {
+                  "type": "If",
+                  "description": "ServiceNow answers 200 with the record even when it kept the record as it was: a business rule can refuse a close, such as the one that keeps a security incident open while it has open response tasks. So the close counts only when the ticket now reads as closed: no longer active, or in the state the deployment closes tickets with. A ticket someone else closed or cancelled first reads as closed too, and that is the outcome the close asked for.",
+                  "expression": {
+                    "and": [
+                      {
+                        "equals": [
+                          "@or(equals(toLower(string(coalesce(body('HTTP_-_Close_ticket')?['result']?['active'], 'true'))), 'false'), and(not(empty(outputs('Compose_-_Closed_state'))), equals(string(coalesce(body('HTTP_-_Close_ticket')?['result']?['state'], '')), outputs('Compose_-_Closed_state'))))",
+                          true
+                        ]
+                      }
+                    ]
+                  },
+                  "actions": {
+                    "Response_-_Closed": {
+                      "type": "Response",
+                      "kind": "Http",
+                      "description": "The same answer, for the ticket that was closed.",
+                      "inputs": {
+                        "statusCode": 200,
+                        "headers": {
+                          "Content-Type": "application/json"
+                        },
+                        "body": {
+                          "ticketSystem": "servicenow",
+                          "ticketId": "@{body('HTTP_-_Close_ticket')?['result']?['sys_id']}",
+                          "ticketNumber": "@{body('HTTP_-_Close_ticket')?['result']?['number']}",
+                          "ticketUrl": "@{parameters('instance_url')}/nav_to.do?uri=%2F@{outputs('Compose_-_Place')?['table']}.do%3Fsys_id%3D@{body('HTTP_-_Close_ticket')?['result']?['sys_id']}",
+                          "state": "closed",
+                          "created": false
+                        }
+                      },
+                      "runAfter": {}
+                    }
+                  },
+                  "else": {
+                    "actions": {
+                      "Response_-_Not_closed": {
+                        "type": "Response",
+                        "kind": "Http",
+                        "description": "Tells the caller ServiceNow kept the ticket open, so nothing records a close that never happened. The caller's run fails on it, and the sweep asks again later, by when whatever held the ticket open may be done.",
+                        "inputs": {
+                          "statusCode": 409,
+                          "headers": {
+                            "Content-Type": "application/json"
+                          },
+                          "body": {
+                            "error": {
+                              "code": "TicketNotClosed",
+                              "message": "ServiceNow kept @{body('HTTP_-_Close_ticket')?['result']?['number']} in state @{body('HTTP_-_Close_ticket')?['result']?['state']} rather than close it: a business rule or a write rule refused the change, such as the rule that keeps a security incident open while it has open response tasks. Once the ticket can be closed, the sweep closes it."
+                            }
+                          }
+                        },
+                        "runAfter": {}
+                      },
+                      "Terminate_-_Not_closed": {
+                        "type": "Terminate",
+                        "description": "Ends the run as failed: a close ServiceNow refused needs someone to act on the ticket, and a failed run is what raises the alert.",
+                        "inputs": {
+                          "runStatus": "Failed",
+                          "runError": {
+                            "code": "TicketNotClosed",
+                            "message": "ServiceNow kept @{body('HTTP_-_Close_ticket')?['result']?['number']} open rather than close it."
+                          }
+                        },
+                        "runAfter": {
+                          "Response_-_Not_closed": [
+                            "Succeeded",
+                            "Failed",
+                            "TimedOut"
+                          ]
+                        }
+                      }
                     }
                   },
                   "runAfter": {
@@ -453,12 +520,12 @@
               "actions": {
                 "HTTP_-_Reopen_ticket": {
                   "type": "Http",
-                  "description": "Reopens the ticket: the fields the deployment sets on reopen, and a note saying why.",
+                  "description": "Reopens the ticket: the fields the deployment sets on reopen, and a note saying why. The answer carries the ticket's state as ServiceNow now holds it, which the step below reads.",
                   "inputs": {
                     "method": "PATCH",
                     "uri": "@{parameters('instance_url')}/api/now/table/@{outputs('Compose_-_Place')?['table']}/@{triggerBody()?['ticketId']}",
                     "queries": {
-                      "sysparm_fields": "sys_id,number,active"
+                      "sysparm_fields": "sys_id,number,active,state"
                     },
                     "headers": {
                       "Accept": "application/json",
@@ -473,22 +540,223 @@
                   },
                   "runAfter": {}
                 },
-                "Response_-_Reopened": {
-                  "type": "Response",
-                  "kind": "Http",
-                  "description": "The same answer, for the ticket that was reopened.",
-                  "inputs": {
-                    "statusCode": 200,
-                    "headers": {
-                      "Content-Type": "application/json"
-                    },
-                    "body": {
-                      "ticketSystem": "servicenow",
-                      "ticketId": "@{body('HTTP_-_Reopen_ticket')?['result']?['sys_id']}",
-                      "ticketNumber": "@{body('HTTP_-_Reopen_ticket')?['result']?['number']}",
-                      "ticketUrl": "@{parameters('instance_url')}/nav_to.do?uri=%2F@{outputs('Compose_-_Place')?['table']}.do%3Fsys_id%3D@{body('HTTP_-_Reopen_ticket')?['result']?['sys_id']}",
-                      "state": "@{if(equals(toLower(string(coalesce(body('HTTP_-_Reopen_ticket')?['result']?['active'], 'true'))), 'false'), 'closed', 'open')}",
-                      "created": false
+                "Condition_-_Reopened": {
+                  "type": "If",
+                  "description": "ServiceNow answers 200 even when it kept the ticket closed: in Security Incident Response a closed ticket is final, admin included, though the note above still lands on it. So the reopen counts only when the ticket no longer reads as closed, by the same reading the close uses. When it does not, the incident is carried on in a new ticket.",
+                  "expression": {
+                    "and": [
+                      {
+                        "equals": [
+                          "@or(equals(toLower(string(coalesce(body('HTTP_-_Reopen_ticket')?['result']?['active'], 'true'))), 'false'), and(not(empty(outputs('Compose_-_Closed_state'))), equals(string(coalesce(body('HTTP_-_Reopen_ticket')?['result']?['state'], '')), outputs('Compose_-_Closed_state'))))",
+                          false
+                        ]
+                      }
+                    ]
+                  },
+                  "actions": {
+                    "Response_-_Reopened": {
+                      "type": "Response",
+                      "kind": "Http",
+                      "description": "The same answer, for the ticket that was reopened.",
+                      "inputs": {
+                        "statusCode": 200,
+                        "headers": {
+                          "Content-Type": "application/json"
+                        },
+                        "body": {
+                          "ticketSystem": "servicenow",
+                          "ticketId": "@{body('HTTP_-_Reopen_ticket')?['result']?['sys_id']}",
+                          "ticketNumber": "@{body('HTTP_-_Reopen_ticket')?['result']?['number']}",
+                          "ticketUrl": "@{parameters('instance_url')}/nav_to.do?uri=%2F@{outputs('Compose_-_Place')?['table']}.do%3Fsys_id%3D@{body('HTTP_-_Reopen_ticket')?['result']?['sys_id']}",
+                          "state": "open",
+                          "created": false
+                        }
+                      },
+                      "runAfter": {}
+                    }
+                  },
+                  "else": {
+                    "actions": {
+                      "HTTP_-_Find_open_ticket": {
+                        "type": "Http",
+                        "description": "ServiceNow kept the ticket closed, so the incident is carried on in a new ticket. First this looks for an open ticket other than the closed one that already carries the correlation id, such as one an earlier run made before its answer was lost, so asking again never makes a second. A failure here stops the run: an outage is never read as no ticket found.",
+                        "inputs": {
+                          "method": "GET",
+                          "uri": "@{parameters('instance_url')}/api/now/table/@{outputs('Compose_-_Place')?['table']}",
+                          "queries": {
+                            "sysparm_query": "correlation_id=@{triggerBody()?['correlationId']}^active=true^sys_id!=@{triggerBody()?['ticketId']}@{if(empty(outputs('Compose_-_Closed_state')), '', concat('^state!=', outputs('Compose_-_Closed_state')))}^ORDERBYsys_created_on",
+                            "sysparm_fields": "sys_id,number,active,state",
+                            "sysparm_limit": "1"
+                          },
+                          "headers": {
+                            "Accept": "application/json"
+                          },
+                          "authentication": {
+                            "type": "ManagedServiceIdentity",
+                            "identity": "${identity_id}",
+                            "audience": "${audience}"
+                          }
+                        },
+                        "runAfter": {}
+                      },
+                      "Condition_-_Carried_on_already": {
+                        "type": "If",
+                        "description": "Answers with the open ticket when there is one, and makes one when there is none.",
+                        "expression": {
+                          "and": [
+                            {
+                              "equals": [
+                                "@empty(coalesce(body('HTTP_-_Find_open_ticket')?['result'], json('[]')))",
+                                false
+                              ]
+                            }
+                          ]
+                        },
+                        "actions": {
+                          "Response_-_Carried_on": {
+                            "type": "Response",
+                            "kind": "Http",
+                            "description": "The same answer, for the open ticket that already carries the incident on, naming the closed ticket it continues.",
+                            "inputs": {
+                              "statusCode": 200,
+                              "headers": {
+                                "Content-Type": "application/json"
+                              },
+                              "body": {
+                                "ticketSystem": "servicenow",
+                                "ticketId": "@{first(body('HTTP_-_Find_open_ticket')?['result'])?['sys_id']}",
+                                "ticketNumber": "@{first(body('HTTP_-_Find_open_ticket')?['result'])?['number']}",
+                                "ticketUrl": "@{parameters('instance_url')}/nav_to.do?uri=%2F@{outputs('Compose_-_Place')?['table']}.do%3Fsys_id%3D@{first(body('HTTP_-_Find_open_ticket')?['result'])?['sys_id']}",
+                                "state": "open",
+                                "created": false,
+                                "continues": "@{body('HTTP_-_Reopen_ticket')?['result']?['number']}"
+                              }
+                            },
+                            "runAfter": {}
+                          }
+                        },
+                        "else": {
+                          "actions": {
+                            "HTTP_-_Read_closed_ticket": {
+                              "type": "Http",
+                              "description": "Reads what the closed ticket says, its title, description and severity, so the new ticket carries the incident on as it stood. A failure here stops the run before anything is made.",
+                              "inputs": {
+                                "method": "GET",
+                                "uri": "@{parameters('instance_url')}/api/now/table/@{outputs('Compose_-_Place')?['table']}/@{triggerBody()?['ticketId']}",
+                                "queries": {
+                                  "sysparm_fields": "number,short_description,description,@{outputs('Compose_-_Place')?['severity_field']}"
+                                },
+                                "headers": {
+                                  "Accept": "application/json"
+                                },
+                                "authentication": {
+                                  "type": "ManagedServiceIdentity",
+                                  "identity": "${identity_id}",
+                                  "audience": "${audience}"
+                                }
+                              },
+                              "runAfter": {}
+                            },
+                            "Compose_-_Continuation": {
+                              "type": "Compose",
+                              "description": "The ticket that carries the incident on. Like any new ticket it starts from the fields the deployment sets on every ticket, so it lands in the same queue, then takes the closed ticket's title and severity. Its description names the closed ticket and links to it before repeating what that ticket said, and the reopen note is its first note. It carries the same correlation id, so the lookups find it.",
+                              "inputs": "@setProperty(setProperty(setProperty(setProperty(setProperty(setProperty(outputs('Compose_-_Place')?['field_defaults'], 'short_description', take(coalesce(body('HTTP_-_Read_closed_ticket')?['result']?['short_description'], 'Microsoft Sentinel incident'), 160)), 'description', concat('Continues ', coalesce(body('HTTP_-_Read_closed_ticket')?['result']?['number'], 'a closed ticket'), ' (', parameters('instance_url'), '/nav_to.do?uri=%2F', outputs('Compose_-_Place')?['table'], '.do%3Fsys_id%3D', triggerBody()?['ticketId'], '), which ServiceNow would not reopen when the incident was reopened in Microsoft Sentinel.', decodeUriComponent('%0A'), decodeUriComponent('%0A'), coalesce(body('HTTP_-_Read_closed_ticket')?['result']?['description'], ''))), 'correlation_id', triggerBody()?['correlationId']), 'correlation_display', 'Microsoft Sentinel'), outputs('Compose_-_Place')?['severity_field'], coalesce(body('HTTP_-_Read_closed_ticket')?['result']?[outputs('Compose_-_Place')?['severity_field']], '')), parameters('note_field'), coalesce(triggerBody()?['note'], 'Reopened in Microsoft Sentinel.'))",
+                              "runAfter": {
+                                "HTTP_-_Read_closed_ticket": [
+                                  "Succeeded"
+                                ]
+                              }
+                            },
+                            "HTTP_-_Create_continuation": {
+                              "type": "Http",
+                              "description": "Creates the new ticket. It is not retried, for the reason the create above is not: if ServiceNow made the record and its answer was lost, sending it again would make a second. Asking again starts with the lookup for an open ticket, which finds this one.",
+                              "inputs": {
+                                "method": "POST",
+                                "uri": "@{parameters('instance_url')}/api/now/table/@{outputs('Compose_-_Place')?['table']}",
+                                "queries": {
+                                  "sysparm_fields": "sys_id,number,active,state"
+                                },
+                                "headers": {
+                                  "Accept": "application/json",
+                                  "Content-Type": "application/json"
+                                },
+                                "body": "@outputs('Compose_-_Continuation')",
+                                "authentication": {
+                                  "type": "ManagedServiceIdentity",
+                                  "identity": "${identity_id}",
+                                  "audience": "${audience}"
+                                },
+                                "retryPolicy": {
+                                  "type": "none"
+                                }
+                              },
+                              "runAfter": {
+                                "Compose_-_Continuation": [
+                                  "Succeeded"
+                                ]
+                              }
+                            },
+                            "HTTP_-_Note_closed_ticket": {
+                              "type": "Http",
+                              "description": "Notes on the closed ticket where the incident went, so whoever opens it is pointed on: ServiceNow takes a note on a closed ticket though it refuses every other change. The note is a courtesy. The new ticket already names the closed one, so if this fails the run goes on and the new ticket is still the answer; the failure shows in this run's history.",
+                              "inputs": {
+                                "method": "PATCH",
+                                "uri": "@{parameters('instance_url')}/api/now/table/@{outputs('Compose_-_Place')?['table']}/@{triggerBody()?['ticketId']}",
+                                "queries": {
+                                  "sysparm_fields": "sys_id"
+                                },
+                                "headers": {
+                                  "Accept": "application/json",
+                                  "Content-Type": "application/json"
+                                },
+                                "body": "@setProperty(json('{}'), parameters('note_field'), concat('The incident was reopened in Microsoft Sentinel and this ticket could not be reopened, so it is carried on in ', body('HTTP_-_Create_continuation')?['result']?['number'], ': ', parameters('instance_url'), '/nav_to.do?uri=%2F', outputs('Compose_-_Place')?['table'], '.do%3Fsys_id%3D', body('HTTP_-_Create_continuation')?['result']?['sys_id']))",
+                                "authentication": {
+                                  "type": "ManagedServiceIdentity",
+                                  "identity": "${identity_id}",
+                                  "audience": "${audience}"
+                                }
+                              },
+                              "runAfter": {
+                                "HTTP_-_Create_continuation": [
+                                  "Succeeded"
+                                ]
+                              }
+                            },
+                            "Response_-_Continued": {
+                              "type": "Response",
+                              "kind": "Http",
+                              "description": "The same answer, for the new ticket, naming the closed ticket it continues. It is given whether or not the note on the closed ticket landed.",
+                              "inputs": {
+                                "statusCode": 200,
+                                "headers": {
+                                  "Content-Type": "application/json"
+                                },
+                                "body": {
+                                  "ticketSystem": "servicenow",
+                                  "ticketId": "@{body('HTTP_-_Create_continuation')?['result']?['sys_id']}",
+                                  "ticketNumber": "@{body('HTTP_-_Create_continuation')?['result']?['number']}",
+                                  "ticketUrl": "@{parameters('instance_url')}/nav_to.do?uri=%2F@{outputs('Compose_-_Place')?['table']}.do%3Fsys_id%3D@{body('HTTP_-_Create_continuation')?['result']?['sys_id']}",
+                                  "state": "@{if(or(equals(toLower(string(coalesce(body('HTTP_-_Create_continuation')?['result']?['active'], 'true'))), 'false'), and(not(empty(outputs('Compose_-_Closed_state'))), equals(string(coalesce(body('HTTP_-_Create_continuation')?['result']?['state'], '')), outputs('Compose_-_Closed_state')))), 'closed', 'open')}",
+                                  "created": true,
+                                  "continues": "@{body('HTTP_-_Reopen_ticket')?['result']?['number']}"
+                                }
+                              },
+                              "runAfter": {
+                                "HTTP_-_Note_closed_ticket": [
+                                  "Succeeded",
+                                  "Failed",
+                                  "TimedOut"
+                                ]
+                              }
+                            }
+                          }
+                        },
+                        "runAfter": {
+                          "HTTP_-_Find_open_ticket": [
+                            "Succeeded"
+                          ]
+                        }
+                      }
                     }
                   },
                   "runAfter": {
@@ -504,7 +772,7 @@
             "actions": {}
           },
           "runAfter": {
-            "Condition_-_Unknown_destination": [
+            "Compose_-_Closed_state": [
               "Succeeded"
             ]
           }

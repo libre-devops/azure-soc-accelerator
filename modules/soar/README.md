@@ -134,6 +134,15 @@ that would say nothing is not sent.
 - If the ledger write after a note is lost, the next note names the same alerts and entities again.
   A note told twice is better than one never told.
 
+`sync` records a close or a reopen only once the answer's `state` says it landed: closed for a
+close, open for a reopen. A ticket system can take a request and keep the ticket as it was, and a
+close recorded that never happened would leave the ticket open for good, because the ledger would
+say there was nothing left to close. Otherwise the ledger is left as it was, the run fails with a
+`failed` row saying what the ticket answered, and the sweep asks again later. A note changes no
+state, so its answer is not checked. When the answer names another ticket, as a reopen carried on
+in a new ticket does, the ledger takes that ticket, and every note, close and reopen after goes to
+it.
+
 ## What is recorded
 
 Every Logic App writes a row to `SocIncidents_CL` in the Sentinel workspace at each step. Run
@@ -316,7 +325,7 @@ Responders and `sync` know one contract and no ticket system. A ticket Logic App
   "destination": "optional: a destination's name, for a ticket that belongs somewhere else",
   "ticket": { "title": "", "severity": "", "category": "", "summary": "", "sourceUrl": "", "facts": [], "sections": [] },
   "ticketId": "for note, close and reopen",
-  "note": "for note",
+  "note": "for note and reopen",
   "resolution": "for close"
 }
 ```
@@ -324,11 +333,15 @@ Responders and `sync` know one contract and no ticket system. A ticket Logic App
 and answers:
 
 ```json
-{ "ticketSystem": "servicenow", "ticketId": "", "ticketNumber": "", "ticketUrl": "", "state": "open | closed", "created": true }
+{ "ticketSystem": "servicenow", "ticketId": "", "ticketNumber": "", "ticketUrl": "", "state": "open | closed", "created": true, "continues": "" }
 ```
 
-or, when the ticket system refuses, HTTP 502 with `{ "error": { "code": "", "message": "" } }`, and
-for a destination it does not know, HTTP 400 with the code `UnknownDestination`. A responder names
+`state` is the ticket's state as the ticket system holds it after the call, not the state asked
+for. `continues` is there only when a reopen could not reopen the ticket and the answer is another
+ticket that carries the incident on: it holds the closed ticket's number. When the ticket system
+refuses, the answer is HTTP 502 with `{ "error": { "code": "", "message": "" } }`, and for a
+destination it does not know, HTTP 400 with the code `UnknownDestination`. ServiceNow can take a
+close and keep the ticket open, which `ticket-servicenow` answers with HTTP 409, `TicketNotClosed`. A responder names
 the destination its entry in `responders` gives, or none, and records it on the ledger, and `sync`
 names the same one for every note, close and reopen after, so a ticket is always looked for where
 it was raised. [Intake](#intake) names the one its caller asks for.
