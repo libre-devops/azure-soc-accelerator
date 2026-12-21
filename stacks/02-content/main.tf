@@ -178,18 +178,17 @@ module "sentinel_alert_rule" {
         },
       ]
 
+      # The caller is one account: its sign-in name's two halves when it has one, and its object id
+      # always. Sentinel drops an entity whose columns are all empty and records the run as only
+      # partly successful, which a second account kept just for object ids did on every alert.
       entity_mappings = [
         {
           entity_type = "Account"
           field_mappings = [
-            { column_name = "Caller", identifier = "FullName" },
             { column_name = "CallerName", identifier = "Name" },
             { column_name = "CallerUpnSuffix", identifier = "UPNSuffix" },
+            { column_name = "CallerObjectId", identifier = "AadUserId" },
           ]
-        },
-        {
-          entity_type    = "Account"
-          field_mappings = [{ column_name = "CallerObjectId", identifier = "AadUserId" }]
         },
         {
           entity_type    = "IP"

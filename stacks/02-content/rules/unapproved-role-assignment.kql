@@ -37,11 +37,15 @@ AzureActivity
 // Left outer, so an assignment whose Start row is missing still alerts, with the principal and the
 // role left empty, rather than being dropped.
 | join kind=leftouter requests on RoleAssignmentId
-// A person appears as a sign-in name, a service principal or managed identity as an object id.
+// A person appears as a sign-in name, a service principal or managed identity as an object id. The
+// row's claims carry the caller's object id either way, so the account entity always has one; the
+// caller itself stands in only if the claims have none and the caller is an object id.
 | extend
     CallerName = iif(Caller has "@", tostring(split(Caller, "@")[0]), ""),
     CallerUpnSuffix = iif(Caller has "@", tostring(split(Caller, "@")[1]), ""),
-    CallerObjectId = iif(Caller has "@", "", Caller)
+    CallerObjectId = coalesce(
+        tostring(todynamic(Claims)["http://schemas.microsoft.com/identity/claims/objectidentifier"]),
+        iif(isnotempty(toguid(Caller)), Caller, ""))
 | project
     TimeGenerated,
     Caller,
