@@ -266,6 +266,15 @@ destroy stack="all": (_stack "destroy" stack)
 e2e *args:
     python3 scripts/soc_live.py --environment "{{ workspace }}" e2e "$@"
 
+# Has the health action group send its test alert to the intake Logic App, which raises a real
+# ticket, and waits for it; then sends intake the same alert resolved and waits for the ticket to
+# close. Only intake is sent the test alert, not the action group's email addresses.
+[doc('Prove intake end to end with a test alert from the health action group. Example: just alert-e2e')]
+[group('prove it')]
+[positional-arguments]
+alert-e2e *args:
+    python3 scripts/soc_live.py --environment "{{ workspace }}" alert "$@"
+
 # Creates an incident in the environment's Sentinel workspace, which raises a real ticket, and
 # follows it until the ticket is open. --responder <key> and --severity <level> as for e2e.
 [doc('Raise a test incident and wait for its ticket. Example: just incident-raise --severity Medium')]

@@ -295,6 +295,7 @@ just check     # every stack and module formatted, initialised without its backe
 | `just e2e` | Proves a deployed SOAR end to end with a test incident: see [Proving it works](#proving-it-works) |
 | `just incident-raise`, `just incident-close <number>` | Raises a test incident, or closes an incident, and waits for its ticket to open or close |
 | `just incident-trace <number>` | Shows what happened to an incident: its Logic App runs, its comments and its rows in `SocIncidents_CL`; changes nothing |
+| `just alert-e2e` | Proves intake end to end with a test alert from the health action group: see [Proving it works](#proving-it-works) |
 | `just query <file>` | Runs a KQL file in the environment's workspace, such as an analytics rule's query, and changes nothing |
 
 The checks walk `stacks/*/`, each stack's `prerequisites/` and `modules/*/`, so a new stack or
@@ -353,7 +354,17 @@ just servicenow-ticket SIR0010001 # the ticket itself, read from the instance
 just query stacks/02-content/rules/unapproved-role-assignment.kql   # what the rule would raise now
 ```
 
-`scripts/soc_live.py` is the script behind the incident recipes; `--help` lists everything it takes.
+`just alert-e2e` does the same for alerts. The health action group sends its test alert to the
+`intake` Logic App, as Azure Monitor sends a log search alert in the common alert schema; it is sent
+to intake alone, not to the action group's email addresses. The script waits for the ticket, sends
+intake the same alert resolved, as Azure Monitor does when an alert clears, and waits for the ticket
+to close. Azure gives every test alert the same alert id, so intake keeps one ticket for all of
+them: once a run has closed it, the next run finds it closed and stops, saying so. Reopen that
+ticket in the ticket system to run it again. It needs Monitoring Contributor on the platform's
+resource group, to have the action group send its test, and Reader on the SOAR's.
+
+`scripts/soc_live.py` is the script behind the incident and alert recipes; `--help` lists
+everything it takes.
 
 ### With Terraform alone
 

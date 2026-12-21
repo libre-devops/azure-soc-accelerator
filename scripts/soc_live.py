@@ -20,14 +20,21 @@ and never print a token.
   soc_live.py query FILE [--timespan PT2H]
       Read only. Run a KQL file, such as an analytics rule's query, in the workspace and print what
       it returns: for a rule's query, what the rule would raise if it ran now.
+  soc_live.py alert [--timeout-minutes 15]
+      Have the health action group send its test alert to the intake Logic App, as Azure Monitor
+      sends a log search alert, which raises a real ticket, and wait for the ticket. Then send intake
+      the same alert resolved, as Azure Monitor does when an alert clears, and wait for the ticket to
+      close. Only intake is sent the test alert: the action group's email addresses are not. Exits 1
+      if a step fails or does not happen in time.
 
 Each takes --environment (default: TF_WORKSPACE, else dev); `just` passes its workspace. The
-recipes are `just incident-raise`, `just incident-close`, `just incident-trace`, `just e2e` and
-`just query`.
+recipes are `just incident-raise`, `just incident-close`, `just incident-trace`, `just e2e`,
+`just alert-e2e` and `just query`.
 """
 
 import argparse
 import concurrent.futures
+import copy
 import datetime
 import json
 import os
@@ -50,8 +57,11 @@ LOG_ANALYTICS = "https://api.loganalytics.io"
 SENTINEL_API = "2025-09-01"
 WORKSPACE_API = "2023-09-01"
 LOGIC_API = "2019-05-01"
+ACTION_GROUP_API = "2023-01-01"
 
 GUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+# The correlation id intake gives an alert: alert- and the last part of the alert's id.
+ALERT_TRACKING = re.compile(r"^alert-[0-9A-Za-z._:-]{1,94}$")
 RESPONDER_KEY = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 SEVERITIES = ("Informational", "Low", "Medium", "High")
 
@@ -122,7 +132,8 @@ class Azure:
     def call(self, method, url, resource, body, what):
         data = json.dumps(body).encode("utf-8") if body is not None else None
         request = urllib.request.Request(url, data=data, method=method)
-        request.add_header("Authorization", f"Bearer {self.token(resource)}")
+        if resource is not None:
+            request.add_header("Authorization", f"Bearer {self.token(resource)}")
         request.add_header("Accept", "application/json")
         if data is not None:
             request.add_header("Content-Type", "application/json")
@@ -144,6 +155,11 @@ class Azure:
         url = f"{ARM}{path}?{query_string({'api-version': api_version, **(parameters or {})})}"
         return self.call(method, url, ARM, body, what)
 
+    def signed(self, method, url, what, body=None):
+        """A call to a signed address, such as a Logic App trigger's or a run's outputs. The signature
+        in the address is the sign-in, so no token is sent, and the address is never printed."""
+        return self.call(method, url, None, body, what)
+
     def query(self, workspace_guid, kql, what, timespan=None):
         body = {"query": kql}
         if timespan:
@@ -164,6 +180,7 @@ class Estate:
         self.workspace = f"log-{short}-{loc}-{environment}-001"
         self.soar_rg = f"rg-{short}-{loc}-{environment}-002"
         self.logic_prefix = f"logic-{short}-{loc}-{environment}-"
+        self.health_action_group = f"ag-{short}-{loc}-{environment}-001"
 
 
 def read_brand(path=REPO / "brand.toml"):
@@ -184,6 +201,10 @@ class Sentinel:
         )
         self.incidents_path = f"{self.workspace_path}/providers/Microsoft.SecurityInsights/incidents"
         self.workflows_path = f"/subscriptions/{subscription}/resourceGroups/{estate.soar_rg}/providers/Microsoft.Logic/workflows"
+        self.action_group_path = (
+            f"/subscriptions/{subscription}/resourceGroups/{estate.platform_rg}"
+            f"/providers/Microsoft.Insights/actionGroups/{estate.health_action_group}"
+        )
         self.guid = None
         self.workflow_names = None
 
@@ -253,7 +274,7 @@ class Sentinel:
 
     def runs(self, tracking_id):
         """Every run of the SOAR's Logic Apps that carried this correlation id, oldest first."""
-        check_guid(tracking_id)
+        check_tracking(tracking_id)
 
         def runs_of(name):
             found = self.azure.arm(
@@ -290,9 +311,88 @@ class Sentinel:
     def run_query(self, kql, timespan=None):
         return self.azure.query(self.workspace_guid(), kql, "run the query", timespan)
 
+    def intake_receiver(self):
+        """The health action group's receiver for intake, as the action group holds it: its name,
+        intake's resource id and the signed address the action group calls."""
+        name = self.estate.health_action_group
+        group = self.azure.arm("GET", self.action_group_path, ACTION_GROUP_API, f"read the action group {name}")
+        intake = f"{self.workflows_path}/{self.estate.logic_prefix}intake".lower()
+        for receiver in (group.get("properties") or {}).get("logicAppReceivers") or []:
+            if (receiver.get("resourceId") or "").lower() == intake and receiver.get("callbackUrl"):
+                return receiver
+        raise Failed(
+            f"The action group {name} has no receiver for intake. Apply the observability stack after the "
+            "SOAR stack: it gives the action group one once intake exists."
+        )
+
+    def send_test_alert(self, receiver):
+        """Has the action group send its test log search alert to intake alone, in the common alert schema."""
+        self.azure.arm(
+            "POST", f"{self.action_group_path}/createNotifications", ACTION_GROUP_API,
+            f"have {self.estate.health_action_group} send its test alert",
+            body={
+                "alertType": "logalertv2",
+                "logicAppReceivers": [{
+                    "name": receiver["name"],
+                    "resourceId": receiver["resourceId"],
+                    "callbackUrl": receiver["callbackUrl"],
+                    "useCommonAlertSchema": True,
+                }],
+            },
+        )
+
+    def recent_runs(self, workflow, top=25):
+        """The latest runs of one of the SOAR's Logic Apps, newest first, with the id each was tracked by."""
+        found = self.azure.arm(
+            "GET", f"{self.workflows_path}/{self.estate.logic_prefix}{workflow}/runs", LOGIC_API,
+            f"list the runs of {workflow}", parameters={"$top": top},
+        )
+        return [
+            {
+                "id": run["name"],
+                "workflow": workflow,
+                "start": run["properties"].get("startTime", ""),
+                "status": run["properties"].get("status", ""),
+                "tracking": (run["properties"].get("correlation") or {}).get("clientTrackingId", ""),
+            }
+            for run in found.get("value", [])
+        ]
+
+    def step_answer(self, workflow, run_id, prefix):
+        """The body of what the step whose name starts with prefix answered, if one ran and succeeded."""
+        found = self.azure.arm(
+            "GET", f"{self.workflows_path}/{self.estate.logic_prefix}{workflow}/runs/{run_id}/actions", LOGIC_API,
+            f"read the steps of the {workflow} run {run_id}", parameters={"$top": 250},
+        )
+        for step in found.get("value", []):
+            properties = step.get("properties") or {}
+            if step["name"].startswith(prefix) and properties.get("status") == "Succeeded":
+                link = (properties.get("outputsLink") or {}).get("uri")
+                if not link:
+                    raise Failed(f"The {workflow} run {run_id} kept no record of what {step['name']} answered.")
+                return (self.azure.signed("GET", link, f"read what {step['name']} answered") or {}).get("body")
+        return None
+
+    def trigger_body(self, workflow, run_id):
+        """What called a run: the body its trigger was given."""
+        found = self.azure.arm(
+            "GET", f"{self.workflows_path}/{self.estate.logic_prefix}{workflow}/runs/{run_id}", LOGIC_API,
+            f"read the {workflow} run {run_id}",
+        )
+        link = (((found.get("properties") or {}).get("trigger") or {}).get("outputsLink") or {}).get("uri")
+        if not link:
+            raise Failed(f"The {workflow} run {run_id} kept no record of what called it.")
+        return (self.azure.signed("GET", link, f"read what called the {workflow} run") or {}).get("body")
+
 
 def check_guid(value):
     if not GUID.match(value or ""):
+        raise Failed(f"{value!r} is not a correlation id.")
+
+
+def check_tracking(value):
+    """An incident's correlation id, its GUID, or one intake gave an alert."""
+    if not (GUID.match(value or "") or ALERT_TRACKING.match(value or "")):
         raise Failed(f"{value!r} is not a correlation id.")
 
 
@@ -353,6 +453,77 @@ def recorded(sentinel, incident, stages):
     if set(stages) <= {row.get("Stage") for row in rows}:
         return rows
     return None
+
+
+def alert_opened(sentinel, since):
+    """intake's run for the test alert and the ticket it answered with, once every run the alert
+    started has finished; else None. The run is the first intake run for an alert since the test."""
+    candidates = sorted(
+        (run for run in sentinel.recent_runs("intake") if run["start"][:19] >= since and ALERT_TRACKING.match(run["tracking"] or "")),
+        key=lambda run: run["start"],
+    )
+    if not candidates:
+        return None
+    first = candidates[0]
+    runs = sentinel.runs(first["tracking"])
+    if broken(runs):
+        raise Failed(f"{describe(broken(runs)[0])}, so the alert's ticket was not raised.")
+    if not runs or not all(run["status"] in FINAL for run in runs):
+        return None
+    ticket = sentinel.step_answer("intake", first["id"], "Workflow_-_Open_alert_ticket_")
+    if not ticket or not ticket.get("ticketNumber"):
+        raise Failed(f"intake's run {first['id']} for {first['tracking']} finished without a ticket.")
+    return first, ticket
+
+
+def alert_closed(sentinel, tracking, before):
+    """What the ticket Logic App answered to the close, once the runs the resolved alert started have
+    all finished; else None."""
+    runs = [run for run in sentinel.runs(tracking) if run["id"] not in before]
+    if broken(runs):
+        raise Failed(f"{describe(broken(runs)[0])}, so the ticket was not closed.")
+    intakes = [run for run in runs if run["workflow"] == "intake"]
+    if not intakes or not all(run["status"] in FINAL for run in runs):
+        return None
+    answer = sentinel.step_answer("intake", intakes[0]["id"], "Workflow_-_Close_alert_ticket_")
+    if answer is None:
+        raise Failed(f"intake's run {intakes[0]['id']} for the resolved alert finished without closing the ticket.")
+    return answer
+
+
+def utc(seconds_ago=0):
+    """The time in UTC, as Logic Apps and Azure Monitor write it, to the second."""
+    moment = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=seconds_ago)
+    return moment.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def alert_e2e(sentinel, arguments, out=print, sleep=None):
+    receiver = sentinel.intake_receiver()
+    # A minute's grace, in case this machine's clock is ahead of Azure's.
+    since = utc(seconds_ago=60)
+    sentinel.send_test_alert(receiver)
+    group = sentinel.estate.health_action_group
+    out(f"{group} sent its test alert to intake (and to no one else). Waiting for the ticket...")
+    run, ticket = wait_for(lambda: alert_opened(sentinel, since), arguments.timeout_minutes, "intake to raise the test alert's ticket", sleep=sleep)
+    number, tracking = ticket["ticketNumber"], run["tracking"]
+    out(f"Ticket {number} ({ticket.get('ticketSystem')}) holds {tracking}: {ticket.get('ticketUrl')}")
+    if ticket.get("state") == "closed":
+        raise Failed(
+            f"Ticket {number} was closed already, so intake left it as it was and there is nothing to close. "
+            "Azure gives every test alert the same alert id, so intake keeps one ticket for all of them, and an "
+            f"earlier test closed it. Reopen {number} in the ticket system to run this again."
+        )
+    alert = copy.deepcopy(sentinel.trigger_body("intake", run["id"]))
+    essentials = ((alert or {}).get("data") or {}).get("essentials")
+    if not essentials:
+        raise Failed(f"intake's run {run['id']} was not called with an alert in the common alert schema.")
+    essentials.update(monitorCondition="Resolved", resolvedDateTime=f"{utc()}Z")
+    before = {found["id"] for found in sentinel.runs(tracking)}
+    sentinel.azure.signed("POST", receiver["callbackUrl"], "send intake the resolved alert", alert)
+    out("Sent intake the same alert resolved, as Azure Monitor does when an alert clears. Waiting for the ticket to close...")
+    closed_ticket = wait_for(lambda: alert_closed(sentinel, tracking, before), arguments.timeout_minutes, f"ticket {number} to close", sleep=sleep)
+    out(f"Ticket {closed_ticket.get('ticketNumber', number)} is {closed_ticket.get('state', 'closed')}.")
+    out(f"PASS: the test alert raised ticket {number}, and resolving the alert closed it.")
 
 
 def describe(run):
@@ -503,6 +674,9 @@ def parse(argv):
     proving = commands.add_parser("e2e", help="raise a test incident, wait for its ticket, close it, wait for the ticket to close")
     test_incident_options(proving)
 
+    alerting = commands.add_parser("alert", help="send the health action group's test alert to intake, wait for its ticket, resolve it, wait for the ticket to close")
+    alerting.add_argument("--timeout-minutes", type=int, default=15, help="how long to wait for each step (default: 15)")
+
     querying = commands.add_parser("query", help="run a KQL file in the workspace (reads only)")
     querying.add_argument("file", type=pathlib.Path)
     querying.add_argument("--timespan", help="an ISO 8601 duration the query is limited to, such as PT2H (default: the query's own)")
@@ -536,6 +710,8 @@ def main(argv=None, azure=None):
             print_trace(sentinel, sentinel.incident(arguments.number))
         elif arguments.command == "e2e":
             e2e(sentinel, arguments)
+        elif arguments.command == "alert":
+            alert_e2e(sentinel, arguments)
         elif arguments.command == "query":
             print_rows(sentinel.run_query(arguments.file.read_text(encoding="utf-8"), arguments.timespan))
     except Failed as failed:

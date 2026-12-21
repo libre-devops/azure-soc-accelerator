@@ -10,6 +10,7 @@ Run: python3 -m unittest discover -s tests/scripts
 """
 
 import contextlib
+import copy
 import io
 import pathlib
 import sys
@@ -281,6 +282,137 @@ class EndToEndTests(unittest.TestCase):
         self.assertIn("The responder-default run that started at 19:00:02 ended Failed (The ticket system refused the call)", err)
         self.assertIn("Incident 7 is left open", out)
         self.assertEqual(len(fake.puts), 1)
+
+
+ALERT_GUID = "12345678-1234-1234-1234-1234567890ab"
+ALERT_TRACKING = f"alert-{ALERT_GUID}"
+INTAKE_ID = f"/subscriptions/{SUBSCRIPTION}/resourceGroups/rg-ldo-uks-dev-002/providers/Microsoft.Logic/workflows/{PREFIX}intake"
+CALLBACK = "https://prod-00.uksouth.logic.azure.com/workflows/x/triggers/When_called/paths/invoke?sp=x&sig=not-to-be-printed"
+TEST_ALERT = {
+    "schemaId": "azureMonitorCommonAlertSchema",
+    "data": {
+        "essentials": {
+            "alertId": f"/subscriptions/{SUBSCRIPTION}/providers/Microsoft.AlertsManagement/alerts/{ALERT_GUID}",
+            "alertRule": "test-logAlertRule-v2",
+            "severity": "Sev3",
+            "monitorCondition": "Fired",
+        },
+        "alertContext": {},
+    },
+}
+RAISED = {"ticketSystem": "servicenow", "ticketId": "dee0", "ticketNumber": "SIR0010010", "ticketUrl": "https://example.service-now.com/x", "state": "open", "created": True}
+
+
+class FakeAlertAzure(FakeAzure):
+    """Azure as the alert test sees it: the health action group, intake's runs and what they recorded.
+
+    The action group's test starts an intake run, and each wait moves the story on.
+    """
+
+    def __init__(self, receivers=None, raised=None, story=()):
+        super().__init__(story=story)
+        intake = {"name": "soc-intake", "resourceId": INTAKE_ID, "callbackUrl": CALLBACK, "useCommonAlertSchema": True}
+        self.receivers = [intake] if receivers is None else receivers
+        self.raised = raised or RAISED
+        self.notifications = []
+        self.posted = []
+        self.steps = {}
+
+    def add_run(self, workflow, run_id, status, steps=()):
+        entry = run(run_id, status, start=soc_live.utc() + "Z")
+        entry["properties"]["correlation"] = {"clientTrackingId": ALERT_TRACKING}
+        self.runs.setdefault(workflow, []).append(entry)
+        self.steps[run_id] = list(steps)
+
+    def arm(self, method, path, api_version, what, body=None, parameters=None):
+        if method == "GET" and path.endswith("/providers/Microsoft.Insights/actionGroups/ag-ldo-uks-dev-001"):
+            return {"properties": {"logicAppReceivers": self.receivers}}
+        if method == "POST" and path.endswith("/actionGroups/ag-ldo-uks-dev-001/createNotifications"):
+            self.notifications.append(body)
+            self.add_run("intake", "i1", "Running", [("Workflow_-_Open_alert_ticket_servicenow", "signed:open")])
+            return {}
+        if method == "GET" and path.endswith("/providers/Microsoft.Logic/workflows"):
+            return {"value": [{"name": PREFIX + name} for name in (*WORKFLOWS, "intake")]}
+        if method == "GET" and path.endswith("/runs") and "$top" in (parameters or {}):
+            return {"value": list(reversed(self.runs.get("intake", [])))}
+        if method == "GET" and path.endswith("/actions"):
+            return {"value": [
+                {"name": name, "properties": {"status": "Succeeded", "outputsLink": {"uri": link}}}
+                for name, link in self.steps[path.split("/")[-2]]
+            ]}
+        if method == "GET" and "/runs/" in path:
+            return {"properties": {"trigger": {"outputsLink": {"uri": "signed:trigger"}}}}
+        return super().arm(method, path, api_version, what, body, parameters)
+
+    def signed(self, method, url, what, body=None):
+        if url == "signed:open":
+            return {"statusCode": 200, "body": self.raised}
+        if url == "signed:close":
+            return {"statusCode": 200, "body": {**self.raised, "state": "closed", "created": False}}
+        if url == "signed:trigger":
+            return {"headers": {}, "body": copy.deepcopy(TEST_ALERT)}
+        if method == "POST" and url == CALLBACK:
+            self.posted.append(body)
+            self.add_run("intake", "i2", "Succeeded", [
+                ("Workflow_-_Open_alert_ticket_servicenow", "signed:open"),
+                ("Workflow_-_Close_alert_ticket_servicenow", "signed:close"),
+            ])
+            self.add_run("ticket-servicenow", "t2", "Succeeded")
+            return {"correlationId": ALERT_TRACKING}
+        raise AssertionError(f"An unexpected signed call: {method} {url}")
+
+
+def answered(fake):
+    fake.runs["intake"][0]["properties"]["status"] = "Succeeded"
+    fake.add_run("ticket-servicenow", "t1", "Succeeded")
+
+
+class AlertTests(unittest.TestCase):
+    def test_the_test_alert_raises_a_ticket_and_resolving_it_closes_the_ticket(self):
+        fake = FakeAlertAzure(story=[answered])
+        code, out, err = main(fake, "alert")
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"Ticket SIR0010010 (servicenow) holds {ALERT_TRACKING}", out)
+        self.assertIn("PASS: the test alert raised ticket SIR0010010, and resolving the alert closed it.", out)
+        # The test goes to intake alone, in the common alert schema: no email address is sent it.
+        self.assertEqual(fake.notifications, [{
+            "alertType": "logalertv2",
+            "logicAppReceivers": [{"name": "soc-intake", "resourceId": INTAKE_ID, "callbackUrl": CALLBACK, "useCommonAlertSchema": True}],
+        }])
+        essentials = fake.posted[0]["data"]["essentials"]
+        self.assertEqual((essentials["monitorCondition"], essentials["alertId"]), ("Resolved", TEST_ALERT["data"]["essentials"]["alertId"]))
+        self.assertRegex(essentials["resolvedDateTime"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+        self.assertNotIn("not-to-be-printed", out + err)
+
+    def test_an_action_group_with_no_receiver_for_intake_is_said_so(self):
+        fake = FakeAlertAzure(receivers=[])
+        code, _, err = main(fake, "alert")
+        self.assertEqual(code, 1)
+        self.assertIn("The action group ag-ldo-uks-dev-001 has no receiver for intake.", err)
+        self.assertEqual(fake.notifications, [])
+
+    def test_a_ticket_an_earlier_test_closed_is_left_alone(self):
+        fake = FakeAlertAzure(raised={**RAISED, "state": "closed", "created": False}, story=[answered])
+        code, _, err = main(fake, "alert")
+        self.assertEqual(code, 1)
+        self.assertIn("Ticket SIR0010010 was closed already", err)
+        self.assertIn("Reopen SIR0010010 in the ticket system to run this again.", err)
+        self.assertEqual(fake.posted, [])
+
+    def test_a_failed_intake_run_fails_and_nothing_is_resolved(self):
+        def failed(fake):
+            fake.runs["intake"][0]["properties"].update(status="Failed", error={"message": "The ticket system refused the call"})
+
+        fake = FakeAlertAzure(story=[failed])
+        code, _, err = main(fake, "alert")
+        self.assertEqual(code, 1)
+        self.assertIn("ended Failed (The ticket system refused the call), so the alert's ticket was not raised.", err)
+        self.assertEqual(fake.posted, [])
+
+    def test_the_runs_query_takes_only_a_correlation_id(self):
+        sentinel = soc_live.Sentinel(FakeAzure(), soc_live.Estate("dev", {"short": "ldo", "loc": "uks"}))
+        with self.assertRaises(soc_live.Failed):
+            sentinel.runs("alert-x' or 1 eq 1 or '")
 
 
 class ReadTests(unittest.TestCase):
