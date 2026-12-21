@@ -229,18 +229,22 @@ variable "sweep" {
     drives them through the dispatcher again. Each one left unset takes the value in brackets.
       enabled           Whether the timer runs (true).
       interval_minutes  How often it runs (15).
-      lookback_days     How far back it reads incidents (7).
+      lookback_days     How far back it reads incidents, and how long it goes on trying one that
+                        stays out of step (7).
       grace_minutes     How long an incident may sit after its last change before the sweep drives it
                         (20). Keep it longer than claim_stale_minutes, so a run in progress is left
                         alone.
       batch_size        The most incidents one sweep drives (20).
+      retry_cap_minutes The longest it waits between two tries of one incident (240). The waits
+                        start at grace_minutes and double up to this.
   EOT
   type = object({
-    enabled          = optional(bool)
-    interval_minutes = optional(number)
-    lookback_days    = optional(number)
-    grace_minutes    = optional(number)
-    batch_size       = optional(number)
+    enabled           = optional(bool)
+    interval_minutes  = optional(number)
+    lookback_days     = optional(number)
+    grace_minutes     = optional(number)
+    batch_size        = optional(number)
+    retry_cap_minutes = optional(number)
   })
   default = {}
 }

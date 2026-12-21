@@ -144,12 +144,15 @@ module "sentinel_connection" {
 
 # When the sweep's timer first fires. A timer with no start time fires the moment the workflow is
 # created, before Terraform can give the workflow's own identity a role, so on a fresh deployment
-# the first sweep was refused. It starts one interval after the plan that first deploys it instead.
-# The time is taken at that plan, so the plan shows the sweep's whole definition, and kept in state
-# (ignore_changes), so a later plan leaves the sweep alone. A start time in the past only sets the
-# beat the timer keeps.
+# the first sweep was refused. It starts one interval after the plan that first deploys it instead,
+# and never sooner than half an hour after: the apply itself takes minutes, and Azure can take ten
+# more to honour a new role, so a short interval alone left the first run refused. The time is taken
+# at that plan, so the plan shows the sweep's whole definition, and kept in state (ignore_changes),
+# so a later plan leaves the sweep alone. A start time in the past only sets the beat the timer
+# keeps, so a plan applied more than half an hour after it was made, or a workflow made again under
+# the same name, can still fire before its roles are honoured: that one run fails and the next works.
 resource "time_static" "sweep_start" {
-  rfc3339 = timeadd(plantimestamp(), "${var.sweep.interval_minutes}m")
+  rfc3339 = timeadd(plantimestamp(), "${max(var.sweep.interval_minutes, 30)}m")
 
   # A sweep under another name, resource group or region is a new workflow, with a new identity
   # that holds no role yet, so it takes a new time.
@@ -167,7 +170,7 @@ resource "time_static" "sweep_start" {
 # When watch's timer first fires, for the same reason and in the same way as the sweep's. Watch's
 # query keeps time with it: each run reads the window of time that ends half an interval before it.
 resource "time_static" "watch_start" {
-  rfc3339 = timeadd(plantimestamp(), "${var.watch.interval_minutes}m")
+  rfc3339 = timeadd(plantimestamp(), "${max(var.watch.interval_minutes, 30)}m")
 
   triggers = {
     location       = var.location

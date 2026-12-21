@@ -305,6 +305,7 @@ just check     # every stack and module formatted, initialised without its backe
 | `just incident-trace <number>` | Shows what happened to an incident: its Logic App runs, its comments and its rows in `SocIncidents_CL`; changes nothing |
 | `just alert-e2e` | Proves intake end to end with a test alert from the health action group: see [Proving it works](#proving-it-works) |
 | `just query <file>` | Runs a KQL file in the environment's workspace, such as an analytics rule's query, and changes nothing |
+| `just query-cases` | Proves the sweep's query on made-up incidents in the environment workspace's own query engine: it reads nothing from the workspace and changes nothing |
 
 The checks walk `stacks/*/`, each stack's `prerequisites/` and `modules/*/`, so a new stack or
 module needs no change to the justfile, and every Terraform call runs the version in

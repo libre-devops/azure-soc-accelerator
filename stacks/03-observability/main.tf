@@ -161,7 +161,7 @@ locals {
   alert_rules = {
     (local.sqr_incident_without_ticket_name) = {
       display_name = "An incident has no ticket"
-      description  = "An open Microsoft Sentinel incident older than the grace period has no opened row in SocIncidents_CL: the automation dropped it or has not finished. The incidents-without-ticket query names each one."
+      description  = "An open Microsoft Sentinel incident older than the grace period has no row in SocIncidents_CL that names a ticket for it: the automation dropped it or has not finished. The incidents-without-ticket query names each one."
       severity     = 1
       enabled      = var.alert_incident_without_ticket_enabled
       query        = local.queries.incidents_without_ticket

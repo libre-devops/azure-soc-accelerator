@@ -46,8 +46,12 @@ the sweep's and watch's timers run: see [Cost](#cost).
    | `skip` | The incident was closed before a ticket was raised, or it and its ticket are both closed. | Nothing. |
 
 3. The responder takes the claim, builds the ticket in a form no ticket system owns, and calls the
-   ticket Logic App, naming its destination when it has one. It writes the ticket's number and
-   destination to the ledger and comments on the incident with the number and a link.
+   ticket Logic App, naming its destination when it has one. It comments on the incident with the
+   ticket's number and a link, writes the `opened` row, and last of all writes the ticket's number
+   and destination to the ledger. The ledger comes last because every later run reads it first: a
+   run that fails part way leaves it saying no ticket is open yet, so the run that takes the claim
+   over finds the ticket by its correlation id and records all three again. The comment takes its
+   id from the incident's, so it is rewritten, not repeated.
 4. The ticket Logic App looks for a ticket that already carries the incident's correlation id, and
    creates one only when there is none.
 
@@ -140,8 +144,10 @@ close recorded that never happened would leave the ticket open for good, because
 say there was nothing left to close. Otherwise the ledger is left as it was, the run fails with a
 `failed` row saying what the ticket answered, and the sweep asks again later. A note changes no
 state, so its answer is not checked. When the answer names another ticket, as a reopen carried on
-in a new ticket does, the ledger takes that ticket, and every note, close and reopen after goes to
-it.
+in a new ticket does, `sync` first adds a comment to the incident naming the new ticket and the one
+it carries on from, then the ledger takes that ticket, and every note, close and reopen after goes
+to it. It is a new comment because the Microsoft Defender portal does not show an edit made to a
+comment through the API.
 
 ## What is recorded
 
@@ -158,7 +164,7 @@ history expires and cannot be queried; the table can.
 | `opened` | responder | The ticket was raised, or one that already existed was found. The row carries its number and address. |
 | `noted` | sync | The ticket was told what changed. |
 | `closed` | sync | The ticket was closed. |
-| `redriven` | sweep | The sweep sent the incident through the dispatcher again, and the row says why. |
+| `redriven` | sweep | The sweep took the incident up to send it through the dispatcher again, and the row says why, and which try it is after the first. |
 | `failed` | any | A run failed, and the row says which call failed and what the other side answered. |
 
 Intake writes no row: its tickets are not for an incident, so the ticket system and its own run
@@ -179,11 +185,29 @@ their own.
 - The product's own section of a ticket is the one thing allowed to fail. The ticket is raised
   without it, and the row says so.
 - The sweep runs every `sweep.interval_minutes`. It reads Sentinel's own record of its incidents,
-  so it finds an incident no Logic App ever ran for, one whose run failed, and one whose status or
-  severity no longer matches what the ticket was told. It sends each through the dispatcher, at most
-  `sweep.batch_size` a run, oldest first. Its first run is one interval after it is first deployed:
-  a timer with no start time fires the moment its Logic App is created, before the Logic App's own
-  identity holds any role, and that run is refused.
+  so it finds an incident no Logic App ever ran for, one whose status or severity no longer matches
+  what the ticket was told, one that was already closed when its ticket was raised (a claim taken
+  over raises the ticket whatever the incident's status), and one with a run that failed after the
+  ticket was last told, such as a note that could not be given. It reads the rows of
+  `SocIncidents_CL` as far back as the table keeps them, so a ticket opened weeks ago still counts
+  when its incident closes today. It sends each through the dispatcher, at most `sweep.batch_size`
+  a run, oldest first.
+- The sweep does not ask for ever. An incident it has not tried since its ticket was last told is
+  due at once. After a try that changes nothing it waits `sweep.grace_minutes`, then twice that,
+  doubling up to `sweep.retry_cap_minutes` (four hours), and it stops once the first of those tries
+  is older than `sweep.lookback_days`. So an outage of the ticket system is ridden out, and a
+  refusal that will never change, such as a ticket its own rules hold open, is asked about a few
+  times a day for a week and then left to a person. The incident's next change, or anyone running
+  the dispatcher on it by hand, starts it again. The sweep paces itself by its own `redriven` rows.
+- A query the sweep could not run, or an answer that is not whole, fails the run rather than being
+  read as nothing to do. One incident the dispatcher cannot be run on does not stop the others: it
+  gets a `failed` row under its own correlation id saying what Sentinel answered, and the run fails
+  once all have been tried.
+- The sweep's and watch's first runs are one interval after they are first deployed, and never
+  sooner than half an hour after: a timer with no start time fires the moment its Logic App is
+  created, before the Logic App's own identity holds any role, and that run is refused. A plan
+  applied more than half an hour after it was made can still lose its first run that way; the next
+  one works.
 - Watch runs every `watch.interval_minutes`. A query it could not run, or an answer that is not
   whole (an error beside the table, or no table at all), fails the run rather than being read as
   nothing to do. One incident it cannot send through does not stop the others, and fails the run
@@ -697,7 +721,7 @@ The ones most often changed:
 | `responders` | default, purview, identity, endpoint, email, cloud, xdr | The product responders, the alert products each takes and its priority among the routes; a responder's optional `title_prefix` and `destination`. See [Routes and responders](#routes-and-responders). |
 | `default_responder` | `default` | Where an incident goes when no route names one of its products. |
 | `claim_stale_minutes` | `15` | How long a claim may sit with no ticket before another run takes it over. At least 10, so a claim outlasts the longest open ([Asking twice](#asking-twice)). |
-| `sweep` | every 15 minutes, 7 days back, 20 minutes' grace, 20 a run | The sweep's timer and limits. `grace_minutes` must be longer than `claim_stale_minutes`. |
+| `sweep` | every 15 minutes, 7 days back, 20 minutes' grace, 20 a run, waits of up to 4 hours | The sweep's timer and limits. `grace_minutes` must be longer than `claim_stale_minutes`, and `retry_cap_minutes` at least `grace_minutes`. |
 | `watch` | every 5 minutes; 5, 15, 35 and 75 minutes after a ticket opens | Watch's timer, and when it sends a new ticket's incident through again. A shorter interval follows the offsets more closely and costs more runs. |
 | `servicenow.table` | `sn_si_incident` | The table tickets are raised in. |
 | `servicenow.field_defaults` | `{}` | Fields set on every new ticket, such as the assignment group. |

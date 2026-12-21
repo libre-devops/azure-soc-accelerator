@@ -7,11 +7,13 @@
 // GracePeriod is how long an incident may wait before it counts: the dispatcher and the responder need time to
 // open the ticket. Lookback bounds how far back incidents are read, and matches the alert's query
 // time range. AccountedStages are the SocIncidents_CL stages that count as the incident being dealt
-// with: a ticket was opened, or the incident was linked to another incident's ticket. A "skipped"
-// row does not count: the dispatcher only skips an incident that is closed, which this query never lists,
-// and counting it would hide an incident that was skipped, then opened again. The stack sets all
-// three from its variables; the values here are its defaults, so the query
-// also runs as it stands in Log Analytics.
+// with: a ticket was opened, or the incident was linked to another incident's ticket. A row of any
+// other stage that names a ticket counts as well: sync only tells a ticket that exists, so an incident
+// whose opened row was lost, and whose ticket has been noted or closed since, has a ticket all the
+// same. A "skipped" row that names none does not count: the dispatcher only skips an incident that is
+// closed, which this query never lists, and counting it would hide an incident that was skipped, then
+// opened again. The stack sets all three from its variables; the values here are its defaults, so the
+// query also runs as it stands in Log Analytics.
 //
 // SecurityIncident gains a row each time an incident changes, so the latest row per incident holds
 // its current status. The empty datatables give each union a typed leg, so the query returns no rows
@@ -23,10 +25,10 @@ let Incidents = union isfuzzy=true
     (datatable (TimeGenerated: datetime, IncidentName: string, IncidentNumber: int, Title: string, Severity: string, Status: string, CreatedTime: datetime) []),
     (SecurityIncident);
 let SocIncidents = union isfuzzy=true
-    (datatable (TimeGenerated: datetime, CorrelationId: string, Stage: string) []),
+    (datatable (TimeGenerated: datetime, CorrelationId: string, Stage: string, TicketId: string) []),
     (SocIncidents_CL);
 let Accounted = SocIncidents
-    | where Stage in (AccountedStages) and isnotempty(CorrelationId)
+    | where isnotempty(CorrelationId) and (Stage in (AccountedStages) or isnotempty(TicketId))
     | distinct CorrelationId;
 Incidents
 | where isnotempty(IncidentName)

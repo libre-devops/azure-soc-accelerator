@@ -2,15 +2,29 @@
 // through the dispatcher again. It reads Sentinel's own record of its incidents, so it finds an incident
 // even when no Logic App ran for it at all.
 //
-// An incident is returned when it is not closed and no row says it was dealt with, or when its
-// status or severity differs from what the latest such row says the ticket was told. The rows that
-// count as dealt with are opened, noted, closed, skipped and linked. A duplicate row does not
-// count: it only says another run held the incident at the time.
+// An incident is returned when it is not closed and no row says it was dealt with, when its status
+// or severity differs from what the latest such row says the ticket was told, when it was already
+// closed as its ticket was raised (a run that picks up one left half done raises the ticket whatever
+// the incident's status, and nothing has told that ticket to close), or when a run for it failed after
+// that row: a note that could not be given is as much out of step as a status. The rows that count as
+// dealt with are opened, noted, closed, skipped and linked. A duplicate row does not count: it only
+// says another run held the incident at the time.
 //
 // Lookback bounds how far back incidents are read. Grace is how long an incident may sit after its
 // last change before it counts, so the dispatcher and the responder have time to finish. Batch caps how many
-// incidents one sweep drives, oldest first. The stack sets all three from its variables; the values
-// here are its defaults, so the query also runs as it stands in Log Analytics.
+// incidents one sweep drives, oldest first. RetryCap is the longest the sweep waits between two tries
+// of one incident. The stack sets all four from its variables; the values here are its defaults, so
+// the query also runs as it stands in Log Analytics.
+//
+// The sweep leaves a redriven row for each incident it takes up, and those rows are how it paces
+// itself. An incident it has not tried since its ticket was last told is due at once. After each try
+// that changed nothing it waits longer: Grace, then twice that, doubling up to RetryCap. Once the
+// first of those tries is older than Lookback it stops, and the incident waits for a person or for its
+// next change. So an outage is ridden out, and a refusal that will never change is not asked for ever.
+//
+// The rows of SocIncidents_CL are read as far back as the table keeps them, not only for Lookback: an
+// incident can be closed weeks after its ticket was opened, and reading the ticket's rows for a
+// shorter time than the incident has lived would hide the ticket, and with it that the two differ.
 //
 // SecurityIncident gains a row each time an incident changes, so the latest row per incident holds
 // its current state. The empty datatables give each union a typed leg, so the query returns no rows
@@ -18,26 +32,44 @@
 let Lookback = 7d;
 let Grace = 20m;
 let Batch = 20;
+let RetryCap = 4h;
 let Incidents = union isfuzzy=true
     (datatable (TimeGenerated: datetime, IncidentName: string, IncidentNumber: int, ProviderIncidentId: string, Severity: string, Status: string, LastModifiedTime: datetime) []),
     (SecurityIncident)
     | where TimeGenerated > ago(Lookback) and isnotempty(IncidentName)
     | summarize arg_max(TimeGenerated, IncidentNumber, ProviderIncidentId, Severity, Status, LastModifiedTime) by IncidentName
     | where LastModifiedTime < ago(Grace);
-let Told = union isfuzzy=true
+let Rows = union isfuzzy=true
     (datatable (TimeGenerated: datetime, CorrelationId: string, Stage: string, Severity: string, Status: string) []),
     (SocIncidents_CL)
-    | where TimeGenerated > ago(Lookback) and isnotempty(CorrelationId)
+    | where isnotempty(CorrelationId)
+    | project TimeGenerated, CorrelationId, Stage, Severity, Status;
+let Told = Rows
     | where Stage in ("opened", "noted", "closed", "skipped", "linked")
-    | summarize arg_max(TimeGenerated, Severity, Status) by CorrelationId
-    | project CorrelationId, ToldSeverity = Severity, ToldStatus = Status;
+    | summarize arg_max(TimeGenerated, Stage, Severity, Status) by CorrelationId
+    | project ToldId = CorrelationId, ToldAt = TimeGenerated, ToldStage = Stage, ToldSeverity = Severity, ToldStatus = Status;
+let Failed = Rows
+    | where Stage == "failed"
+    | summarize FailedAt = max(TimeGenerated) by FailedId = CorrelationId;
+let Tried = Rows
+    | where Stage == "redriven"
+    | project TriedId = CorrelationId, TriedAt = TimeGenerated;
 Incidents
-| join kind=leftouter Told on $left.IncidentName == $right.CorrelationId
+| join kind=leftouter Told on $left.IncidentName == $right.ToldId
+| join kind=leftouter Failed on $left.IncidentName == $right.FailedId
 | extend Reason = case(
-    isempty(CorrelationId) and Status != "Closed", "The incident has no ticket",
-    isnotempty(CorrelationId) and Status != ToldStatus, strcat("The incident's status is ", Status, " and its ticket was last told ", ToldStatus),
-    isnotempty(CorrelationId) and Severity != ToldSeverity, strcat("The incident's severity is ", Severity, " and its ticket was last told ", ToldSeverity),
+    isnull(ToldAt) and Status != "Closed", "The incident has no ticket",
+    isnotnull(ToldAt) and Status != ToldStatus, strcat("The incident's status is ", Status, " and its ticket was last told ", ToldStatus),
+    isnotnull(ToldAt) and Status == "Closed" and ToldStage == "opened", "The incident was closed when its ticket was raised, and the ticket has not been told to close",
+    isnotnull(ToldAt) and Severity != ToldSeverity, strcat("The incident's severity is ", Severity, " and its ticket was last told ", ToldSeverity),
+    isnotnull(FailedAt) and (isnull(ToldAt) or FailedAt > ToldAt), "A run for the incident failed after its ticket was last told",
     "")
 | where isnotempty(Reason)
+| join kind=leftouter Tried on $left.IncidentName == $right.TriedId
+| extend Counts = isnotnull(TriedAt) and (isnull(ToldAt) or TriedAt > ToldAt)
+| summarize Tries = countif(Counts), FirstTry = minif(TriedAt, Counts), LastTry = maxif(TriedAt, Counts)
+    by IncidentName, IncidentNumber, ProviderIncidentId, Severity, Status, LastModifiedTime, Reason
+| extend Wait = min_of(Grace * pow(2, min_of(Tries - 1, 10)), RetryCap)
+| where Tries == 0 or (FirstTry > ago(Lookback) and LastTry < ago(Wait))
 | top Batch by LastModifiedTime asc
-| project Incident = bag_pack("correlationId", IncidentName, "incidentNumber", IncidentNumber, "providerIncidentId", ProviderIncidentId, "severity", Severity, "status", Status, "reason", Reason)
+| project Incident = bag_pack("correlationId", IncidentName, "incidentNumber", IncidentNumber, "providerIncidentId", ProviderIncidentId, "severity", Severity, "status", Status, "reason", strcat(Reason, iff(Tries > 0, strcat(" (try ", Tries + 1, ")"), "")))

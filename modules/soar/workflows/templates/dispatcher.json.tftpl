@@ -420,7 +420,7 @@
                     },
                     "HTTP_-_Record_dispatch": {
                       "type": "Http",
-                      "description": "Three rows for the incident table: received, claimed and dispatched. The dispatched row names the products, so routes can be tuned from the table. A dispatched row with nothing after it is a hand-off that was lost, which is what the alerts look for.",
+                      "description": "Three rows for the incident table: received, claimed and dispatched. The dispatched row names the products, so routes can be tuned from the table. A dispatched row with nothing after it is a hand-off that was lost, which is what the alerts look for, so it carries the time the hand-off began, not the time of this write: the responder answers before its work is done, and a row of its own written in the same moment must never read as the earlier one.",
                       "inputs": {
                         "method": "POST",
                         "uri": "@parameters('logs_ingestion_uri')",
@@ -430,7 +430,7 @@
                         "body": [
                           "@outputs('Compose_-_Row')",
                           "@setProperty(setProperty(outputs('Compose_-_Row'), 'Stage', 'claimed'), 'TimeGenerated', actions('HTTP_-_Confirm_claim')?['endTime'])",
-                          "@setProperty(setProperty(setProperty(setProperty(outputs('Compose_-_Row'), 'Stage', 'dispatched'), 'Responder', outputs('Compose_-_Responder')), 'Detail', concat('Products: ', join(body('Select_-_Product_names'), ', '))), 'TimeGenerated', utcNow())"
+                          "@setProperty(setProperty(setProperty(setProperty(outputs('Compose_-_Row'), 'Stage', 'dispatched'), 'Responder', outputs('Compose_-_Responder')), 'Detail', concat('Products: ', join(body('Select_-_Product_names'), ', '))), 'TimeGenerated', coalesce(actions('Compose_-_Envelope')?['endTime'], utcNow()))"
                         ],
                         "authentication": {
                           "type": "ManagedServiceIdentity",
@@ -529,7 +529,7 @@
                   },
                   "HTTP_-_Record_sync_dispatch": {
                     "type": "Http",
-                    "description": "Two rows for the incident table: received, and dispatched to sync.",
+                    "description": "Two rows for the incident table: received, and dispatched to sync. The dispatched row carries the time the call to sync began, not the time of this write. Sync answers at once and writes its own row within the second, and tried live the two came out in either order. A dispatched row that reads as the later one looks like a hand-off nothing came of, which is what the alert for a claim that never finished looks for.",
                     "inputs": {
                       "method": "POST",
                       "uri": "@parameters('logs_ingestion_uri')",
@@ -538,7 +538,7 @@
                       },
                       "body": [
                         "@outputs('Compose_-_Row')",
-                        "@setProperty(setProperty(setProperty(outputs('Compose_-_Row'), 'Stage', 'dispatched'), 'Responder', 'sync'), 'TimeGenerated', utcNow())"
+                        "@setProperty(setProperty(setProperty(outputs('Compose_-_Row'), 'Stage', 'dispatched'), 'Responder', 'sync'), 'TimeGenerated', coalesce(actions('Workflow_-_Sync')?['startTime'], utcNow()))"
                       ],
                       "authentication": {
                         "type": "ManagedServiceIdentity",

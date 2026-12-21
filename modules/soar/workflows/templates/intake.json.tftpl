@@ -193,7 +193,7 @@
       },
       "operationOptions": "EnableSchemaValidation",
       "correlation": {
-        "clientTrackingId": "@{if(equals(triggerBody()?['schemaId'], 'azureMonitorCommonAlertSchema'), concat('alert-', last(split(coalesce(triggerBody()?['data']?['essentials']?['alertId'], ''), '/'))), coalesce(triggerBody()?['correlationId'], ''))}"
+        "clientTrackingId": "@{if(equals(triggerBody()?['schemaId'], 'azureMonitorCommonAlertSchema'), concat('alert-', last(split(coalesce(triggerBody()?['data']?['essentials']?['alertId'], ''), '/'))), coalesce(triggerBody()?['correlationId'], 'refused-at-the-trigger'))}"
       }
     }
   },

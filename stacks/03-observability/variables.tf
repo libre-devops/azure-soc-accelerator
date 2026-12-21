@@ -38,7 +38,7 @@ variable "alert_evaluation_frequency" {
 }
 
 variable "alert_incident_without_ticket_enabled" {
-  description = "Run the severity 1 alert \"An incident has no ticket\": an open Microsoft Sentinel incident older than the grace period has no \"opened\" row in SocIncidents_CL."
+  description = "Run the severity 1 alert \"An incident has no ticket\": an open Microsoft Sentinel incident older than the grace period has no \"opened\" row in SocIncidents_CL, and no other row that names a ticket."
   type        = bool
   default     = true
   nullable    = false

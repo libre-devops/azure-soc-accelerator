@@ -168,7 +168,10 @@ Either way the close is answered with a 409, `TicketNotClosed`, carrying Service
 state the ticket was kept in, and the run fails. A 409 is not asked again at once, since only someone
 acting on the ticket can change the answer. `sync` leaves the ledger as it was and records the
 refusal like any other failure, as a `failed` row in `SocIncidents_CL` and a comment on the incident,
-and the sweep closes the ticket once whatever held it open is done.
+and the sweep asks again: after twenty minutes, then after longer and longer waits, up to four
+hours, for a week (`sweep` in the module's variables). So the ticket closes within a few hours of
+whatever held it open being done, and sooner if the incident changes or the dispatcher is run on it
+by hand.
 
 A closed security incident is final. Its write rules refuse every change to a Closed or Cancelled
 record, admin included, though a work note still lands. So when an incident is reopened in

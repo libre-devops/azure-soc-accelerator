@@ -27,7 +27,7 @@
   "triggers": {
     "Recurrence": {
       "type": "Recurrence",
-      "description": "The sweep is the safety net under the automation rules: on a timer it asks Sentinel's own record which incidents have no ticket, or a ticket that is out of step, and drives each through the dispatcher again. It decides nothing itself, so a swept incident takes exactly the path a new one does. The start time is one interval after the sweep was first deployed: a timer with none fires as the workflow is created, before its identity has any role, and that first run is refused.",
+      "description": "The sweep is the safety net under the automation rules: on a timer it asks Sentinel's own record which incidents have no ticket, a ticket that is out of step, or a run that failed since the ticket was last told, and drives each through the dispatcher again. It decides nothing itself, so a swept incident takes exactly the path a new one does. An incident that stays out of step is tried again after longer and longer waits, and no more once the tries have gone on for as long as the sweep looks back: the query paces it from the redriven rows this workflow writes. The first run is at least half an hour after the sweep was first deployed: a timer with no start time fires as the workflow is created, before its identity has any role, and that first run is refused.",
       "recurrence": {
         "frequency": "Minute",
         "interval": ${interval_minutes},
@@ -36,9 +36,41 @@
     }
   },
   "actions": {
+    "Initialize_variable_-_Fault": {
+      "type": "InitializeVariable",
+      "description": "Empty unless the work below finds something it cannot carry on from without any step failing: an answer from the query service that is not whole, or an incident the dispatcher could not be run on. The failure exit reads it, so those cases fail the run like any other.",
+      "inputs": {
+        "variables": [
+          {
+            "name": "fault",
+            "type": "string",
+            "value": ""
+          }
+        ]
+      },
+      "runAfter": {}
+    },
+    "Initialize_variable_-_Drives": {
+      "type": "InitializeVariable",
+      "description": "How each try to run the dispatcher on an incident ended, added to by the loop below. It is a list of its own because a step outside a loop cannot read what a step inside it answered for each incident in turn.",
+      "inputs": {
+        "variables": [
+          {
+            "name": "drives",
+            "type": "array",
+            "value": []
+          }
+        ]
+      },
+      "runAfter": {
+        "Initialize_variable_-_Fault": [
+          "Succeeded"
+        ]
+      }
+    },
     "Scope_-_Sweep": {
       "type": "Scope",
-      "description": "All of the sweep's work, so the one catch below records any failure and ends the run as failed.",
+      "description": "All of the sweep's work, so the one failure exit below sees anything that goes wrong in it.",
       "actions": {
         "HTTP_-_Find_incidents": {
           "type": "Http",
@@ -59,12 +91,38 @@
           },
           "runAfter": {}
         },
-        "Select_-_Incidents": {
-          "type": "Select",
-          "description": "The incidents the query returned. Each row holds one value, a bag of named fields, so nothing here depends on the order of the query's columns. The value is read as JSON whether the service sends it as text or as an object.",
-          "inputs": {
-            "from": "@coalesce(first(coalesce(body('HTTP_-_Find_incidents')?['tables'], json('[]')))?['rows'], json('[]'))",
-            "select": "@json(string(first(item())))"
+        "Condition_-_Answer_not_whole": {
+          "type": "If",
+          "description": "The query service can answer 200 with part of an answer and an error beside it, or with no table at all. Only a whole answer is read. Anything else is handed to the failure exit, which fails the run, because an incident missing from the answer would be read as one that is in step.",
+          "expression": {
+            "or": [
+              {
+                "equals": [
+                  "@empty(coalesce(body('HTTP_-_Find_incidents')?['tables'], json('[]')))",
+                  true
+                ]
+              },
+              {
+                "equals": [
+                  "@equals(body('HTTP_-_Find_incidents')?['error'], null)",
+                  false
+                ]
+              }
+            ]
+          },
+          "actions": {
+            "Set_variable_-_Answer_not_whole": {
+              "type": "SetVariable",
+              "description": "Says what was wrong with the answer, for the failure exit, which fails the run. Nothing is driven on part of an answer: the incidents step below reads no rows once this is set.",
+              "inputs": {
+                "name": "fault",
+                "value": "@{concat('The query answered without a whole table: ', take(string(coalesce(body('HTTP_-_Find_incidents')?['error'], 'no table came back')), 300))}"
+              },
+              "runAfter": {}
+            }
+          },
+          "else": {
+            "actions": {}
           },
           "runAfter": {
             "HTTP_-_Find_incidents": [
@@ -72,9 +130,32 @@
             ]
           }
         },
+        "Select_-_Incidents": {
+          "type": "Select",
+          "description": "The incidents the query returned, or none when the answer was not whole. Each row holds one value, a bag of named fields, so nothing here depends on the order of the query's columns. The value is read as JSON whether the service sends it as text or as an object.",
+          "inputs": {
+            "from": "@if(empty(variables('fault')), coalesce(first(coalesce(body('HTTP_-_Find_incidents')?['tables'], json('[]')))?['rows'], json('[]')), json('[]'))",
+            "select": "@json(string(first(item())))"
+          },
+          "runAfter": {
+            "Condition_-_Answer_not_whole": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Compose_-_Taken_up_at": {
+          "type": "Compose",
+          "description": "The time this sweep took the incidents up, before any of them is driven. Every redriven row carries it, so a row written by a run the sweep started is always the later of the two. The query counts a try only when the ticket has not been told since, and a redriven row stamped after the run it started would count a try that worked as one that changed nothing.",
+          "inputs": "@utcNow()",
+          "runAfter": {
+            "Select_-_Incidents": [
+              "Succeeded"
+            ]
+          }
+        },
         "For_each_-_Incident": {
           "type": "Foreach",
-          "description": "Drives each incident through the dispatcher, a few at a time. One incident that cannot be driven does not stop the others, and fails the run once all have been tried.",
+          "description": "Drives each incident through the dispatcher, one at a time. One incident that cannot be driven does not stop the others: how each try ended is kept, and the run fails once all have been tried. One at a time because the tries are kept in a list, and a list written from several turns of a loop at once can lose a write; asking Sentinel to run a playbook takes about a second, so a full batch still takes far less than the timer's interval.",
           "foreach": "@body('Select_-_Incidents')",
           "actions": {
             "HTTP_-_Run_dispatcher": {
@@ -96,26 +177,46 @@
                 }
               },
               "runAfter": {}
+            },
+            "Append_to_array_variable_-_Drive": {
+              "type": "AppendToArrayVariable",
+              "description": "Keeps how the try ended, with the incident it was for and what Sentinel said. It runs whatever the answer, which is what lets the loop go on to the next incident; the steps after the loop fail the run if any try did not succeed, so a failure here is put off, never lost.",
+              "inputs": {
+                "name": "drives",
+                "value": {
+                  "incident": "@items('For_each_-_Incident')",
+                  "status": "@{actions('HTTP_-_Run_dispatcher')?['status']}",
+                  "code": "@{coalesce(actions('HTTP_-_Run_dispatcher')?['outputs']?['statusCode'], actions('HTTP_-_Run_dispatcher')?['code'], 'no status')}",
+                  "message": "@{take(string(coalesce(actions('HTTP_-_Run_dispatcher')?['outputs']?['body'], actions('HTTP_-_Run_dispatcher')?['error'], '')), 300)}"
+                }
+              },
+              "runAfter": {
+                "HTTP_-_Run_dispatcher": [
+                  "Succeeded",
+                  "Failed",
+                  "TimedOut"
+                ]
+              }
             }
           },
           "runtimeConfiguration": {
             "concurrency": {
-              "repetitions": 5
+              "repetitions": 1
             }
           },
           "runAfter": {
-            "Select_-_Incidents": [
+            "Compose_-_Taken_up_at": [
               "Succeeded"
             ]
           }
         },
         "Select_-_Redriven_rows": {
           "type": "Select",
-          "description": "One row per incident driven, for the incident table, with the reason the query gave. The rows that follow it in an incident's journey are the dispatcher's own.",
+          "description": "One row per incident the sweep took up, for the incident table, with the reason the query gave. It is written whether or not the dispatcher could be run, because the query paces its tries by these rows. The rows that follow it in an incident's journey are the dispatcher's own.",
           "inputs": {
             "from": "@body('Select_-_Incidents')",
             "select": {
-              "TimeGenerated": "@utcNow()",
+              "TimeGenerated": "@outputs('Compose_-_Taken_up_at')",
               "CorrelationId": "@item()?['correlationId']",
               "IncidentNumber": "@item()?['incidentNumber']",
               "IncidentTitle": "",
@@ -142,7 +243,7 @@
         },
         "Condition_-_Anything_driven": {
           "type": "If",
-          "description": "Rows are written only when the sweep drove something: a sweep that found nothing leaves nothing behind but its run.",
+          "description": "Rows are written only when the sweep took something up: a sweep that found nothing leaves nothing behind but its run.",
           "expression": {
             "and": [
               {
@@ -180,80 +281,229 @@
               "Succeeded"
             ]
           }
+        },
+        "Filter_-_Not_driven": {
+          "type": "Query",
+          "description": "The incidents the dispatcher could not be run on: every try that did not end Succeeded.",
+          "inputs": {
+            "from": "@variables('drives')",
+            "where": "@not(equals(item()?['status'], 'Succeeded'))"
+          },
+          "runAfter": {
+            "Condition_-_Anything_driven": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Condition_-_Any_not_driven": {
+          "type": "If",
+          "description": "An incident the dispatcher could not be run on is recorded under its own correlation id, so its journey in the incident table says why nothing followed, and the run is then failed. The query takes the incident up again, after a longer wait each time.",
+          "expression": {
+            "and": [
+              {
+                "greater": [
+                  "@length(body('Filter_-_Not_driven'))",
+                  0
+                ]
+              }
+            ]
+          },
+          "actions": {
+            "Select_-_Not_driven_rows": {
+              "type": "Select",
+              "description": "One failed row for each incident that could not be driven, with the status Sentinel answered and what it said.",
+              "inputs": {
+                "from": "@body('Filter_-_Not_driven')",
+                "select": {
+                  "TimeGenerated": "@utcNow()",
+                  "CorrelationId": "@item()?['incident']?['correlationId']",
+                  "IncidentNumber": "@item()?['incident']?['incidentNumber']",
+                  "IncidentTitle": "",
+                  "Severity": "@item()?['incident']?['severity']",
+                  "Status": "@item()?['incident']?['status']",
+                  "ProviderIncidentId": "@{item()?['incident']?['providerIncidentId']}",
+                  "Stage": "failed",
+                  "Decision": "",
+                  "Responder": "",
+                  "TicketSystem": "",
+                  "TicketId": "",
+                  "TicketNumber": "",
+                  "TicketUrl": "",
+                  "Workflow": "@workflow()?['name']",
+                  "RunId": "@workflow()?['run']?['name']",
+                  "Detail": "@concat('The sweep could not run the dispatcher on the incident (', item()?['code'], '): ', item()?['message'])"
+                }
+              },
+              "runAfter": {}
+            },
+            "HTTP_-_Record_not_driven": {
+              "type": "Http",
+              "description": "The rows for the incidents that could not be driven, in one call.",
+              "inputs": {
+                "method": "POST",
+                "uri": "@parameters('logs_ingestion_uri')",
+                "headers": {
+                  "Content-Type": "application/json"
+                },
+                "body": "@body('Select_-_Not_driven_rows')",
+                "authentication": {
+                  "type": "ManagedServiceIdentity",
+                  "audience": "https://monitor.azure.com"
+                }
+              },
+              "runAfter": {
+                "Select_-_Not_driven_rows": [
+                  "Succeeded"
+                ]
+              }
+            },
+            "Set_variable_-_Not_driven": {
+              "type": "SetVariable",
+              "description": "Says how many incidents could not be driven and names the first, for the failure exit, which fails the run: every other incident was still driven, but a sweep that could not do all of its work did not succeed.",
+              "inputs": {
+                "name": "fault",
+                "value": "@{concat(string(length(body('Filter_-_Not_driven'))), ' of ', string(length(body('Select_-_Incidents'))), ' incidents could not be run through the dispatcher. The first was incident ', string(coalesce(first(body('Filter_-_Not_driven'))?['incident']?['incidentNumber'], '')), ' (', first(body('Filter_-_Not_driven'))?['code'], '): ', first(body('Filter_-_Not_driven'))?['message'])}"
+              },
+              "runAfter": {
+                "HTTP_-_Record_not_driven": [
+                  "Succeeded"
+                ]
+              }
+            }
+          },
+          "else": {
+            "actions": {}
+          },
+          "runAfter": {
+            "Filter_-_Not_driven": [
+              "Succeeded"
+            ]
+          }
         }
       },
-      "runAfter": {}
+      "runAfter": {
+        "Initialize_variable_-_Drives": [
+          "Succeeded"
+        ]
+      }
     },
-    "Filter_-_Failed_steps": {
-      "type": "Query",
-      "description": "The sweep's steps that failed or timed out, so the failure row can name the first of them.",
-      "inputs": {
-        "from": "@result('Scope_-_Sweep')",
-        "where": "@or(equals(item()?['status'], 'Failed'), equals(item()?['status'], 'TimedOut'))"
-      },
+    "Compose_-_Run_result": {
+      "type": "Compose",
+      "description": "One verdict for the whole run, read after the scope however it ended: failed when the scope did not succeed, or when the scope ended cleanly but recorded a fault it could not carry on from.",
+      "inputs": "@if(not(equals(actions('Scope_-_Sweep')?['status'], 'Succeeded')), 'failed', if(empty(variables('fault')), 'ok', 'failed'))",
       "runAfter": {
         "Scope_-_Sweep": [
+          "Succeeded",
           "Failed",
           "TimedOut"
         ]
       }
     },
-    "HTTP_-_Record_failure": {
-      "type": "Http",
-      "description": "Run history expires and cannot be queried, so the failure goes to the incident table. The row has no correlation id, because a sweep is about no one incident.",
-      "inputs": {
-        "method": "POST",
-        "uri": "@parameters('logs_ingestion_uri')",
-        "headers": {
-          "Content-Type": "application/json"
-        },
-        "body": [
+    "Condition_-_Run_failed": {
+      "type": "If",
+      "description": "The one way a failed sweep ends: a row in the incident table and a failed run status.",
+      "expression": {
+        "and": [
           {
-            "TimeGenerated": "@{utcNow()}",
-            "CorrelationId": "",
-            "IncidentTitle": "",
-            "Severity": "",
-            "Status": "",
-            "ProviderIncidentId": "",
-            "Stage": "failed",
-            "Decision": "",
-            "Responder": "",
-            "TicketSystem": "",
-            "TicketId": "",
-            "TicketNumber": "",
-            "TicketUrl": "",
-            "Workflow": "@{workflow()?['name']}",
-            "RunId": "@{workflow()?['run']?['name']}",
-            "Detail": "@{concat(coalesce(first(coalesce(actions('Filter_-_Failed_steps')?['outputs']?['body'], json('[]')))?['name'], 'The sweep'), ' failed (', string(coalesce(first(coalesce(actions('Filter_-_Failed_steps')?['outputs']?['body'], json('[]')))?['outputs']?['statusCode'], first(coalesce(actions('Filter_-_Failed_steps')?['outputs']?['body'], json('[]')))?['code'], 'no status')), '): ', take(string(coalesce(first(coalesce(actions('Filter_-_Failed_steps')?['outputs']?['body'], json('[]')))?['outputs']?['body'], first(coalesce(actions('Filter_-_Failed_steps')?['outputs']?['body'], json('[]')))?['error'], '')), 300))}"
+            "equals": [
+              "@outputs('Compose_-_Run_result')",
+              "failed"
+            ]
           }
-        ],
-        "authentication": {
-          "type": "ManagedServiceIdentity",
-          "audience": "https://monitor.azure.com"
-        }
-      },
-      "runAfter": {
-        "Filter_-_Failed_steps": [
-          "Succeeded",
-          "Failed"
         ]
-      }
-    },
-    "Terminate_-_Sweep_failed": {
-      "type": "Terminate",
-      "description": "A caught failure is still a failure: without this the run would report Succeeded and every alert built on run status would stay quiet.",
-      "inputs": {
-        "runStatus": "Failed",
-        "runError": {
-          "code": "SweepFailed",
-          "message": "@{coalesce(first(coalesce(actions('Filter_-_Failed_steps')?['outputs']?['body'], json('[]')))?['name'], 'The sweep')} failed; the incident table and the run history have the detail."
+      },
+      "actions": {
+        "Filter_-_Failed_steps": {
+          "type": "Query",
+          "description": "The sweep's steps that failed or timed out, so the failure row can name the first of them.",
+          "inputs": {
+            "from": "@result('Scope_-_Sweep')",
+            "where": "@or(equals(item()?['status'], 'Failed'), equals(item()?['status'], 'TimedOut'))"
+          },
+          "runAfter": {}
+        },
+        "Compose_-_Failure_detail": {
+          "type": "Compose",
+          "description": "The failure in words: the step that failed with its status and what the other service said, else the fault the work recorded, else a plain statement that the sweep failed.",
+          "inputs": "@if(greater(length(coalesce(actions('Filter_-_Failed_steps')?['outputs']?['body'], json('[]'))), 0), concat(first(coalesce(actions('Filter_-_Failed_steps')?['outputs']?['body'], json('[]')))?['name'], ' failed (', string(coalesce(first(coalesce(actions('Filter_-_Failed_steps')?['outputs']?['body'], json('[]')))?['outputs']?['statusCode'], first(coalesce(actions('Filter_-_Failed_steps')?['outputs']?['body'], json('[]')))?['code'], 'no status')), '): ', take(string(coalesce(first(coalesce(actions('Filter_-_Failed_steps')?['outputs']?['body'], json('[]')))?['outputs']?['body'], first(coalesce(actions('Filter_-_Failed_steps')?['outputs']?['body'], json('[]')))?['error'], '')), 300)), if(empty(variables('fault')), 'The sweep failed; its history has the detail', variables('fault')))",
+          "runAfter": {
+            "Filter_-_Failed_steps": [
+              "Succeeded",
+              "Failed",
+              "Skipped",
+              "TimedOut"
+            ]
+          }
+        },
+        "HTTP_-_Record_failure": {
+          "type": "Http",
+          "description": "Run history expires and cannot be queried, so the failure goes to the incident table. The row has no correlation id, because a sweep is about no one incident; an incident that could not be driven has a row of its own as well.",
+          "inputs": {
+            "method": "POST",
+            "uri": "@parameters('logs_ingestion_uri')",
+            "headers": {
+              "Content-Type": "application/json"
+            },
+            "body": [
+              {
+                "TimeGenerated": "@{utcNow()}",
+                "CorrelationId": "",
+                "IncidentTitle": "",
+                "Severity": "",
+                "Status": "",
+                "ProviderIncidentId": "",
+                "Stage": "failed",
+                "Decision": "",
+                "Responder": "",
+                "TicketSystem": "",
+                "TicketId": "",
+                "TicketNumber": "",
+                "TicketUrl": "",
+                "Workflow": "@{workflow()?['name']}",
+                "RunId": "@{workflow()?['run']?['name']}",
+                "Detail": "@{coalesce(actions('Compose_-_Failure_detail')?['outputs'], 'The sweep failed and the detail could not be built; its history has it')}"
+              }
+            ],
+            "authentication": {
+              "type": "ManagedServiceIdentity",
+              "audience": "https://monitor.azure.com"
+            }
+          },
+          "runAfter": {
+            "Compose_-_Failure_detail": [
+              "Succeeded",
+              "Failed",
+              "Skipped",
+              "TimedOut"
+            ]
+          }
+        },
+        "Terminate_-_Sweep_failed": {
+          "type": "Terminate",
+          "description": "A caught failure is still a failure: without this the run would report Succeeded and every alert built on run status would stay quiet.",
+          "inputs": {
+            "runStatus": "Failed",
+            "runError": {
+              "code": "SweepFailed",
+              "message": "@{coalesce(actions('Compose_-_Failure_detail')?['outputs'], 'The sweep failed; the incident table and the run history have the detail')}"
+            }
+          },
+          "runAfter": {
+            "HTTP_-_Record_failure": [
+              "Succeeded",
+              "Failed",
+              "Skipped",
+              "TimedOut"
+            ]
+          }
         }
       },
+      "else": {
+        "actions": {}
+      },
       "runAfter": {
-        "HTTP_-_Record_failure": [
-          "Succeeded",
-          "Failed",
-          "TimedOut"
+        "Compose_-_Run_result": [
+          "Succeeded"
         ]
       }
     }

@@ -191,14 +191,16 @@ variable "sweep" {
       lookback_days     How far back it reads incidents.
       grace_minutes     How long an incident may sit after its last change before the sweep drives it.
       batch_size        The most incidents one sweep drives.
+      retry_cap_minutes The longest it waits between two tries of one incident that stays out of step.
   EOT
   type = object({
-    enabled          = bool
-    interval_minutes = number
-    start_time       = string
-    lookback_days    = number
-    grace_minutes    = number
-    batch_size       = number
+    enabled           = bool
+    interval_minutes  = number
+    start_time        = string
+    lookback_days     = number
+    grace_minutes     = number
+    batch_size        = number
+    retry_cap_minutes = number
   })
 
   validation {

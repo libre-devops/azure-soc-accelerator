@@ -53,7 +53,7 @@
       },
       "operationOptions": "EnableSchemaValidation",
       "correlation": {
-        "clientTrackingId": "@{triggerBody()?['correlationId']}"
+        "clientTrackingId": "@{coalesce(triggerBody()?['correlationId'], 'refused-at-the-trigger')}"
       }
     }
   },
@@ -337,7 +337,7 @@ ${told_actions},
         },
         "Switch_-_Operation": {
           "type": "Switch",
-          "description": "The ticket system is called only when there is something to tell it. Sync never writes to the incident, so its own work cannot start another sync.",
+          "description": "The ticket system is called only when there is something to tell it. Sync writes nothing to the incident but a comment, and a comment starts no automation rule, so its own work cannot start another sync.",
           "expression": "@outputs('Compose_-_Operation')",
           "cases": {
             "Nothing": {
@@ -345,7 +345,7 @@ ${told_actions},
               "actions": {
                 "HTTP_-_Record_nothing_to_tell": {
                   "type": "Http",
-                  "description": "Nothing the ticket shows has changed, which is recorded so the run has an end in the incident table.",
+                  "description": "Nothing the ticket shows has changed, which is recorded so the run has an end in the incident table. The row carries the time it is written, like every row that ends a run, so it reads as later than the dispatcher's hand-off that led to it.",
                   "inputs": {
                     "method": "POST",
                     "uri": "@parameters('logs_ingestion_uri')",
@@ -353,7 +353,7 @@ ${told_actions},
                       "Content-Type": "application/json"
                     },
                     "body": [
-                      "@setProperty(setProperty(outputs('Compose_-_Row'), 'Stage', 'skipped'), 'Detail', 'Nothing changed that the ticket shows')"
+                      "@setProperty(setProperty(setProperty(outputs('Compose_-_Row'), 'Stage', 'skipped'), 'Detail', 'Nothing changed that the ticket shows'), 'TimeGenerated', utcNow())"
                     ],
                     "authentication": {
                       "type": "ManagedServiceIdentity",
@@ -503,7 +503,7 @@ ${told_actions},
                           "Content-Type": "application/json"
                         },
                         "body": [
-                          "@setProperty(setProperty(outputs('Compose_-_Row'), 'Stage', 'failed'), 'Detail', concat('The ledger names the ticket system ', coalesce(outputs('Compose_-_Ledger_row')?['TicketSystem'], ''), ', which this deployment has no ticket Logic App for'))"
+                          "@setProperty(setProperty(setProperty(outputs('Compose_-_Row'), 'Stage', 'failed'), 'Detail', concat('The ledger names the ticket system ', coalesce(outputs('Compose_-_Ledger_row')?['TicketSystem'], ''), ', which this deployment has no ticket Logic App for')), 'TimeGenerated', utcNow())"
                         ],
                         "authentication": {
                           "type": "ManagedServiceIdentity",
@@ -564,6 +564,53 @@ ${told_actions},
                     "inputs": "@if(empty(coalesce(variables('answer')?['ticketId'], '')), setProperty(setProperty(setProperty(json('{}'), 'TicketId', outputs('Compose_-_Ledger_row')?['TicketId']), 'TicketNumber', outputs('Compose_-_Ledger_row')?['TicketNumber']), 'TicketUrl', outputs('Compose_-_Ledger_row')?['TicketUrl']), setProperty(setProperty(setProperty(json('{}'), 'TicketId', variables('answer')?['ticketId']), 'TicketNumber', coalesce(variables('answer')?['ticketNumber'], '')), 'TicketUrl', coalesce(variables('answer')?['ticketUrl'], '')))",
                     "runAfter": {}
                   },
+                  "Condition_-_Carried_on_in_another_ticket": {
+                    "type": "If",
+                    "description": "A reopen the ticket system could not make on the old ticket is carried on in a new one, and the comment on the incident still names the old. The incident is told before the ledger takes the new ticket: a run that fails here asks the ticket system again next time, is answered with the same new ticket and writes the comment then, where a ledger that already named the new ticket would leave nothing to ask, and the incident naming the old ticket for good.",
+                    "expression": {
+                      "and": [
+                        {
+                          "not": {
+                            "equals": [
+                              "@coalesce(outputs('Compose_-_Ticket_now')?['TicketId'], '')",
+                              "@coalesce(outputs('Compose_-_Ledger_row')?['TicketId'], '')"
+                            ]
+                          }
+                        }
+                      ]
+                    },
+                    "actions": {
+                      "HTTP_-_Comment_new_ticket_on_incident": {
+                        "type": "Http",
+                        "description": "Tells the analyst, on the incident itself, which ticket carries it now and which it carries on from, in the words the responder's comment uses, so whoever reads the latest of them has the ticket to work. It is a new comment, not the first one rewritten: the Microsoft Defender portal does not show an edit made to a comment through the API. If the ledger write after it is lost, the next run adds the comment again, which repeats it but never leaves the incident naming a closed ticket.",
+                        "inputs": {
+                          "method": "PUT",
+                          "uri": "https://management.azure.com@{triggerBody()?['incidentArmId']}/comments/@{guid()}",
+                          "queries": {
+                            "api-version": "@parameters('sentinel_api_version')"
+                          },
+                          "body": {
+                            "properties": {
+                              "message": "Ticket @{outputs('Compose_-_Ticket_now')?['TicketNumber']} (@{outputs('Compose_-_Ledger_row')?['TicketSystem']}) holds this incident: @{outputs('Compose_-_Ticket_now')?['TicketUrl']}. Correlation id: @{triggerBody()?['correlationId']}. It carries on from @{coalesce(outputs('Compose_-_Ledger_row')?['TicketNumber'], 'an earlier ticket')}, which could not be reopened."
+                            }
+                          },
+                          "authentication": {
+                            "type": "ManagedServiceIdentity",
+                            "audience": "https://management.azure.com/"
+                          }
+                        },
+                        "runAfter": {}
+                      }
+                    },
+                    "else": {
+                      "actions": {}
+                    },
+                    "runAfter": {
+                      "Compose_-_Ticket_now": [
+                        "Succeeded"
+                      ]
+                    }
+                  },
                   "HTTP_-_Record_sync_on_ledger": {
                     "type": "Http",
                     "description": "Writes what the ticket has now been told to the ledger row, once the ticket system has answered that the change landed: the ticket that carries the incident, the values it shows, and the keys of every alert and entity on the incident, the incident's own first and then those told before, at most ${told_limit} of each. A close keeps the lists as they were: a ticket is closed with its resolution alone, so the alerts and entities that arrived were not told, and are named the next time the ticket is told anything. A row that kept no lists is given them all the same, without anything named. If this write is lost the ticket is told again next time, which repeats a note but never loses a close, an alert or an entity.",
@@ -597,7 +644,7 @@ ${told_actions},
                       }
                     },
                     "runAfter": {
-                      "Compose_-_Ticket_now": [
+                      "Condition_-_Carried_on_in_another_ticket": [
                         "Succeeded"
                       ]
                     }

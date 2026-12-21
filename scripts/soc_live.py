@@ -79,7 +79,8 @@ CLASSIFICATIONS = {
 FINAL = {"Succeeded", "Failed", "Cancelled", "Skipped", "TimedOut", "Aborted", "Faulted", "Ignored"}
 BROKEN = {"Failed", "Cancelled", "TimedOut", "Aborted", "Faulted"}
 
-# The comment a responder leaves once the ticket is open.
+# The comment a responder leaves once the ticket is open, and sync when another ticket carries the
+# incident on.
 TICKET_COMMENT = re.compile(
     r"^Ticket (?P<number>\S+) \((?P<system>[^)]+)\) holds this incident: (?P<url>\S+)\. Correlation id: "
 )
@@ -424,8 +425,9 @@ def classification_reason(classification, reason):
 
 
 def ticket_from(comments):
-    """The ticket a responder's comment names, or None."""
-    for comment in comments:
+    """The ticket the latest comment to name one names, or None. A responder names the ticket it
+    raised, and sync names the one an incident was carried on in, in a later comment."""
+    for comment in reversed(comments):
         match = TICKET_COMMENT.match(comment["message"])
         if match:
             return match.groupdict()

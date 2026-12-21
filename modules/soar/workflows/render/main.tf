@@ -129,6 +129,8 @@ module "workflows" {
     lookback_days    = 7
     grace_minutes    = 20
     batch_size       = 20
+
+    retry_cap_minutes = 240
   }
 
   watch = {

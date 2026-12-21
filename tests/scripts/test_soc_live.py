@@ -550,6 +550,11 @@ class ReadTests(unittest.TestCase):
         found = soc_live.ticket_from([{"time": "", "message": "Looked at it."}, {"time": "", "message": TICKET.format(name="x")}])
         self.assertEqual(found, {"number": "SIR0010001", "system": "servicenow", "url": "https://example.service-now.com/nav_to.do?x=1"})
 
+    def test_the_latest_ticket_comment_is_the_one_read(self):
+        carried = "Ticket SIR0010002 (servicenow) holds this incident: https://example.service-now.com/nav_to.do?x=2. Correlation id: x. It carries on from SIR0010001, which could not be reopened."
+        found = soc_live.ticket_from([{"time": "1", "message": TICKET.format(name="x")}, {"time": "2", "message": carried}, {"time": "3", "message": "Looked at it."}])
+        self.assertEqual(found, {"number": "SIR0010002", "system": "servicenow", "url": "https://example.service-now.com/nav_to.do?x=2"})
+
     def test_the_rows_query_takes_only_a_correlation_id(self):
         sentinel = soc_live.Sentinel(FakeAzure(), soc_live.Estate("dev", {"short": "ldo", "loc": "uks"}))
         with self.assertRaises(soc_live.Failed):

@@ -194,13 +194,23 @@ run "a_tenant_without_unified_actions_stops_the_plan" {
 }
 
 # A timer with no start time fires as its workflow is created, before the workflow's identity holds
-# a role. The sweep's first run waits one interval from the plan, and the plan already shows when.
-run "the_sweep_first_runs_one_interval_after_it_is_deployed" {
+# a role. The sweep's first run waits one interval from the plan, and never less than half an hour:
+# the apply takes minutes and Azure can take ten more to honour a new role. The plan already shows
+# when.
+run "the_sweep_first_runs_no_sooner_than_half_an_hour_after_it_is_deployed" {
   command = plan
 
   assert {
-    condition     = jsondecode(module.definitions.workflows["logic-ldo-uks-default-sweep"].definition).triggers.Recurrence.recurrence.startTime == timeadd(plantimestamp(), "15m")
-    error_message = "The sweep's timer should start one interval (15 minutes by default) after the plan, and the plan should know when."
+    condition     = jsondecode(module.definitions.workflows["logic-ldo-uks-default-sweep"].definition).triggers.Recurrence.recurrence.startTime == timeadd(plantimestamp(), "30m")
+    error_message = "The sweep's timer should start half an hour after the plan when its interval (15 minutes by default) is shorter than that, and the plan should know when."
+  }
+
+  assert {
+    condition = alltrue([
+      for line in ["let Lookback = 7d;", "let Grace = 20m;", "let Batch = 20;", "let RetryCap = 240m;"] :
+      strcontains(module.definitions.workflows["logic-ldo-uks-default-sweep"].parameters.query.value, line)
+    ])
+    error_message = "The sweep's query should carry the defaults: 7 days back, 20 minutes' grace, 20 a run, and waits of up to 4 hours between tries of one incident."
   }
 
   assert {
@@ -232,15 +242,48 @@ run "the_sweep_must_leave_a_run_in_progress_alone" {
   expect_failures = [var.sweep]
 }
 
+run "a_sweep_with_a_longer_interval_first_runs_one_interval_after_it_is_deployed" {
+  command = plan
+
+  variables {
+    sweep = {
+      interval_minutes  = 45
+      retry_cap_minutes = 60
+    }
+  }
+
+  assert {
+    condition     = jsondecode(module.definitions.workflows["logic-ldo-uks-default-sweep"].definition).triggers.Recurrence.recurrence.startTime == timeadd(plantimestamp(), "45m")
+    error_message = "A sweep that runs less often than every half hour should first run one interval after the plan."
+  }
+
+  assert {
+    condition     = strcontains(module.definitions.workflows["logic-ldo-uks-default-sweep"].parameters.query.value, "let RetryCap = 60m;")
+    error_message = "The sweep's query should take the longest wait between tries it is given."
+  }
+}
+
+# The sweep's first wait after a try that changed nothing is its grace, and the waits only grow from
+# there, so a longest wait shorter than the grace would mean nothing.
+run "the_sweeps_longest_wait_is_no_shorter_than_its_first" {
+  command = plan
+
+  variables {
+    sweep = { retry_cap_minutes = 10 }
+  }
+
+  expect_failures = [var.sweep]
+}
+
 # Watch follows each new ticket for its first hour or so, running its incident through the
 # dispatcher again so sync can name what arrived since. It is timed like the sweep, and its query
 # keeps time with its timer.
-run "watch_first_runs_one_interval_after_it_is_deployed" {
+run "watch_first_runs_no_sooner_than_half_an_hour_after_it_is_deployed" {
   command = plan
 
   assert {
-    condition     = jsondecode(module.definitions.workflows["logic-ldo-uks-default-watch"].definition).triggers.Recurrence.recurrence.startTime == timeadd(plantimestamp(), "5m")
-    error_message = "Watch's timer should start one interval (5 minutes by default) after the plan, and the plan should know when."
+    condition     = jsondecode(module.definitions.workflows["logic-ldo-uks-default-watch"].definition).triggers.Recurrence.recurrence.startTime == timeadd(plantimestamp(), "30m")
+    error_message = "Watch's timer should start half an hour after the plan when its interval (5 minutes by default) is shorter than that, and the plan should know when."
   }
 
   assert {
@@ -253,7 +296,7 @@ run "watch_first_runs_one_interval_after_it_is_deployed" {
       for line in [
         "let Offsets = dynamic([5, 15, 35, 75]);",
         "let Interval = 5m;",
-        "let Anchor = datetime(${timeadd(plantimestamp(), "150s")});",
+        "let Anchor = datetime(${timeadd(plantimestamp(), "1650s")});",
         "let Lookback = 140m;",
       ] : strcontains(module.definitions.workflows["logic-ldo-uks-default-watch"].parameters.query.value, line)
     ])

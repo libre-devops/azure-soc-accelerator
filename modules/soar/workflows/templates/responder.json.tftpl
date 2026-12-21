@@ -70,7 +70,7 @@
       },
       "operationOptions": "EnableSchemaValidation",
       "correlation": {
-        "clientTrackingId": "@{triggerBody()?['correlationId']}"
+        "clientTrackingId": "@{coalesce(triggerBody()?['correlationId'], 'refused-at-the-trigger')}"
       }
     }
   },
@@ -405,9 +405,53 @@ ${told_actions},
                     ]
                   },
                   "actions": {
+                    "HTTP_-_Comment_on_incident": {
+                      "type": "Http",
+                      "description": "Tells the analyst, on the incident itself, which ticket was raised and where it is. The comment's id is made from the incident's own, so a run that records the ticket a second time, after one that failed part way, rewrites this comment with the same words instead of adding another.",
+                      "inputs": {
+                        "method": "PUT",
+                        "uri": "https://management.azure.com@{triggerBody()?['incidentArmId']}/comments/@{concat('${ticket_comment_prefix}', substring(coalesce(triggerBody()?['correlationId'], '00000000-0000-0000-0000-000000000000'), 8))}",
+                        "queries": {
+                          "api-version": "@parameters('sentinel_api_version')"
+                        },
+                        "body": {
+                          "properties": {
+                            "message": "Ticket @{body('Workflow_-_Open_ticket')?['ticketNumber']} (@{body('Workflow_-_Open_ticket')?['ticketSystem']}) holds this incident: @{body('Workflow_-_Open_ticket')?['ticketUrl']}. Correlation id: @{triggerBody()?['correlationId']}."
+                          }
+                        },
+                        "authentication": {
+                          "type": "ManagedServiceIdentity",
+                          "audience": "https://management.azure.com/"
+                        }
+                      },
+                      "runAfter": {}
+                    },
+                    "HTTP_-_Record_opened": {
+                      "type": "Http",
+                      "description": "The opened row: the incident has a ticket. It says so when the ticket already existed, and when the product section could not be built. A run that records the ticket a second time writes a second opened row, which every reader of the table takes as the one ticket it is.",
+                      "inputs": {
+                        "method": "POST",
+                        "uri": "@parameters('logs_ingestion_uri')",
+                        "headers": {
+                          "Content-Type": "application/json"
+                        },
+                        "body": [
+                          "@setProperty(setProperty(setProperty(setProperty(setProperty(setProperty(outputs('Compose_-_Row'), 'TicketSystem', body('Workflow_-_Open_ticket')?['ticketSystem']), 'TicketId', body('Workflow_-_Open_ticket')?['ticketId']), 'TicketNumber', body('Workflow_-_Open_ticket')?['ticketNumber']), 'TicketUrl', coalesce(body('Workflow_-_Open_ticket')?['ticketUrl'], '')), 'Detail', concat(if(equals(body('Workflow_-_Open_ticket')?['created'], false), 'The ticket already existed for this correlation id. ', ''), if(equals(actions('Scope_-_Enrich')?['status'], 'Succeeded'), '', 'The product section could not be built.'))), 'TimeGenerated', utcNow())"
+                        ],
+                        "authentication": {
+                          "type": "ManagedServiceIdentity",
+                          "audience": "https://monitor.azure.com"
+                        }
+                      },
+                      "runAfter": {
+                        "HTTP_-_Comment_on_incident": [
+                          "Succeeded"
+                        ]
+                      }
+                    },
                     "HTTP_-_Record_ticket_on_ledger": {
                       "type": "Http",
-                      "description": "Writes the ticket to the ledger row and marks it open, with the incident's status, severity, owner and alert count as the ticket was told them, and the keys of every alert and entity in the payload the ticket was raised from (at most ${told_limit} of each), so sync can see later what changed and names only the alerts and entities that came after; and the destination the ticket was raised in, so sync tells the ticket there and nowhere else: a ticket is found only in the place it was raised. If-Match carries the row version this run confirmed as its own, so a run that has been overtaken cannot overwrite the row.",
+                      "description": "Writes the ticket to the ledger row and marks it open, with the incident's status, severity, owner and alert count as the ticket was told them, and the keys of every alert and entity in the payload the ticket was raised from (at most ${told_limit} of each), so sync can see later what changed and names only the alerts and entities that came after; and the destination the ticket was raised in, so sync tells the ticket there and nowhere else: a ticket is found only in the place it was raised. If-Match carries the row version this run confirmed as its own, so a run that has been overtaken cannot overwrite the row. It is the last thing recorded. Once the ledger says open, every later run goes to sync and none comes back here, so a comment or an opened row still missing then would stay missing: the incident would read as having no ticket for good. Written last, a run that fails before it leaves the claim to go quiet, and the run that takes it over finds the ticket by its correlation id and records all three again.",
                       "inputs": {
                         "method": "PATCH",
                         "uri": "@{parameters('ledger_table_url')}(PartitionKey='@{triggerBody()?['workspaceId']}',RowKey='@{triggerBody()?['correlationId']}')",
@@ -439,52 +483,8 @@ ${told_actions},
                           "audience": "https://storage.azure.com/"
                         }
                       },
-                      "runAfter": {}
-                    },
-                    "HTTP_-_Comment_on_incident": {
-                      "type": "Http",
-                      "description": "Tells the analyst, on the incident itself, which ticket was raised and where it is.",
-                      "inputs": {
-                        "method": "PUT",
-                        "uri": "https://management.azure.com@{triggerBody()?['incidentArmId']}/comments/@{guid()}",
-                        "queries": {
-                          "api-version": "@parameters('sentinel_api_version')"
-                        },
-                        "body": {
-                          "properties": {
-                            "message": "Ticket @{body('Workflow_-_Open_ticket')?['ticketNumber']} (@{body('Workflow_-_Open_ticket')?['ticketSystem']}) holds this incident: @{body('Workflow_-_Open_ticket')?['ticketUrl']}. Correlation id: @{triggerBody()?['correlationId']}."
-                          }
-                        },
-                        "authentication": {
-                          "type": "ManagedServiceIdentity",
-                          "audience": "https://management.azure.com/"
-                        }
-                      },
                       "runAfter": {
-                        "HTTP_-_Record_ticket_on_ledger": [
-                          "Succeeded"
-                        ]
-                      }
-                    },
-                    "HTTP_-_Record_opened": {
-                      "type": "Http",
-                      "description": "The opened row: the incident has a ticket. It says so when the ticket already existed, and when the product section could not be built.",
-                      "inputs": {
-                        "method": "POST",
-                        "uri": "@parameters('logs_ingestion_uri')",
-                        "headers": {
-                          "Content-Type": "application/json"
-                        },
-                        "body": [
-                          "@setProperty(setProperty(setProperty(setProperty(setProperty(setProperty(outputs('Compose_-_Row'), 'TicketSystem', body('Workflow_-_Open_ticket')?['ticketSystem']), 'TicketId', body('Workflow_-_Open_ticket')?['ticketId']), 'TicketNumber', body('Workflow_-_Open_ticket')?['ticketNumber']), 'TicketUrl', coalesce(body('Workflow_-_Open_ticket')?['ticketUrl'], '')), 'Detail', concat(if(equals(body('Workflow_-_Open_ticket')?['created'], false), 'The ticket already existed for this correlation id. ', ''), if(equals(actions('Scope_-_Enrich')?['status'], 'Succeeded'), '', 'The product section could not be built.'))), 'TimeGenerated', utcNow())"
-                        ],
-                        "authentication": {
-                          "type": "ManagedServiceIdentity",
-                          "audience": "https://monitor.azure.com"
-                        }
-                      },
-                      "runAfter": {
-                        "HTTP_-_Comment_on_incident": [
+                        "HTTP_-_Record_opened": [
                           "Succeeded"
                         ]
                       }
@@ -524,7 +524,7 @@ ${told_actions},
                       "Content-Type": "application/json"
                     },
                     "body": [
-                      "@setProperty(setProperty(outputs('Compose_-_Row'), 'Stage', 'duplicate'), 'Detail', concat('The incident was taken over before this run could take it. The ledger row is held by run ', coalesce(outputs('Compose_-_Ledger_row')?['ClaimedBy'], 'unknown')))"
+                      "@setProperty(setProperty(setProperty(outputs('Compose_-_Row'), 'Stage', 'duplicate'), 'Detail', concat('The incident was taken over before this run could take it. The ledger row is held by run ', coalesce(outputs('Compose_-_Ledger_row')?['ClaimedBy'], 'unknown'))), 'TimeGenerated', utcNow())"
                     ],
                     "authentication": {
                       "type": "ManagedServiceIdentity",

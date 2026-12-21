@@ -136,6 +136,7 @@ class Run:
 
     def __init__(self, steps, verdict):
         self.steps = {step["action"].split("/")[-1]: step for step in steps}
+        self.listed = steps
         self.verdict = verdict
 
     @staticmethod
@@ -162,6 +163,10 @@ class Run:
     def body(self, name):
         sent = self.sent(name)
         return sent.get("body") if isinstance(sent, dict) else sent
+
+    def each(self, name):
+        """What an action was given every time it ran: once for each turn of a loop."""
+        return [self._value(step["inputs"]) for step in self.listed if step["action"].split("/")[-1] == name]
 
 
 SCENARIOS = []
@@ -519,7 +524,33 @@ scenario("identity: takes the incident, raises the ticket and records it", "resp
     ("opened row", lambda run: same({key: run.body("HTTP_-_Record_opened")[0][key] for key in ("Stage", "Decision", "Responder", "TicketSystem", "TicketNumber", "Detail")},
         {"Stage": "opened", "Decision": "open", "Responder": "identity", "TicketSystem": "servicenow", "TicketNumber": "SIR0010042", "Detail": ""})),
     ("comment", lambda run: starts(run.body("HTTP_-_Comment_on_incident")["properties"]["message"], "Ticket SIR0010042 (servicenow) holds this incident: https://example.service-now.com/")),
+    ("the comment takes its id from the incident's, so recording the ticket a second time rewrites it", lambda run: same(run.sent("HTTP_-_Comment_on_incident")["uri"].rsplit("/comments/", 1)[1], "000000c1" + CID[8:])),
+    ("on the incident", lambda run: same(run.sent("HTTP_-_Comment_on_incident")["uri"].rsplit("/comments/", 1)[0], f"https://management.azure.com{ARM}")),
+    ("the comment is recorded first, the opened row next and the ledger last: a run that fails part way leaves the ledger saying no ticket is open, so the next run records all three again",
+        lambda run: same(waits_for("responder-identity", "HTTP_-_Comment_on_incident", "HTTP_-_Record_opened", "HTTP_-_Record_ticket_on_ledger"), [[], ["HTTP_-_Comment_on_incident"], ["HTTP_-_Record_opened"]])),
 ])
+
+scenario("the comment cannot be written (403): the ledger is not marked open, so the next run finds the ticket and records it again", "responder-identity", ENVELOPE,
+    {**RAISED, "HTTP_-_Comment_on_incident": refused(403, {"error": {"code": "AuthorizationFailed"}}), **EXIT}, "Failed", [
+    ("the ticket was opened", lambda run: same(run.status("Workflow_-_Open_ticket"), "Succeeded")),
+    ("no opened row", lambda run: idle(run, "HTTP_-_Record_opened")),
+    ("the ledger is not marked open", lambda run: idle(run, "HTTP_-_Record_ticket_on_ledger")),
+    ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "HTTP_-_Comment_on_incident failed (403): ")),
+], exit=True)
+
+scenario("the opened row cannot be written (503): the ledger is not marked open", "responder-identity", ENVELOPE,
+    {**RAISED, "HTTP_-_Record_opened": refused(503, {"error": {"code": "ServiceUnavailable"}}), **EXIT}, "Failed", [
+    ("the comment was written", lambda run: same(run.status("HTTP_-_Comment_on_incident"), "Succeeded")),
+    ("the ledger is not marked open", lambda run: idle(run, "HTTP_-_Record_ticket_on_ledger")),
+    ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "HTTP_-_Record_opened failed (503): ")),
+], exit=True)
+
+scenario("the ledger write is refused (412, the run was overtaken): the run fails with the comment and the row already written", "responder-identity", ENVELOPE,
+    {**RAISED, "HTTP_-_Record_ticket_on_ledger": refused(412, {"odata.error": {"code": "UpdateConditionNotSatisfied"}}), **EXIT}, "Failed", [
+    ("the comment was written", lambda run: same(run.status("HTTP_-_Comment_on_incident"), "Succeeded")),
+    ("the opened row was written", lambda run: same(run.status("HTTP_-_Record_opened"), "Succeeded")),
+    ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "HTTP_-_Record_ticket_on_ledger failed (412): ")),
+], exit=True)
 
 scenario("default: every entity by kind, and web addresses made safe to read", "responder-default", ENVELOPE, RAISED, "Succeeded", [
     ("sections", lambda run: same(sections(run)[:-1], [("Entities", ["Account: alex", "Ip: 203.0.113.7", "Host: pc01"]), ("URLs (made safe)", ["hxxp://bad[.]example[.]net/login"])])),
@@ -1240,6 +1271,7 @@ scenario("status and owner changed: one note that lists both", "sync", changed(s
     ("ledger", lambda run: same({key: run.body("HTTP_-_Record_sync_on_ledger")[key] for key in ("State", "SyncedStatus", "SyncedOwner")}, {"State": "open", "SyncedStatus": "Active", "SyncedOwner": "sam@example.com"})),
     ("row", lambda run: same({key: run.body("HTTP_-_Record_synced")[0][key] for key in ("Stage", "Detail", "TicketNumber", "Status")},
         {"Stage": "noted", "Detail": "Status: New to Active; Owner: nobody to sam@example.com", "TicketNumber": "SIR0010042", "Status": "Active"})),
+    ("the same ticket carries the incident, so nothing is written to the incident", lambda run: idle(run, "HTTP_-_Comment_new_ticket_on_incident")),
 ])
 
 scenario("the incident was closed: the ticket is closed with the classification", "sync",
@@ -1249,6 +1281,7 @@ scenario("the incident was closed: the ticket is closed with the classification"
         ("close", "The incident was closed. Classification: TruePositive. Reason: SuspiciousActivity. Comment: Confirmed with the user."))),
     ("ledger", lambda run: same(run.body("HTTP_-_Record_sync_on_ledger")["State"], "closed")),
     ("row", lambda run: same(run.body("HTTP_-_Record_synced")[0]["Stage"], "closed")),
+    ("nothing is written to the incident", lambda run: idle(run, "HTTP_-_Comment_new_ticket_on_incident")),
 ])
 
 scenario("a closing comment that already ends a sentence keeps its own full stop", "sync",
@@ -1281,17 +1314,32 @@ scenario("the incident was reopened: the ticket is reopened", "sync", changed(st
     ("request", lambda run: same((run.gave("Compose_-_Request")["operation"], run.gave("Compose_-_Request")["note"]), ("reopen", "The incident was reopened.\n- Status: Closed to Active"))),
     ("ledger", lambda run: same(run.body("HTTP_-_Record_sync_on_ledger")["State"], "open")),
     ("row", lambda run: same((run.body("HTTP_-_Record_synced")[0]["Stage"], run.body("HTTP_-_Record_synced")[0]["Detail"]), ("noted", "Reopened. Status: Closed to Active"))),
+    ("the ticket itself was reopened, so the incident's comment still names the right one", lambda run: idle(run, "HTTP_-_Comment_new_ticket_on_incident")),
 ])
 
 CARRIED_ON = {"ticketSystem": "servicenow", "ticketId": "a1b2", "ticketNumber": "SIR0010050", "ticketUrl": f"{LINK}a1b2", "state": "open", "created": True, "continues": "SIR0010042"}
 
-scenario("the incident was reopened and its ticket could not be: the ticket that carries it on is recorded", "sync", changed(status="Active"),
-    {"HTTP_-_Read_ledger_row": rows(row(**{**LEDGER, "State": "closed", "SyncedStatus": "Closed"})), **TOLD, "Workflow_-_Ticket_servicenow": ok(200, CARRIED_ON)}, "Succeeded", [
+scenario("the incident was reopened and its ticket could not be: the ticket that carries it on is recorded, and named on the incident", "sync", changed(status="Active"),
+    {"HTTP_-_Read_ledger_row": rows(row(**{**LEDGER, "State": "closed", "SyncedStatus": "Closed"})), **TOLD, "Workflow_-_Ticket_servicenow": ok(200, CARRIED_ON), "HTTP_-_Comment_new_ticket_on_incident": ok(201)}, "Succeeded", [
+    ("the incident is told which ticket carries it now, in the words the responder's comment uses, and which it carries on from", lambda run: same(run.body("HTTP_-_Comment_new_ticket_on_incident")["properties"]["message"],
+        f"Ticket SIR0010050 (servicenow) holds this incident: {LINK}a1b2. Correlation id: {CID}. It carries on from SIR0010042, which could not be reopened.")),
+    ("as a new comment on the incident", lambda run: starts(run.sent("HTTP_-_Comment_new_ticket_on_incident")["uri"], f"https://management.azure.com{ARM}/comments/")),
+    ("as sync's own identity", lambda run: same(run.sent("HTTP_-_Comment_new_ticket_on_incident")["authentication"], {"type": "ManagedServiceIdentity", "audience": "https://management.azure.com/"})),
+    ("the incident is told before the ledger takes the new ticket, so a run that fails between the two is asked again and tells it then",
+        lambda run: same(waits_for("sync", "Condition_-_Carried_on_in_another_ticket", "HTTP_-_Record_sync_on_ledger", "HTTP_-_Record_synced"), [["Compose_-_Ticket_now"], ["Condition_-_Carried_on_in_another_ticket"], ["HTTP_-_Record_sync_on_ledger"]])),
     ("ledger", lambda run: same({key: run.body("HTTP_-_Record_sync_on_ledger")[key] for key in ("State", "TicketId", "TicketNumber", "TicketUrl")},
         {"State": "open", "TicketId": "a1b2", "TicketNumber": "SIR0010050", "TicketUrl": f"{LINK}a1b2"})),
     ("row", lambda run: same({key: run.body("HTTP_-_Record_synced")[0][key] for key in ("Stage", "Detail", "TicketId", "TicketNumber")},
         {"Stage": "noted", "Detail": "Reopened. SIR0010050 continues SIR0010042, which could not be reopened. Status: Closed to Active", "TicketId": "a1b2", "TicketNumber": "SIR0010050"})),
 ])
+
+scenario("the incident cannot be told which ticket carries it on (403): the ledger keeps the old ticket, so the next run asks again and tells it then", "sync", changed(status="Active"),
+    {"HTTP_-_Read_ledger_row": rows(row(**{**LEDGER, "State": "closed", "SyncedStatus": "Closed"})), **TOLD, "Workflow_-_Ticket_servicenow": ok(200, CARRIED_ON),
+     "HTTP_-_Comment_new_ticket_on_incident": refused(403, {"error": {"code": "AuthorizationFailed"}}), **EXIT}, "Failed", [
+    ("the ledger is left as it was", lambda run: idle(run, "HTTP_-_Record_sync_on_ledger")),
+    ("no row says the ticket was told", lambda run: idle(run, "HTTP_-_Record_synced")),
+    ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "HTTP_-_Comment_new_ticket_on_incident failed (403): ")),
+], exit=True)
 
 scenario("a close the ticket system answers open: nothing is recorded, a failed row, and the run fails", "sync", changed(status="Closed", classification="TruePositive"),
     {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), **TOLD, **EXIT}, "Failed", [
@@ -1529,6 +1577,18 @@ scenario("two incidents found (each value sent as text): both are driven and rec
          ("redriven", "00000008-0000-0000-0000-000000000000", 8, "7008", "The incident's status is Closed and its ticket was last told Active")])),
     ("the playbook run is asked of the incident", lambda run: same(run.sent("HTTP_-_Run_dispatcher")["uri"].split("/providers/Microsoft.SecurityInsights/")[1].split("?")[0], "incidents/00000008-0000-0000-0000-000000000000/runPlaybook")),
     ("the playbook is the dispatcher", lambda run: same(run.body("HTTP_-_Run_dispatcher")["logicAppsResourceId"].rsplit("/", 1)[1], "logic-ldo-uks-dev-dispatcher")),
+    ("each row carries the time the sweep took the incidents up, not the time it was written", lambda run: same([r["TimeGenerated"] for r in run.body("HTTP_-_Record_redriven")], [run.gave("Compose_-_Taken_up_at")] * 2)),
+    ("every try is kept, with how it ended", lambda run: same(sorted((d["value"]["incident"]["incidentNumber"], d["value"]["status"], d["value"]["code"]) for d in run.each("Append_to_array_variable_-_Drive")), [(7, "Succeeded", "204"), (8, "Succeeded", "204")])),
+    ("none was left undriven", lambda run: same((run.gave("Filter_-_Not_driven"), run.status("HTTP_-_Record_not_driven")), ([], "not reached"))),
+    ("no fault", lambda run: same((run.gave("Compose_-_Run_result"), run.status("HTTP_-_Record_failure")), ("ok", "not reached"))),
+])
+
+scenario("the query the sweep sends carries the deployment's limits, and reads the whole of the incident table", "sweep", None,
+    {"HTTP_-_Find_incidents": ok(200, {"tables": [{"rows": []}]})}, "Succeeded", [
+    ("the four limits", lambda run: same([line in run.body("HTTP_-_Find_incidents")["query"] for line in ("let Lookback = 7d;", "let Grace = 20m;", "let Batch = 20;", "let RetryCap = 240m;")], [True] * 4)),
+    ("a run that failed is a reason", lambda run: holds(run.body("HTTP_-_Find_incidents")["query"], "A run for the incident failed after its ticket was last told")),
+    ("the workspace", lambda run: starts(run.sent("HTTP_-_Find_incidents")["uri"], "https://api.loganalytics.io/v1/workspaces/")),
+    ("as the sweep's own identity", lambda run: same(run.sent("HTTP_-_Find_incidents")["authentication"], {"type": "ManagedServiceIdentity", "audience": "https://api.loganalytics.io"})),
 ])
 
 scenario("a value sent as an object is read the same way", "sweep", None,
@@ -1547,9 +1607,51 @@ scenario("the query is refused (403): a failed row and a failed run, and nothing
     ("what failed", lambda run: starts(run.body("HTTP_-_Record_failure")[0]["Detail"], "HTTP_-_Find_incidents failed (403): ")),
 ])
 
-scenario("one incident cannot be driven: the others still are, and the run fails", "sweep", None,
-    {"HTTP_-_Find_incidents": ok(200, {"tables": [{"rows": [[found(7, "x")], [found(8, "y")]]}]}), "HTTP_-_Run_dispatcher": [refused(404), ok(204)], "HTTP_-_Record_failure": ok(204)}, "Failed", [
-    ("what failed", lambda run: starts(run.body("HTTP_-_Record_failure")[0]["Detail"], "For_each_-_Incident failed")),
+scenario("an answer with an error beside its table: the run fails, and nothing is driven on part of an answer", "sweep", None,
+    {"HTTP_-_Find_incidents": ok(200, {"tables": [{"rows": [[found(7, "The incident has no ticket")]]}], "error": {"code": "PartialError", "message": "Query result was truncated"}}), "HTTP_-_Record_failure": ok(204)}, "Failed", [
+    ("nothing driven", lambda run: idle(run, "HTTP_-_Run_dispatcher")),
+    ("no redriven row", lambda run: idle(run, "HTTP_-_Record_redriven")),
+    ("the failed row says so", lambda run: starts(run.body("HTTP_-_Record_failure")[0]["Detail"], "The query answered without a whole table: ")),
+    ("and carries what the service said", lambda run: holds(run.body("HTTP_-_Record_failure")[0]["Detail"], "PartialError")),
+    ("the run's error", lambda run: same(run.sent("Terminate_-_Sweep_failed")["runError"]["code"], "SweepFailed")),
+])
+
+scenario("an answer with no table: the run fails, rather than read as nothing to do", "sweep", None,
+    {"HTTP_-_Find_incidents": ok(200, {}), "HTTP_-_Record_failure": ok(204)}, "Failed", [
+    ("nothing driven", lambda run: idle(run, "HTTP_-_Run_dispatcher")),
+    ("the failed row", lambda run: same(run.body("HTTP_-_Record_failure")[0]["Detail"], "The query answered without a whole table: no table came back")),
+])
+
+NOT_FOUND = {"error": {"code": "NotFound", "message": "Incident was not found"}}
+
+scenario("one incident cannot be driven: the others still are, it gets a failed row of its own, and the run fails", "sweep", None,
+    {"HTTP_-_Find_incidents": ok(200, {"tables": [{"rows": [[found(7, "The incident has no ticket")], [found(8, "The incident's status is Closed and its ticket was last told New (try 3)")]]}]}),
+     "HTTP_-_Run_dispatcher": [refused(404, NOT_FOUND), ok(204)], "HTTP_-_Record_redriven": ok(204), "HTTP_-_Record_not_driven": ok(204), "HTTP_-_Record_failure": ok(204)}, "Failed", [
+    ("both were tried", lambda run: same(sorted((d["value"]["incident"]["incidentNumber"], d["value"]["status"], d["value"]["code"]) for d in run.each("Append_to_array_variable_-_Drive")), [(7, "Failed", "404"), (8, "Succeeded", "204")])),
+    ("both have their redriven row, which is what paces the next try", lambda run: same([(r["Stage"], r["IncidentNumber"], r["Detail"]) for r in run.body("HTTP_-_Record_redriven")],
+        [("redriven", 7, "The incident has no ticket"), ("redriven", 8, "The incident's status is Closed and its ticket was last told New (try 3)")])),
+    ("the one that could not be driven has a failed row under its own correlation id", lambda run: same([(r["Stage"], r["CorrelationId"], r["IncidentNumber"], r["ProviderIncidentId"], r["Severity"], r["Status"], r["Workflow"]) for r in run.body("HTTP_-_Record_not_driven")],
+        [("failed", "00000007-0000-0000-0000-000000000000", 7, "7007", "High", "New", "logic-ldo-uks-dev-sweep")])),
+    ("saying what Sentinel answered", lambda run: starts(run.body("HTTP_-_Record_not_driven")[0]["Detail"], "The sweep could not run the dispatcher on the incident (404): ")),
+    ("in Sentinel's own words", lambda run: holds(run.body("HTTP_-_Record_not_driven")[0]["Detail"], "Incident was not found")),
+    ("the run's own failed row counts them and names the first", lambda run: starts(run.body("HTTP_-_Record_failure")[0]["Detail"], "1 of 2 incidents could not be run through the dispatcher. The first was incident 7 (404): ")),
+    ("that row is about no one incident", lambda run: same(run.body("HTTP_-_Record_failure")[0]["CorrelationId"], "")),
+    ("the run's error says the same", lambda run: starts(run.sent("Terminate_-_Sweep_failed")["runError"]["message"], "1 of 2 incidents could not be run through the dispatcher.")),
+])
+
+scenario("no incident can be driven: each has its rows, and the run fails", "sweep", None,
+    {"HTTP_-_Find_incidents": ok(200, {"tables": [{"rows": [[found(7, "x")], [found(8, "y")]]}]}),
+     "HTTP_-_Run_dispatcher": refused(403, {"error": {"code": "AuthorizationFailed"}}), "HTTP_-_Record_redriven": ok(204), "HTTP_-_Record_not_driven": ok(204), "HTTP_-_Record_failure": ok(204)}, "Failed", [
+    ("two redriven rows", lambda run: same(len(run.body("HTTP_-_Record_redriven")), 2)),
+    ("two failed rows", lambda run: same(sorted(r["IncidentNumber"] for r in run.body("HTTP_-_Record_not_driven")), [7, 8])),
+    ("the count", lambda run: starts(run.body("HTTP_-_Record_failure")[0]["Detail"], "2 of 2 incidents could not be run through the dispatcher.")),
+])
+
+scenario("the redriven rows cannot be written: the run fails and names the write", "sweep", None,
+    {"HTTP_-_Find_incidents": ok(200, {"tables": [{"rows": [[found(7, "x")]]}]}), "HTTP_-_Run_dispatcher": ok(204),
+     "HTTP_-_Record_redriven": refused(503, {"error": {"code": "ServiceUnavailable"}}), "HTTP_-_Record_failure": ok(204)}, "Failed", [
+    ("the incident was still driven", lambda run: same(run.status("HTTP_-_Run_dispatcher"), "Succeeded")),
+    ("what failed", lambda run: starts(run.body("HTTP_-_Record_failure")[0]["Detail"], "Condition_-_Anything_driven failed")),
 ])
 
 # Watch -------------------------------------------------------------------------------------------
@@ -1672,6 +1774,24 @@ def alert(condition="Fired", destination=None, context=None, **essentials):
     if context is not None:
         changed["data"]["alertContext"] = context
     return changed
+
+
+def waits_for(workflow, *names):
+    """The steps each named step runs after, in the rendered definition. A run in which every step
+    succeeds cannot show which came first, and a step in the wrong place only shows when one fails."""
+    found = {}
+
+    def walk(actions):
+        for name, action in actions.items():
+            found[name] = sorted(action.get("runAfter", {}))
+            walk(action.get("actions", {}))
+            walk(action.get("else", {}).get("actions", {}))
+            walk(action.get("default", {}).get("actions", {}))
+            for case in action.get("cases", {}).values():
+                walk(case.get("actions", {}))
+
+    walk(json.loads((DEFINITIONS / f"{PREFIX}{workflow}.json").read_text(encoding="utf-8"))["actions"])
+    return [found[name] for name in names]
 
 
 def kinds(workflow):

@@ -375,18 +375,24 @@ variable "sweep" {
     drives them through the dispatcher again.
       enabled           Whether the timer runs.
       interval_minutes  How often it runs. The first run is one interval after the sweep is first
-                        deployed, once its identity holds its roles.
-      lookback_days     How far back it reads incidents.
+                        deployed, and never sooner than half an hour after, so its identity holds
+                        its roles by then.
+      lookback_days     How far back it reads incidents, and how long it goes on trying one that
+                        stays out of step.
       grace_minutes     How long an incident may sit after its last change before the sweep drives it.
                         Keep it longer than claim_stale_minutes, so a run in progress is left alone.
       batch_size        The most incidents one sweep drives.
+      retry_cap_minutes The longest it waits between two tries of one incident. After a try that
+                        changes nothing it waits grace_minutes, then twice that, doubling up to
+                        this.
   EOT
   type = object({
-    enabled          = optional(bool, true)
-    interval_minutes = optional(number, 15)
-    lookback_days    = optional(number, 7)
-    grace_minutes    = optional(number, 20)
-    batch_size       = optional(number, 20)
+    enabled           = optional(bool, true)
+    interval_minutes  = optional(number, 15)
+    lookback_days     = optional(number, 7)
+    grace_minutes     = optional(number, 20)
+    batch_size        = optional(number, 20)
+    retry_cap_minutes = optional(number, 240)
   })
   default  = {}
   nullable = false
@@ -399,6 +405,11 @@ variable "sweep" {
   validation {
     condition     = var.sweep.grace_minutes > var.claim_stale_minutes
     error_message = "sweep.grace_minutes must be longer than claim_stale_minutes, so the sweep leaves a run in progress alone."
+  }
+
+  validation {
+    condition     = var.sweep.retry_cap_minutes >= var.sweep.grace_minutes && var.sweep.retry_cap_minutes <= 1440
+    error_message = "sweep.retry_cap_minutes must be at least sweep.grace_minutes, the first wait, and no more than 1440, a day."
   }
 }
 
@@ -558,7 +569,8 @@ variable "watch" {
     arrived since it was last told.
       enabled           Whether the timer runs.
       interval_minutes  How often it runs. The first run is one interval after watch is first
-                        deployed, once its identity holds its roles. Each run looks at the tickets
+                        deployed, and never sooner than half an hour after, so its identity holds
+                        its roles by then. Each run looks at the tickets
                         that opened within one interval of each offset, so a shorter interval
                         follows the offsets more closely and costs more runs.
       offsets_minutes   How long after a ticket opened, in minutes, its incident is run through

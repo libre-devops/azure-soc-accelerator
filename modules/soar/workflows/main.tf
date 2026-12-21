@@ -75,6 +75,12 @@ locals {
   # well inside the 64 KiB (32,768 characters) a table property holds.
   told_fragment = "${path.module}/templates/fragments/alerts-and-entities.json.tftpl"
   told_limit    = 200
+
+  # The comment a responder leaves on an incident to name its ticket takes its id from the
+  # incident's own, with these eight characters in place of the first eight, as each workflow's
+  # failure comment does with a prefix of its own (000000f1 to f3). Recording the ticket a second
+  # time then rewrites that comment instead of adding another.
+  ticket_comment_prefix = "000000c1"
 }
 
 # Dispatcher --------------------------------------------------------------------------------------
@@ -116,6 +122,8 @@ locals {
       ticket_workflow_id = local.ids.tickets[local.responder_systems[k]]
       told_actions       = templatefile(local.told_fragment, { run_after = "Filter_-_Sections_with_lines" })
       told_limit         = local.told_limit
+
+      ticket_comment_prefix = local.ticket_comment_prefix
     }
   }
   responder_calls = {
@@ -259,13 +267,14 @@ locals {
 # Sweep -------------------------------------------------------------------------------------------
 
 locals {
-  # The query file runs as it stands, with its own defaults in three let lines. Those lines are
+  # The query file runs as it stands, with its own defaults in four let lines. Those lines are
   # swapped here for the deployment's values.
   sweep_query_file = file("${path.module}/queries/sweep.kql")
-  sweep_query = replace(replace(replace(local.sweep_query_file,
+  sweep_query = replace(replace(replace(replace(local.sweep_query_file,
     "/let Lookback = [^;]+;/", "let Lookback = ${var.sweep.lookback_days}d;"),
     "/let Grace = [^;]+;/", "let Grace = ${var.sweep.grace_minutes}m;"),
-  "/let Batch = [^;]+;/", "let Batch = ${var.sweep.batch_size};")
+    "/let Batch = [^;]+;/", "let Batch = ${var.sweep.batch_size};"),
+  "/let RetryCap = [^;]+;/", "let RetryCap = ${var.sweep.retry_cap_minutes}m;")
 
   sweep_definition = templatefile("${path.module}/templates/sweep.json.tftpl", {
     interval_minutes = var.sweep.interval_minutes

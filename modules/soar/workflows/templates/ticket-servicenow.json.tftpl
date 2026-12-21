@@ -80,7 +80,7 @@
       },
       "operationOptions": "EnableSchemaValidation",
       "correlation": {
-        "clientTrackingId": "@{triggerBody()?['correlationId']}"
+        "clientTrackingId": "@{coalesce(triggerBody()?['correlationId'], 'refused-at-the-trigger')}"
       }
     }
   },
