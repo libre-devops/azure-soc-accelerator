@@ -338,14 +338,24 @@ and answers:
 
 `state` is the ticket's state as the ticket system holds it after the call, not the state asked
 for. `continues` is there only when a reopen could not reopen the ticket and the answer is another
-ticket that carries the incident on: it holds the closed ticket's number. When a call to the ticket
-system fails, the answer is HTTP 502 with `{ "error": { "code": "", "message": "" } }`, and for a
-destination it does not know, HTTP 400 with the code `UnknownDestination`. When ServiceNow refuses a
-close, out loud with a 403 or by keeping the ticket open, `ticket-servicenow` answers HTTP 409,
-`TicketNotClosed`, which a caller does not ask again at once. A responder names
-the destination its entry in `responders` gives, or none, and records it on the ledger, and `sync`
-names the same one for every note, close and reopen after, so a ticket is always looked for where
-it was raised. [Intake](#intake) names the one its caller asks for.
+ticket that carries the incident on: it holds the closed ticket's number. Any other answer is an
+error, `{ "error": { "code": "", "message": "" } }`:
+
+| Status | Code | When |
+| --- | --- | --- |
+| 400 | `UnknownDestination` | The request names a destination the deployment does not have. |
+| 400 | `CorrelationIdRefused`, `TicketIdRefused` | `ticket-servicenow`: an id that could change what a query finds or which record an address names. Nothing was sent to ServiceNow. |
+| 409 | `TicketMismatch` | `ticket-servicenow`: the ticket named does not carry the request's correlation id, as far as the ticket identity can read. Nothing was changed. |
+| 409 | `TicketNotClosed` | `ticket-servicenow`: ServiceNow refused a close, out loud with a 403 or by keeping the ticket open. |
+| 502 | `TicketFailed` | A call to the ticket system failed. The message starts with the call and the status it got. |
+
+A 400 or a 409 is the same however often it is asked, so no caller asks again at once.
+[docs/servicenow.md](../../docs/servicenow.md#what-is-checked-before-a-ticket-is-changed) has what
+`ticket-servicenow` checks and why.
+
+A responder names the destination its entry in `responders` gives, or none, and records it on the
+ledger, and `sync` names the same one for every note, close and reopen after, so a ticket is always
+looked for where it was raised. [Intake](#intake) names the one its caller asks for.
 
 `sync` is rendered with a case for every ticket system deployed, and the ledger records which one
 holds each ticket. So a ticket goes on being told through the system it was raised in after
@@ -359,15 +369,24 @@ and a stack, `stacks/soar-<name>`, that calls the module with them.
 
 An open has to be safe to ask for twice, because a run can fail after the ticket exists. Every
 ticket Logic App therefore looks for a ticket with the correlation id before it creates one, and
-never sends a create a second time by itself. What differs between ticket systems is how soon a
-lookup sees a new ticket:
+never sends a create a second time by itself.
 
-- ServiceNow answers a lookup with a record made a moment ago, so a responder whose call failed
-  tries again in the platform's usual way, and the second try finds the first try's ticket.
-- Jira's search trails a new issue by a moment, so a second try straight away could find nothing
-  and raise a second issue. With Jira, a responder's failed open is not tried again at once. The
-  run fails, and the incident is taken up again once its claim has gone quiet, by the dispatcher or
-  the sweep, by which time the search has caught up.
+Who tries again, and how often, is settled in one place each, so one failure is never multiplied
+by every layer it passes through:
+
+- **A ticket Logic App** tries a call that is safe to repeat three times, ten seconds apart, and a
+  create once. Azure waits up to 2 minutes for each try, so against a ticket system that has
+  stopped answering an open gives up after about 8 minutes at most.
+- **A responder and `sync`** ask their ticket Logic App once. A responder holds the claim on the
+  incident while it waits, and `claim_stale_minutes` can be no shorter than 10, so a claim always
+  outlasts the open it covers and a second responder never starts beside the first. The failed
+  run is recorded, and the incident is taken up again by the dispatcher once its claim has gone
+  quiet, or by the sweep.
+- **Intake** asks once for a ticket request, since its caller is waiting and decides for itself.
+  For an alert it asks again only where a second try is sure to find the first try's ticket:
+  ServiceNow answers a lookup with a record made a moment ago. Jira's search trails a new issue
+  by a moment, so a second try straight away could find nothing and raise a second issue; there
+  the run fails, and the failed run is how people hear of it.
 
 ![Libre DevOps - Ticket Sign-in Diagram](../../docs/diagrams/export/soc-accelerator-Ticket-sign-in.svg)
 
@@ -396,20 +415,28 @@ meet its tickets.
 It takes two shapes of request, told apart by `schemaId`, which only an alert carries.
 
 - **A ticket request** is the ticket Logic Apps' own contract, above, with a `destination` when the
-  ticket belongs somewhere other than where new tickets go. Intake passes it on as it came, and
+  ticket belongs somewhere other than where new tickets go. Intake passes it on as it came and
   answers with the ticket Logic App's own status and body: the ticket, a 400 for a request it
-  could not take, or a 502 and what the ticket system said. Anything but the ticket or a 400 fails
-  intake's run. The caller keeps its correlation id (up to 100 characters, which is what
-  ServiceNow's field holds) and the ticket id it is given, to note, close or reopen the ticket
-  later. It must start with a letter or a digit and hold only letters, digits, full stops,
-  underscores, colons and hyphens. Intake refuses one shaped like a Microsoft Sentinel incident's,
-  a GUID, and one starting `alert-`: those tickets are sync's and intake's own alerts', so no
-  caller holding intake's address can open, note, close or reopen them. Azure refuses patterns in
-  a trigger's schema, so the run makes these checks, not the trigger: a refused id is answered
-  400, `CorrelationIdRefused`, before anything is called, and the run still ends Succeeded, so a
-  caller cannot set off the failure alerts. The caller is waiting, so intake does not ask again by
-  itself: a caller given a 502 decides whether to ask again, and with Jira, not straight away (see
-  [Asking twice](#asking-twice)).
+  could not take, a 409 for a ticket that is not the caller's to change or would not close, or a
+  502 and what the ticket system said. Only an answer of 500 or more fails intake's run: a 400 or
+  a 409 is the caller's to put right.
+  - The caller keeps its correlation id and the ticket id it is given, to note, close or reopen
+    the ticket later.
+  - A correlation id is up to 100 characters, which is what ServiceNow's field holds. It starts
+    with a letter or a digit and holds only letters, digits, full stops, underscores, colons and
+    hyphens. Capital letters do not make another id: ServiceNow's search does not tell them from
+    small ones.
+  - Intake refuses an id shaped like a Microsoft Sentinel incident's, a GUID, and one starting
+    `alert-`: those tickets are sync's and intake's own alerts', so no caller holding intake's
+    address can open, note, close or reopen them. Azure refuses patterns in a trigger's schema,
+    so the run makes these checks, not the trigger: a refused id is answered 400,
+    `CorrelationIdRefused`, before anything is called, and the run ends Succeeded, so a mistaken
+    request does not set off the failure alerts.
+  - A ticket's parts are checked at the trigger: text for the title, severity, category, summary
+    and link, a list of facts, and a list of sections whose lines are a list of text. Anything
+    else is refused before a run starts.
+  - The caller is waiting, so intake does not ask again by itself: a caller given a 502 decides
+    whether to ask again, and with Jira, not straight away (see [Asking twice](#asking-twice)).
 - **An Azure Monitor alert** comes from an action group, which must send the common alert schema:
   anything else is refused at the trigger before a run starts, and nothing reports it. Intake
   answers 202 at once, then raises a ticket titled by the alert rule, with the alert's severity
@@ -418,7 +445,9 @@ It takes two shapes of request, told apart by `schemaId`, which only an alert ca
   the alert's own GUID, so the call when it resolves finds the ticket and closes it. An alert that
   resolves before it has a ticket gets one opened and closed, so there is a record of it, and a
   ticket someone has closed already is left as they left it. An alert names its destination in
-  the custom property `destination`, set on the alert rule.
+  the custom property `destination`, set on the alert rule. An alert's id is checked like any
+  other correlation id, since whoever holds intake's address chooses what it says: one that holds
+  another character, or is longer than 100 characters, raises no ticket and fails the run.
 
 With no destination named, a ticket goes where new tickets go. A name that is not set up is
 refused before anything is called: a ticket request is answered 400, `UnknownDestination`, and an
@@ -473,7 +502,7 @@ ticket_destinations = {
     table          = "incident"
     field_defaults = { contact_type = "monitoring" }
     severity_field = "impact"
-    close_fields   = { state = "6" }
+    close_fields   = { state = "6", close_code = "Solution provided" }
     reopen_fields  = { state = "2" }
   }
   service-desk = {
@@ -492,8 +521,10 @@ ticket_destinations = {
   can differ from `ticket_system`, and the plan stops when the name is not one of
   `ticket_destinations`.
 - A ServiceNow table's states are its own. In `incident`, 3 is On Hold and not Closed, so a
-  destination there sets its own `close_fields` and `reopen_fields`, as above.
-  `just servicenow-choices <table>` lists a table's values.
+  destination there sets its own `close_fields` and `reopen_fields`, as above, and the plan stops
+  on one that would close with 3. A stock `incident` table also refuses a move to Resolved without
+  a resolution code, so `close_fields` carries a `close_code` the instance has.
+  `just servicenow-choices <table>` lists a table's states, severities and close codes.
 - The ServiceNow user the ticket identity signs in as needs a role that may write to the table. For
   `incident` that is `itil`: `just servicenow-setup --role sn_si.basic --role itil` grants it beside
   the role the security incident table needs. [docs/servicenow.md](../../docs/servicenow.md) has
@@ -665,7 +696,7 @@ The ones most often changed:
 | --- | --- | --- |
 | `responders` | default, purview, identity, endpoint, email, cloud, xdr | The product responders, the alert products each takes and its priority among the routes; a responder's optional `title_prefix` and `destination`. See [Routes and responders](#routes-and-responders). |
 | `default_responder` | `default` | Where an incident goes when no route names one of its products. |
-| `claim_stale_minutes` | `15` | How long a claim may sit with no ticket before another run takes it over. |
+| `claim_stale_minutes` | `15` | How long a claim may sit with no ticket before another run takes it over. At least 10, so a claim outlasts the longest open ([Asking twice](#asking-twice)). |
 | `sweep` | every 15 minutes, 7 days back, 20 minutes' grace, 20 a run | The sweep's timer and limits. `grace_minutes` must be longer than `claim_stale_minutes`. |
 | `watch` | every 5 minutes; 5, 15, 35 and 75 minutes after a ticket opens | Watch's timer, and when it sends a new ticket's incident through again. A shorter interval follows the offsets more closely and costs more runs. |
 | `servicenow.table` | `sn_si_incident` | The table tickets are raised in. |

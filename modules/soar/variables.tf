@@ -11,14 +11,14 @@ variable "automation_rule_order" {
 }
 
 variable "claim_stale_minutes" {
-  description = "How long a claim may sit on the ledger with no ticket before the dispatcher lets another run take it over. Longer than a responder ever takes, shorter than you would wait for a ticket."
+  description = "How long a claim may sit on the ledger with no ticket before the dispatcher lets another run take it over. Longer than a responder ever takes, shorter than you would wait for a ticket. A responder asks its ticket Logic App once, and against a ticket system that has stopped answering that one ask can take about 8 minutes before it gives up (Azure waits 2 minutes for each of its few tries), so the least this can be is 10: a claim that ran out sooner would let a second responder start beside the first, and both could raise a ticket."
   type        = number
   default     = 15
   nullable    = false
 
   validation {
-    condition     = var.claim_stale_minutes >= 5 && var.claim_stale_minutes <= 1440
-    error_message = "claim_stale_minutes must be between 5 and 1440."
+    condition     = var.claim_stale_minutes >= 10 && var.claim_stale_minutes <= 1440
+    error_message = "claim_stale_minutes must be between 10 and 1440: a responder's one ask of a ticket system that has stopped answering can take about 8 minutes, and the claim has to outlast it."
   }
 }
 
@@ -355,6 +355,11 @@ variable "servicenow" {
     condition     = var.servicenow == null || try(length(trimspace(var.servicenow.audience)) > 0, false)
     error_message = "servicenow.audience must be set: without it Microsoft Entra ID has nothing to issue the ticket identity a token for."
   }
+
+  validation {
+    condition     = var.servicenow == null || !(try(var.servicenow.table, "") == "incident" && try(var.servicenow.close_fields.state, "") == "3")
+    error_message = "With servicenow.table set to incident, set servicenow.close_fields and servicenow.reopen_fields too: the default closes with state 3, which is On Hold in the incident table, so a ticket would be put on hold and recorded as closed. On a stock instance Resolved is 6 and needs a close_code."
+  }
 }
 
 variable "storage_api_version" {
@@ -417,7 +422,9 @@ variable "ticket_destinations" {
       field_defaults, severity_field, severity_map, close_fields, reopen_fields
                         As in servicenow, for this table. One left unset is servicenow's own. Set
                         close_fields and reopen_fields for a table whose states are not those of
-                        Security Incident Response: its closed state, 3, is On Hold in incident.
+                        Security Incident Response: its closed state, 3, is On Hold in incident,
+                        and the plan stops on a destination there that would close with it. A stock
+                        incident table takes Resolved, 6, only with a close_code.
     For jira:
       project           The key of the project, such as OPS. With JIRA_ALLOWED_PROJECTS set in the
                         Forge app, the project must be among them.
@@ -472,6 +479,11 @@ variable "ticket_destinations" {
       : alltrue([for v in [d.table, d.field_defaults, d.severity_field, d.severity_map, d.close_fields, d.reopen_fields] : v == null])
     ])
     error_message = "A destination gives only its own system's settings: table, field_defaults, severity_field, severity_map, close_fields and reopen_fields for servicenow; project, issue_type, priority_map, labels, close_status, reopen_status and close_resolution for jira."
+  }
+
+  validation {
+    condition     = alltrue([for d in values(var.ticket_destinations) : !(d.system == "servicenow" && d.table == "incident" && try(coalesce(d.close_fields, var.servicenow.close_fields).state, "") == "3")])
+    error_message = "A ServiceNow destination in the incident table must set close_fields and reopen_fields: the default closes with state 3, which is On Hold in the incident table, so a ticket would be put on hold and recorded as closed. On a stock instance Resolved is 6 and needs a close_code."
   }
 
   validation {

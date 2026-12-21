@@ -16,7 +16,7 @@
     "When_called": {
       "type": "Request",
       "kind": "Http",
-      "description": "The way in for tickets that do not come from a Microsoft Sentinel incident. It takes two kinds of request, told apart by schemaId: an Azure Monitor alert in the common alert schema, as an action group sends it, and a ticket request in the contract every ticket Logic App answers, naming a destination when the ticket belongs somewhere other than the default. The body is checked against the schema before a run starts, so anything else gets a 400 and no run: an alert must fire or resolve, a correlation id must fit ServiceNow's 100 characters, an open needs a title, and a note, close or reopen must name its ticket. Azure refuses patterns in a trigger schema, so the run checks the rest of a correlation id and answers 400 itself. The client tracking id is the correlation id: alert- and the alert's own id for an alert, the caller's for a request.",
+      "description": "The way in for tickets that do not come from a Microsoft Sentinel incident. It takes two kinds of request, told apart by schemaId: an Azure Monitor alert in the common alert schema, as an action group sends it, and a ticket request in the contract every ticket Logic App answers, naming a destination when the ticket belongs somewhere other than the default. The body is checked against the schema before a run starts, so anything else gets a 400 and no run: an alert must fire or resolve, a correlation id must fit ServiceNow's 100 characters, an open needs a title and a ticket whose parts are text and lists as the contract gives them, and a note, close or reopen must name its ticket. Azure refuses patterns in a trigger schema, so the run checks the rest of a correlation id and answers 400 itself. The client tracking id is the correlation id: alert- and the alert's own id for an alert, the caller's for a request.",
       "inputs": {
         "schema": {
           "type": "object",
@@ -58,6 +58,46 @@
                     "title": {
                       "type": "string",
                       "minLength": 1
+                    },
+                    "severity": {
+                      "type": "string"
+                    },
+                    "category": {
+                      "type": "string"
+                    },
+                    "summary": {
+                      "type": "string"
+                    },
+                    "sourceUrl": {
+                      "type": "string"
+                    },
+                    "facts": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    },
+                    "sections": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "heading": {
+                            "type": "string"
+                          },
+                          "lines": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      }
                     }
                   }
                 }
@@ -272,9 +312,9 @@
         },
         "Filter_-_Characters_not_allowed": {
           "type": "Query",
-          "description": "The characters of a ticket request's correlation id that are not letters, digits, full stops, underscores, colons or hyphens, the characters every ticket system takes in an id. The trigger's schema cannot say this, because Azure refuses patterns in a trigger schema, so each character is looked at here. An empty id is looked at as one space, so it is refused too. An alert's id is made by intake itself, so it is not looked at.",
+          "description": "The characters of the correlation id that are not letters, digits, full stops, underscores, colons or hyphens, the characters every ticket system takes in an id. The trigger's schema cannot say this, because Azure refuses patterns in a trigger schema, so each character is looked at here. An empty id is looked at as one space, so it is refused too. An alert's id is looked at like any other: its last part is whatever the sender put in the alert, and a ticket system is asked for a ticket by it.",
           "inputs": {
-            "from": "@if(equals(outputs('Compose_-_Kind'), 'ticket'), range(0, max(length(outputs('Compose_-_Correlation_id')), 1)), json('[]'))",
+            "from": "@range(0, max(length(outputs('Compose_-_Correlation_id')), 1))",
             "where": "@not(contains('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._:-', substring(concat(outputs('Compose_-_Correlation_id'), ' '), item(), 1)))"
           },
           "runAfter": {
@@ -285,8 +325,8 @@
         },
         "Compose_-_Refusal": {
           "type": "Compose",
-          "description": "Why the request is refused, or empty when it is not. A destination this deployment does not have is refused for either kind. A ticket request's correlation id is refused when it holds another character, does not start with a letter or a digit, starts alert-, or is shaped like a GUID: alert- names one of intake's own alert tickets and a GUID a Microsoft Sentinel incident's, which belong to intake and to sync, so no caller may open, note, close or reopen them. An alert is refused when it carries no id to name its ticket by. Every check here reads only what came, and none can fail on a short or empty id.",
-          "inputs": "@{if(empty(outputs('Compose_-_Ticket_system')), 'UnknownDestination', if(equals(outputs('Compose_-_Kind'), 'alert'), if(equals(outputs('Compose_-_Correlation_id'), 'alert-'), 'AlertWithoutId', ''), if(or(greater(length(body('Filter_-_Characters_not_allowed')), 0), not(contains('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789', substring(concat(outputs('Compose_-_Correlation_id'), ' '), 0, 1))), startsWith(toLower(outputs('Compose_-_Correlation_id')), 'alert-'), and(equals(length(outputs('Compose_-_Correlation_id')), 36), equals(length(split(outputs('Compose_-_Correlation_id'), '-')), 5), equals(length(first(split(outputs('Compose_-_Correlation_id'), '-'))), 8), equals(length(last(split(outputs('Compose_-_Correlation_id'), '-'))), 12))), 'CorrelationIdRefused', '')))}",
+          "description": "Why the request is refused, or empty when it is not. A destination this deployment does not have is refused for either kind. A ticket request's correlation id is refused when it holds another character, does not start with a letter or a digit, starts alert-, or is shaped like a GUID: alert- names one of intake's own alert tickets and a GUID a Microsoft Sentinel incident's, which belong to intake and to sync, so no caller may open, note, close or reopen them. An alert is refused when it carries no id to name its ticket by, or one that holds another character or is longer than 100 characters: Azure Monitor's own ids never do, so such an alert did not come from Azure Monitor as it stands. Every check here reads only what came, and none can fail on a short or empty id.",
+          "inputs": "@{if(empty(outputs('Compose_-_Ticket_system')), 'UnknownDestination', if(equals(outputs('Compose_-_Kind'), 'alert'), if(equals(outputs('Compose_-_Correlation_id'), 'alert-'), 'AlertWithoutId', if(or(greater(length(body('Filter_-_Characters_not_allowed')), 0), greater(length(outputs('Compose_-_Correlation_id')), 100)), 'AlertIdRefused', '')), if(or(greater(length(body('Filter_-_Characters_not_allowed')), 0), not(contains('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789', substring(concat(outputs('Compose_-_Correlation_id'), ' '), 0, 1))), startsWith(toLower(outputs('Compose_-_Correlation_id')), 'alert-'), and(equals(length(outputs('Compose_-_Correlation_id')), 36), equals(length(split(outputs('Compose_-_Correlation_id'), '-')), 5), equals(length(first(split(outputs('Compose_-_Correlation_id'), '-'))), 8), equals(length(last(split(outputs('Compose_-_Correlation_id'), '-'))), 12))), 'CorrelationIdRefused', '')))}",
           "runAfter": {
             "Filter_-_Characters_not_allowed": [
               "Succeeded"
@@ -295,7 +335,7 @@
         },
         "Condition_-_Request_accepted": {
           "type": "If",
-          "description": "Nothing is called for a refused request: a destination this deployment does not have, a correlation id that is not the caller's to use, or an alert with no id. The refusal comes before any ticket Logic App is asked.",
+          "description": "Nothing is called for a refused request: a destination this deployment does not have, a correlation id that is not the caller's to use, or an alert with no id or one no id can be. The refusal comes before any ticket Logic App is asked.",
           "expression": {
             "and": [
               {
@@ -719,7 +759,7 @@
                       "description": "Hands the alert to the failure exit, which fails the run: an alert that cannot be ticketed is never dropped without a trace.",
                       "inputs": {
                         "name": "fault",
-                        "value": "@{if(equals(outputs('Compose_-_Refusal'), 'UnknownDestination'), concat('The alert names the destination ', outputs('Compose_-_Destination'), ', which this deployment does not have, so no ticket was raised'), 'The alert carries no alert id to name its ticket by, so no ticket was raised')}"
+                        "value": "@{if(equals(outputs('Compose_-_Refusal'), 'UnknownDestination'), concat('The alert names the destination ', outputs('Compose_-_Destination'), ', which this deployment does not have, so no ticket was raised'), if(equals(outputs('Compose_-_Refusal'), 'AlertIdRefused'), 'The id the alert carries holds a character no id can, or is longer than 100 characters, so no ticket was raised', 'The alert carries no alert id to name its ticket by, so no ticket was raised'))}"
                       },
                       "runAfter": {}
                     }

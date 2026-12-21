@@ -5,7 +5,7 @@ variable "automation_rule_order" {
 }
 
 variable "claim_stale_minutes" {
-  description = "How long, in minutes, a claim may sit on the ledger with no ticket before the dispatcher lets another run take it over. Longer than a responder ever takes, shorter than you would wait for a ticket. Unset means 15."
+  description = "How long, in minutes, a claim may sit on the ledger with no ticket before the dispatcher lets another run take it over. Longer than a responder ever takes, shorter than you would wait for a ticket: at least 10, since a responder's one ask of a ticket system that has stopped answering can take about 8 minutes. Unset means 15."
   type        = number
   default     = null
 }

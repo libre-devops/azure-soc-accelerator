@@ -205,7 +205,7 @@
             "actions": {
               "HTTP_-_Tell_ticket": {
                 "type": "Http",
-                "description": "Asks the Forge app to add a note to the issue, close it or reopen it, signed in the same way. The app touches an issue only if it carries this correlation id. Closing a closed issue and reopening an open one change nothing, so these are safe to try again and keep the platform's usual retries.",
+                "description": "Asks the Forge app to add a note to the issue, close it or reopen it, signed in the same way. The app touches an issue only if it carries this correlation id. Closing a closed issue and reopening an open one change nothing, so these are safe to try again: three times, ten seconds apart, and no more, since the caller asks once and waits for the answer.",
                 "inputs": {
                   "method": "POST",
                   "uri": "@parameters('web_trigger_url')",
@@ -218,6 +218,11 @@
                     "type": "ManagedServiceIdentity",
                     "identity": "${identity_id}",
                     "audience": "${audience}"
+                  },
+                  "retryPolicy": {
+                    "type": "fixed",
+                    "count": 2,
+                    "interval": "PT10S"
                   }
                 },
                 "runAfter": {}

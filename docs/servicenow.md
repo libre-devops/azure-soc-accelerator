@@ -30,7 +30,8 @@ ticket failed. It holds no Azure role at all.
 - If tickets go to `sn_si_incident`, the default: the Security Incident Response application
   installed on the instance. The table does not exist until it is. Install it from System
   Definition > Plugins, and leave the demo data out, so that every record on the queue is one the
-  Logic Apps raised. To raise ordinary incidents instead, set `servicenow_table = "incident"`.
+  Logic Apps raised. To raise ordinary incidents instead, set `servicenow_table = "incident"`,
+  with the close and reopen fields that table takes ([The incident table](#the-incident-table)).
 - The Azure CLI, signed in as someone who may create an app registration, and what the stacks are
   applied with: Terraform, PowerShell 7 and LibreDevOpsHelpers (`just tools` lists them).
 - Python 3, for the setup script. It uses the standard library only.
@@ -148,7 +149,7 @@ It reads the instance and changes nothing.
 | Variable | Default | What it is |
 | --- | --- | --- |
 | `servicenow_severity_map` | High `1`, Medium `2`, Low `3`, Informational `3` | The value of the severity field for each Microsoft Sentinel severity. |
-| `servicenow_close_fields` | `{ state = "3" }` | What is set when the incident is closed. An instance that insists on a close code takes it here, as `close_code`. |
+| `servicenow_close_fields` | `{ state = "3" }` | What is set when the incident is closed. An instance that insists on a close code takes it here, as `close_code`. The plan stops on `3` with the `incident` table, where it is On Hold. |
 | `servicenow_reopen_fields` | `{ state = "16" }` | What is set when a closed incident is opened again: Analysis, on a stock Security Incident Response. |
 | `servicenow_field_defaults` | `{}` | Set on every ticket that is created. A value for a choice field must be one the instance has, or ServiceNow leaves the field blank and says nothing. |
 | `servicenow_note_field`, `servicenow_close_note_field` | `work_notes`, `close_notes` | Where an update, and the closing note, are written. |
@@ -184,6 +185,54 @@ carries the incident on in a new ticket instead:
 
 Before it makes one, it looks for an open ticket with the correlation id, so a run asked twice
 never makes two, and a lookup for the incident's ticket finds an open ticket before a closed one.
+
+### What is checked before a ticket is changed
+
+ServiceNow reads more in a query than a value. Tried against a developer instance in December
+2026:
+
+- `^` starts another condition, so an id ending `^ORcorrelation_idISNOTEMPTY` found every ticket
+  that has a correlation id;
+- a value that starts `javascript:` is run as a script, and its answer is what is searched for;
+- `correlation_id=NULL` finds the tickets that have no correlation id;
+- the search does not tell capital letters from small ones.
+
+So `ticket-servicenow` never sends ServiceNow an id it has not checked, and never trusts a query
+alone:
+
+- A correlation id holds only letters, digits, full stops, underscores, colons and hyphens, is at
+  most 100 characters, does not start `javascript:` and is not the word `null`. A ticket id is the
+  32 characters of a record id, digits and the letters a to f. Anything else is answered 400,
+  `CorrelationIdRefused` or `TicketIdRefused`, and nothing is sent. Intake makes the first check
+  too, for an alert's id as much as a caller's.
+- Before a note, a close or a reopen, the ticket is read by its id and the correlation id
+  together, and both are compared in the answer. A ticket that does not carry the request's
+  correlation id is answered 409, `TicketMismatch`, and nothing is changed. That covers a ticket
+  that was deleted, and one the ticket identity can no longer read. So a caller can only ever
+  change the tickets of its own correlation id, whatever ticket id it sends. The correlation id
+  is compared without regard to capital letters, as ServiceNow's own search compares it: to
+  ServiceNow `CHG-1` and `chg-1` are one id, so they are one id here.
+- A lookup's answer is taken only when the ticket it names carries the correlation id asked for.
+  Some instances leave out a part of a query they cannot use, without a word, and would answer
+  with whatever ticket comes first.
+- A ticket that is closed already is not closed again. The answer says closed, and the notes of
+  whoever closed it stay as they wrote them: a second close would write over them.
+- A note that holds ServiceNow's `[code]` tag has its square brackets made round. By default
+  ServiceNow shows what sits between those tags as HTML, and a note names alerts and entities
+  whose names an attacker can choose.
+
+### The incident table
+
+A destination can raise tickets in the ordinary `incident` table. Tried against the same instance:
+
+- state 3 is On Hold there, not Closed, so the plan stops on a destination in `incident` that
+  would close with the default;
+- a move to Resolved, 6, with no resolution code is refused with a 403 by a data policy, so
+  `close_fields` takes a `close_code` the instance has, such as `Solution provided`;
+- a resolved ticket is still active, which is why a ticket counts as closed when it is in the
+  state `close_fields` sets.
+
+`just servicenow-choices incident` lists the states and close codes your instance has.
 
 ## 5. Prove it
 
@@ -259,6 +308,8 @@ its own log (System Logs > System Log > All).
 | 401, and the token is accepted but no user is found | No user has the ticket identity's object id as its user ID. If the identity was recreated, run the setup script again with the new object id. |
 | A log line that names `kaa_wrapper_required` | A second validator that runs alongside the OIDC entity. It is not the cause: once the entity accepts the token, the call succeeds. |
 | 403 | ServiceNow accepted the token and found the user, and the user's roles do not allow the call. |
+| 409, `TicketMismatch` | The ticket the ledger names does not carry the incident's correlation id, as far as the ticket identity can read: it was deleted, its correlation id was changed by hand, or a rule now keeps it from the identity. |
+| 502, and the message says the lookup answered with a ticket that does not carry the correlation id | The table has no `correlation_id` field the ticket identity can read, so every lookup would find the same stranger's ticket. Nothing is created until that is put right. |
 | Microsoft Entra ID refuses to issue the token | The app registration has no service principal in this tenant, or `servicenow_audience` is not its `api://<application id>`. |
 | You cannot open a security incident as `admin` | Security Incident Response keeps its records from platform administrators. Give your own account `sn_si.admin`, then sign out and in again. |
 

@@ -114,8 +114,13 @@ run "plans_from_nothing" {
   }
 
   assert {
-    condition     = !can(jsondecode(module.definitions.workflows["logic-ldo-uks-default-responder-default"].definition).actions["Scope_-_Responder"].actions["Switch_-_Take_state"].cases.Ours.actions["Workflow_-_Open_ticket"].inputs.retryPolicy)
-    error_message = "With ServiceNow, a responder's failed open keeps the platform's retries: a second try finds the first try's ticket."
+    condition     = jsondecode(module.definitions.workflows["logic-ldo-uks-default-responder-default"].definition).actions["Scope_-_Responder"].actions["Switch_-_Take_state"].cases.Ours.actions["Workflow_-_Open_ticket"].inputs.retryPolicy.type == "none"
+    error_message = "A responder asks its ticket Logic App once, whatever the ticket system: it holds the claim while it waits, and a claim must outlast the open."
+  }
+
+  assert {
+    condition     = jsondecode(module.definitions.workflows["logic-ldo-uks-default-ticket-servicenow"].definition).actions["Scope_-_Ticket"].actions["Switch_-_Operation"].cases.Open.actions["HTTP_-_Find_ticket"].inputs.retryPolicy == { type = "fixed", count = 2, interval = "PT10S" }
+    error_message = "A call that is safe to repeat is tried three times, ten seconds apart, and no more, so an open ends inside the time a claim lasts."
   }
 
   assert {
@@ -202,6 +207,19 @@ run "the_sweep_first_runs_one_interval_after_it_is_deployed" {
     condition     = can(regex("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$", jsondecode(module.definitions.workflows["logic-ldo-uks-default-sweep"].definition).triggers.Recurrence.recurrence.startTime))
     error_message = "The sweep's start time should be UTC with no fraction of a second, the form a Recurrence trigger takes without a time zone."
   }
+}
+
+# A responder asks its ticket Logic App once, and against a ticket system that has stopped answering
+# that one ask can take about 8 minutes. A claim that ran out sooner would let a second responder
+# start beside the first, and both could raise a ticket.
+run "a_claim_outlasts_the_longest_open" {
+  command = plan
+
+  variables {
+    claim_stale_minutes = 9
+  }
+
+  expect_failures = [var.claim_stale_minutes]
 }
 
 run "the_sweep_must_leave_a_run_in_progress_alone" {
@@ -516,7 +534,7 @@ run "jira_alone" {
 
   assert {
     condition     = jsondecode(module.definitions.workflows["logic-ldo-uks-default-responder-default"].definition).actions["Scope_-_Responder"].actions["Switch_-_Take_state"].cases.Ours.actions["Workflow_-_Open_ticket"].inputs.retryPolicy.type == "none"
-    error_message = "With Jira, a responder's failed open is not tried again at once: Jira's search trails a new issue, and a second try could make a second."
+    error_message = "With Jira too, a responder asks its ticket Logic App once: Jira's search trails a new issue, and a second try could make a second."
   }
 
   assert {
@@ -712,7 +730,7 @@ run "a_destination_name_is_lower_case_words_joined_by_hyphens" {
 
   variables {
     ticket_destinations = {
-      Platform_Outages = { system = "servicenow", table = "incident" }
+      Platform_Outages = { system = "servicenow", table = "incident", close_fields = { state = "6" } }
     }
   }
 
@@ -767,11 +785,40 @@ run "a_destination_gives_only_its_own_systems_settings" {
 
   variables {
     ticket_destinations = {
-      platform-outages = { system = "servicenow", table = "incident", project = "OPS" }
+      platform-outages = { system = "servicenow", table = "incident", close_fields = { state = "6" }, project = "OPS" }
     }
   }
 
   expect_failures = [var.ticket_destinations]
+}
+
+# Tried against a developer instance: in the incident table state 3 is On Hold, so a ticket closed
+# there with the default of Security Incident Response would be put on hold and recorded as closed.
+run "a_destination_in_the_incident_table_cannot_close_with_the_default_state" {
+  command = plan
+
+  variables {
+    ticket_destinations = {
+      platform-outages = { system = "servicenow", table = "incident" }
+    }
+  }
+
+  expect_failures = [var.ticket_destinations]
+}
+
+run "servicenow_in_the_incident_table_cannot_close_with_the_default_state" {
+  command = plan
+
+  variables {
+    servicenow = {
+      instance_url  = "https://example.service-now.com"
+      audience      = "api://44444444-4444-4444-4444-444444444444"
+      identity_name = "id-ldo-uks-default-001"
+      table         = "incident"
+    }
+  }
+
+  expect_failures = [var.servicenow]
 }
 
 run "an_identity_with_no_restriction" {
@@ -1010,8 +1057,7 @@ run "purview_tickets_are_confidential_and_the_others_are_not" {
 }
 
 # A destination is a place in one ticket system, so a responder that names one raises its tickets
-# through that system's ticket Logic App, with that system's retries, whichever system new tickets
-# go to.
+# through that system's ticket Logic App, whichever system new tickets go to.
 run "a_responder_raises_its_tickets_through_its_destinations_system" {
   command = plan
 
@@ -1039,7 +1085,7 @@ run "a_responder_raises_its_tickets_through_its_destinations_system" {
 
   assert {
     condition     = jsondecode(module.definitions.workflows["logic-ldo-uks-default-responder-purview"].definition).actions["Scope_-_Responder"].actions["Switch_-_Take_state"].cases.Ours.actions["Workflow_-_Open_ticket"].inputs.retryPolicy.type == "none"
-    error_message = "A responder raising its tickets in Jira does not try a failed open again at once, as with Jira for new tickets."
+    error_message = "A responder raising its tickets in Jira asks once, as every responder does."
   }
 
   assert {

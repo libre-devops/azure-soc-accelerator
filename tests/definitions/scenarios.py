@@ -13,6 +13,13 @@ Render first (`python3 scripts/render_definitions.py`), then:
 Scenarios marked `exit` run a workflow's failure exit, which reads how every step ended, including
 steps in a branch the run never took. They are skipped, and reported as skipped, when the ldo-go in
 use cannot model that (it is checked once, with a three action workflow, before the scenarios run).
+
+Azure checks a body against a Request trigger's schema before a run starts, and the offline run
+does not. So each scenario is also held to the schemas here: its own trigger body has to fit its
+workflow's trigger schema, unless the scenario says it goes past the trigger on purpose
+(`fits=False`), and every body a run sends to another Logic App has to fit that Logic App's trigger
+schema. A caller and the Logic App it calls are written apart, and this is where they are held to
+each other.
 """
 
 import argparse
@@ -74,9 +81,9 @@ ETAG = "W/\"datetime'2026-01-09T23%3A00%3A00.0000000Z'\""
 ENVELOPE = {"correlationId": CID, "incidentArmId": ARM, "workspaceId": WORKSPACE, "ledgerEtag": ETAG, "decision": "open", "responder": "identity", "incident": INCIDENT}
 TICKET = {
     "ticketSystem": "servicenow",
-    "ticketId": "9f3c",
+    "ticketId": "9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b",
     "ticketNumber": "SIR0010042",
-    "ticketUrl": "https://example.service-now.com/nav_to.do?uri=%2Fsn_si_incident.do%3Fsys_id%3D9f3c",
+    "ticketUrl": "https://example.service-now.com/nav_to.do?uri=%2Fsn_si_incident.do%3Fsys_id%3D9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b",
     "state": "open",
     "created": True,
 }
@@ -160,8 +167,102 @@ class Run:
 SCENARIOS = []
 
 
-def scenario(title, workflow, trigger, mocks, expect, checks, parameters=None, exit=False):
-    SCENARIOS.append({"title": title, "workflow": workflow, "trigger": trigger, "mocks": mocks, "expect": expect, "checks": checks, "parameters": parameters or {}, "exit": exit})
+def scenario(title, workflow, trigger, mocks, expect, checks, parameters=None, exit=False, fits=True):
+    SCENARIOS.append({"title": title, "workflow": workflow, "trigger": trigger, "mocks": mocks, "expect": expect, "checks": checks, "parameters": parameters or {}, "exit": exit, "fits": fits})
+
+
+def misfit(value, schema, where="the body"):
+    """Why a value does not fit a JSON schema, or None when it fits. It knows the keywords the
+    trigger schemas here use: type, enum, minLength, maxLength, required, properties, items, anyOf,
+    allOf, oneOf and not."""
+    kinds = {"object": dict, "array": list, "string": str, "boolean": bool, "null": type(None)}
+    wanted = schema.get("type")
+    if wanted is not None:
+        def is_a(kind):
+            if kind in ("number", "integer"):
+                return isinstance(value, int if kind == "integer" else (int, float)) and not isinstance(value, bool)
+            return isinstance(value, kinds[kind])
+
+        if not any(is_a(kind) for kind in (wanted if isinstance(wanted, list) else [wanted])):
+            return f"{where} is {type(value).__name__}, and the schema wants {wanted}"
+    if "enum" in schema and value not in schema["enum"]:
+        return f"{where} is {value!r}, which is not one of {schema['enum']}"
+    if isinstance(value, str):
+        if len(value) < schema.get("minLength", 0):
+            return f"{where} is shorter than {schema['minLength']}"
+        if len(value) > schema.get("maxLength", len(value)):
+            return f"{where} is longer than {schema['maxLength']}"
+    if isinstance(value, dict):
+        for name in schema.get("required", []):
+            if name not in value:
+                return f"{where} has no {name}"
+        for name, inner in schema.get("properties", {}).items():
+            if name in value:
+                found = misfit(value[name], inner, f"{where}.{name}")
+                if found:
+                    return found
+    if isinstance(value, list) and isinstance(schema.get("items"), dict):
+        for position, item in enumerate(value):
+            found = misfit(item, schema["items"], f"{where}[{position}]")
+            if found:
+                return found
+    for inner in schema.get("allOf", []):
+        found = misfit(value, inner, where)
+        if found:
+            return found
+    if "anyOf" in schema and all(misfit(value, inner, where) for inner in schema["anyOf"]):
+        return f"{where} fits none of the shapes the schema allows (the first says: {misfit(value, schema['anyOf'][0], where)})"
+    if "oneOf" in schema and sum(1 for inner in schema["oneOf"] if not misfit(value, inner, where)) != 1:
+        return f"{where} does not fit exactly one of the shapes the schema allows"
+    if "not" in schema and not misfit(value, schema["not"], where):
+        return f"{where} fits a shape the schema rules out"
+    return None
+
+
+def trigger_schema(definition):
+    """The schema a rendered definition's Request trigger checks a body against, if it checks one."""
+    if not definition.is_file():
+        return None
+    for trigger in json.loads(definition.read_text(encoding="utf-8"))["triggers"].values():
+        if trigger.get("type") == "Request" and trigger.get("operationOptions") == "EnableSchemaValidation":
+            return trigger.get("inputs", {}).get("schema")
+    return None
+
+
+def contract_problems(case, run):
+    """Where a scenario's bodies would be refused by a trigger in Azure before a run started."""
+    problems = []
+    own = trigger_schema(DEFINITIONS / f"{PREFIX}{case['workflow']}.json")
+    if own is not None and case["fits"]:
+        found = misfit(case["trigger"], own)
+        if found:
+            problems.append(f"the trigger body would be refused before a run started: {found} (say fits=False if the scenario goes past the trigger on purpose)")
+    if own is not None and not case["fits"] and misfit(case["trigger"], own) is None:
+        problems.append("the scenario says its body does not fit the trigger's schema, and it does")
+    for name, step in run.steps.items():
+        if not name.startswith("Workflow_-_") or step["status"] == "Skipped":
+            continue
+        sent = run.sent(name)
+        callee = (((sent.get("host") or {}).get("workflow") or {}).get("id", "") if isinstance(sent, dict) else "").rsplit("/", 1)[-1]
+        # The ticket Logic Apps are rendered once and called from both renders, so the one a render
+        # with Jira for new tickets names is found without that render's own prefix.
+        schema = trigger_schema(DEFINITIONS / f"{callee}.json") or trigger_schema(DEFINITIONS / f"{callee.replace(f'{PREFIX}jira-', PREFIX, 1)}.json")
+        if schema is None:
+            problems.append(f"{name} calls {callee or 'nothing'}, which is not a rendered Logic App with a checked trigger")
+            continue
+        found = misfit(sent.get("body"), schema, f"what {name} sends")
+        if found:
+            problems.append(f"{callee} would refuse it at its trigger: {found}")
+    return problems
+
+
+REFUSALS = []
+
+
+def refusal(title, workflow, body):
+    """A body the workflow's trigger refuses before a run starts. Nothing is run: the body is held
+    to the rendered trigger schema, which is what Azure does with it."""
+    REFUSALS.append({"title": title, "workflow": workflow, "body": body})
 
 
 def same(got, wanted):
@@ -244,13 +345,13 @@ scenario("closed before any ticket: skipped, with the reason", "dispatcher", web
     ])
 
 scenario("an incident with a ticket is handed to sync", "dispatcher", webhook(status="Active"),
-    {"HTTP_-_Read_ledger_row": rows(row(State="open", TicketSystem="servicenow", TicketId="9f3c", TicketNumber="SIR0010042", TicketUrl="https://x")), "Workflow_-_Sync": ok(202, {}), "HTTP_-_Record_sync_dispatch": ok(204)}, "Succeeded", [
+    {"HTTP_-_Read_ledger_row": rows(row(State="open", TicketSystem="servicenow", TicketId="9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b", TicketNumber="SIR0010042", TicketUrl="https://x")), "Workflow_-_Sync": ok(202, {}), "HTTP_-_Record_sync_dispatch": ok(204)}, "Succeeded", [
         ("rows", lambda run: same([(r["Stage"], r["Decision"], r["Responder"], r["TicketNumber"]) for r in run.body("HTTP_-_Record_sync_dispatch")],
                                   [("received", "sync", "", "SIR0010042"), ("dispatched", "sync", "sync", "SIR0010042")])),
     ])
 
 scenario("ticket and incident both closed: skipped", "dispatcher", webhook(status="Closed"),
-    {"HTTP_-_Read_ledger_row": rows(row(State="closed", TicketSystem="servicenow", TicketId="9f3c")), "HTTP_-_Record_no_action": ok(204)}, "Succeeded", [
+    {"HTTP_-_Read_ledger_row": rows(row(State="closed", TicketSystem="servicenow", TicketId="9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b")), "HTTP_-_Record_no_action": ok(204)}, "Succeeded", [
         ("decision", lambda run: same(run.gave("Compose_-_Decision_code"), "skip:The incident and its ticket are both closed")),
     ])
 
@@ -413,7 +514,7 @@ scenario("identity: takes the incident, raises the ticket and records it", "resp
     ("no destination: the ticket goes where new tickets go", lambda run: same(run.body("Workflow_-_Open_ticket")["destination"], "")),
     ("the ledger write is conditional on the version this run confirmed", lambda run: same(run.sent("HTTP_-_Record_ticket_on_ledger")["headers"]["If-Match"], 'W/"h1"')),
     ("ledger", lambda run: same({key: run.body("HTTP_-_Record_ticket_on_ledger")[key] for key in ("State", "TicketDestination", "TicketId", "TicketNumber", "SyncedStatus", "SyncedSeverity", "SyncedOwner", "SyncedAlertCount")},
-        {"State": "open", "TicketDestination": "", "TicketId": "9f3c", "TicketNumber": "SIR0010042", "SyncedStatus": "New", "SyncedSeverity": "High", "SyncedOwner": "", "SyncedAlertCount": "2"})),
+        {"State": "open", "TicketDestination": "", "TicketId": "9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b", "TicketNumber": "SIR0010042", "SyncedStatus": "New", "SyncedSeverity": "High", "SyncedOwner": "", "SyncedAlertCount": "2"})),
     ("the ledger keeps the alerts and entities the ticket was raised with, in the same write", lambda run: same(told(run, "HTTP_-_Record_ticket_on_ledger"), (ALERT_KEYS, ENTITY_KEYS))),
     ("opened row", lambda run: same({key: run.body("HTTP_-_Record_opened")[0][key] for key in ("Stage", "Decision", "Responder", "TicketSystem", "TicketNumber", "Detail")},
         {"Stage": "opened", "Decision": "open", "Responder": "identity", "TicketSystem": "servicenow", "TicketNumber": "SIR0010042", "Detail": ""})),
@@ -532,7 +633,7 @@ scenario("purview: a confidential title, raised in its own destination, and the 
     ("the open names the destination", lambda run: same((run.body("Workflow_-_Open_ticket")["operation"], run.body("Workflow_-_Open_ticket")["destination"]), ("open", "confidential"))),
     ("through the ticket Logic App of the destination's system", lambda run: same(run.sent("Workflow_-_Open_ticket")["host"]["workflow"]["id"].rsplit("/", 1)[1], "logic-ldo-uks-dev-ticket-servicenow")),
     ("the ledger keeps the destination, for every later change", lambda run: same({key: run.body("HTTP_-_Record_ticket_on_ledger")[key] for key in ("State", "TicketSystem", "TicketDestination", "TicketId")},
-        {"State": "open", "TicketSystem": "servicenow", "TicketDestination": "confidential", "TicketId": "9f3c"})),
+        {"State": "open", "TicketSystem": "servicenow", "TicketDestination": "confidential", "TicketId": "9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b"})),
     ("handling comes first", lambda run: same(sections(run)[0], ("Handling", HANDLING))),
     ("every part, in order, and the alerts last", lambda run: same(headings(run), [
         "Handling", "Subject accounts", "Insider risk indicators", "Policies and rules matched", "Files", "Mail messages", "Mailboxes",
@@ -566,7 +667,7 @@ scenario("purview: the insider risk part, the subject and what the alert says th
 scenario("purview with Jira for new tickets: still raised in its ServiceNow destination, through ServiceNow's ticket Logic App", "jira-responder-purview",
     purview(DLP_ALERTS, [DLP]), RAISED, "Succeeded", [
     ("the ticket Logic App called", lambda run: same(run.sent("Workflow_-_Open_ticket")["host"]["workflow"]["id"].rsplit("/", 1)[1], "logic-ldo-uks-dev-jira-ticket-servicenow")),
-    ("ServiceNow's retries, since that is where the ticket is raised", lambda run: same(run.sent("Workflow_-_Open_ticket").get("retryPolicy"), None)),
+    ("asked once, as every responder asks", lambda run: same(run.sent("Workflow_-_Open_ticket").get("retryPolicy"), {"type": "none"})),
     ("the destination", lambda run: same(run.body("Workflow_-_Open_ticket")["destination"], "confidential")),
 ])
 
@@ -666,7 +767,8 @@ scenario("the ticket already existed: the opened row says so", "responder-identi
 
 # The ServiceNow ticket Logic App -------------------------------------------------------------------
 
-RECORD = {"sys_id": "9f3c", "number": "SIR0010042", "active": "true"}
+SID = "9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b"
+RECORD = {"sys_id": SID, "number": "SIR0010042", "active": "true", "correlation_id": CID}
 ASKED = {
     "title": 'Incident 7001: Unfamiliar sign-in properties for "alex"',
     "severity": "High",
@@ -682,13 +784,23 @@ def ask(**request):
     return {"correlationId": CID, **request}
 
 
+def held(**changes):
+    """The read a note, a close or a reopen makes before it changes anything: the ticket the request
+    names, carrying the request's correlation id, open unless the changes say otherwise."""
+    return {"HTTP_-_Read_ticket": ok(200, {"result": [{**RECORD, "state": "16", **changes}]})}
+
+
+TRIES = {"type": "fixed", "count": 2, "interval": "PT10S"}
+
+
 scenario("open: no ticket carries the correlation id, so one is created", "ticket-servicenow", ask(operation="open", ticket=ASKED),
     {"HTTP_-_Find_ticket": ok(200, {"result": []}), "HTTP_-_Create_ticket": ok(201, {"result": RECORD})}, "Succeeded", [
     ("lookup: an open ticket before a closed one, then the oldest", lambda run: same(run.sent("HTTP_-_Find_ticket")["queries"]["sysparm_query"], f"correlation_id={CID}^ORDERBYDESCactive^ORDERBYsys_created_on")),
     ("table", lambda run: same(run.sent("HTTP_-_Create_ticket")["uri"], "https://example.service-now.com/api/now/table/sn_si_incident")),
     ("identity", lambda run: same(run.sent("HTTP_-_Create_ticket")["authentication"]["type"], "ManagedServiceIdentity")),
     ("the create is never sent twice", lambda run: same(run.sent("HTTP_-_Create_ticket").get("retryPolicy"), {"type": "none"})),
-    ("the lookup keeps the platform's retries", lambda run: same(run.sent("HTTP_-_Find_ticket").get("retryPolicy"), None)),
+    ("the lookup is tried three times at most", lambda run: same(run.sent("HTTP_-_Find_ticket").get("retryPolicy"), TRIES)),
+    ("it asks for the correlation id back", lambda run: same(run.sent("HTTP_-_Find_ticket")["queries"]["sysparm_fields"], "sys_id,number,active,state,correlation_id")),
     ("fields", lambda run: same({key: value for key, value in run.body("HTTP_-_Create_ticket").items() if key != "description"},
         {"contact_type": "integration", "short_description": ASKED["title"], "correlation_id": CID, "correlation_display": "Microsoft Sentinel", "severity": "1"})),
     ("description", lambda run: same(run.body("HTTP_-_Create_ticket")["description"],
@@ -713,15 +825,19 @@ scenario("open: a ticket with nothing but a title", "ticket-servicenow", ask(ope
     ("created", lambda run: same(run.status("HTTP_-_Create_ticket"), "Succeeded")),
 ])
 
-scenario("note", "ticket-servicenow", ask(operation="note", ticketId="9f3c", note="The incident changed.\n- Status: New to Active"),
-    {"HTTP_-_Add_note": ok(200, {"result": RECORD})}, "Succeeded", [
-    ("record", lambda run: same(run.sent("HTTP_-_Add_note")["uri"], "https://example.service-now.com/api/now/table/sn_si_incident/9f3c")),
+scenario("note", "ticket-servicenow", ask(operation="note", ticketId="9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b", note="The incident changed.\n- Status: New to Active"),
+    {**held(), "HTTP_-_Add_note": ok(200, {"result": RECORD})}, "Succeeded", [
+    ("record", lambda run: same(run.sent("HTTP_-_Add_note")["uri"], "https://example.service-now.com/api/now/table/sn_si_incident/9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b")),
     ("fields", lambda run: same(run.body("HTTP_-_Add_note"), {"work_notes": "The incident changed.\n- Status: New to Active"})),
+    ("the ticket is read first, by its id and the correlation id together", lambda run: same(
+        (run.sent("HTTP_-_Read_ticket")["uri"], run.sent("HTTP_-_Read_ticket")["queries"]["sysparm_query"], run.sent("HTTP_-_Read_ticket")["queries"]["sysparm_fields"]),
+        ("https://example.service-now.com/api/now/table/sn_si_incident", f"sys_id={SID}^correlation_id={CID}", "sys_id,number,active,state,correlation_id"))),
+    ("each call is tried three times at most", lambda run: same((run.sent("HTTP_-_Read_ticket").get("retryPolicy"), run.sent("HTTP_-_Add_note").get("retryPolicy")), (TRIES, TRIES))),
     ("answer", lambda run: same(run.body("Response_-_Noted")["created"], False)),
 ])
 
-scenario("close", "ticket-servicenow", ask(operation="close", ticketId="9f3c", resolution="The incident was closed. Classification: TruePositive."),
-    {"HTTP_-_Close_ticket": ok(200, {"result": {**RECORD, "active": "false", "state": "3"}})}, "Succeeded", [
+scenario("close", "ticket-servicenow", ask(operation="close", ticketId="9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b", resolution="The incident was closed. Classification: TruePositive."),
+    {**held(), "HTTP_-_Close_ticket": ok(200, {"result": {**RECORD, "active": "false", "state": "3"}})}, "Succeeded", [
     ("fields", lambda run: same(run.body("HTTP_-_Close_ticket"), {"state": "3", "close_notes": "The incident was closed. Classification: TruePositive."})),
     ("the state is asked for back", lambda run: same(run.sent("HTTP_-_Close_ticket")["queries"]["sysparm_fields"], "sys_id,number,active,state")),
     ("answer", lambda run: same(run.body("Response_-_Closed")["state"], "closed")),
@@ -732,8 +848,8 @@ scenario("close", "ticket-servicenow", ask(operation="close", ticketId="9f3c", r
 # stock rule that keeps a security incident open while it has open response tasks did when tried
 # live on 21 Dec 2026. Both are answered 409, which a caller does not ask again at once.
 scenario("close: ServiceNow keeps the ticket open, so the caller is told with a 409 and the run fails", "ticket-servicenow",
-    ask(operation="close", ticketId="9f3c", resolution="The incident was closed."),
-    {"HTTP_-_Close_ticket": ok(200, {"result": {**RECORD, "state": "16"}})}, "Failed", [
+    ask(operation="close", ticketId="9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b", resolution="The incident was closed."),
+    {**held(), "HTTP_-_Close_ticket": ok(200, {"result": {**RECORD, "state": "16"}})}, "Failed", [
     ("refused", lambda run: same((run.sent("Response_-_Not_closed")["statusCode"], run.body("Response_-_Not_closed")["error"]["code"]), (409, "TicketNotClosed"))),
     ("why", lambda run: starts(run.body("Response_-_Not_closed")["error"]["message"], "ServiceNow kept SIR0010042 in state 16 rather than close it")),
     ("no answer says closed", lambda run: idle(run, "Response_-_Closed")),
@@ -743,36 +859,140 @@ ABORTED = {"error": {"message": "Operation Failed", "detail": "Operation against
            "'Disallow closure with open response task^0a1b'. Business Rule Stack:Disallow closure with open response task"}, "status": "failure"}
 
 scenario("close: ServiceNow refuses out loud (403), so the caller is told with a 409 and the run fails", "ticket-servicenow",
-    ask(operation="close", ticketId="9f3c", resolution="The incident was closed."),
-    {"HTTP_-_Close_ticket": refused(403, ABORTED)}, "Failed", [
+    ask(operation="close", ticketId="9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b", resolution="The incident was closed."),
+    {**held(), "HTTP_-_Close_ticket": refused(403, ABORTED)}, "Failed", [
     ("refused", lambda run: same((run.sent("Response_-_Close_refused")["statusCode"], run.body("Response_-_Close_refused")["error"]["code"]), (409, "TicketNotClosed"))),
     ("why", lambda run: starts(run.body("Response_-_Close_refused")["error"]["message"], "ServiceNow refused to close the ticket (403): ")),
     ("in ServiceNow's words", lambda run: holds(run.body("Response_-_Close_refused")["error"]["message"],
         "Operation against file 'sn_si_incident' was aborted by Business Rule 'Disallow closure with open response task^0a1b'")),
-    ("and when it is asked again", lambda run: holds(run.body("Response_-_Close_refused")["error"]["message"], "Once the ticket can be closed, the sweep closes it.")),
+    ("and when it can be", lambda run: holds(run.body("Response_-_Close_refused")["error"]["message"], "It can be closed once whatever holds it open is done.")),
     ("no answer says closed", lambda run: idle(run, "Response_-_Closed")),
     ("nor that the close failed", lambda run: idle(run, "Response_-_Close_failed")),
 ])
 
 scenario("close: any other failure of the close is answered 502, and the run fails", "ticket-servicenow",
-    ask(operation="close", ticketId="9f3c", resolution="The incident was closed."),
-    {"HTTP_-_Close_ticket": refused(500, {"error": {"message": "Internal error"}})}, "Failed", [
+    ask(operation="close", ticketId="9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b", resolution="The incident was closed."),
+    {**held(), "HTTP_-_Close_ticket": refused(500, {"error": {"message": "Internal error"}})}, "Failed", [
     ("answer", lambda run: same((run.sent("Response_-_Close_failed")["statusCode"], run.body("Response_-_Close_failed")["error"]["code"]), (502, "TicketFailed"))),
     ("what failed", lambda run: starts(run.body("Response_-_Close_failed")["error"]["message"], "HTTP_-_Close_ticket failed (500): ")),
     ("in ServiceNow's words", lambda run: holds(run.body("Response_-_Close_failed")["error"]["message"], "Internal error")),
     ("not told it was refused", lambda run: idle(run, "Response_-_Close_refused")),
 ])
 
-scenario("close: a ticket someone cancelled first reads as closed", "ticket-servicenow", ask(operation="close", ticketId="9f3c"),
-    {"HTTP_-_Close_ticket": ok(200, {"result": {**RECORD, "active": "false", "state": "7"}})}, "Succeeded", [
+scenario("close: a ticket someone cancelled first reads as closed", "ticket-servicenow", ask(operation="close", ticketId="9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b"),
+    {**held(), "HTTP_-_Close_ticket": ok(200, {"result": {**RECORD, "active": "false", "state": "7"}})}, "Succeeded", [
     ("answer", lambda run: same(run.body("Response_-_Closed")["state"], "closed")),
 ])
 
-scenario("reopen", "ticket-servicenow", ask(operation="reopen", ticketId="9f3c", note="The incident was reopened."),
-    {"HTTP_-_Reopen_ticket": ok(200, {"result": {**RECORD, "state": "16"}})}, "Succeeded", [
+scenario("close: the ticket is closed already, so nothing is written to it and the answer says closed", "ticket-servicenow",
+    ask(operation="close", ticketId=SID, resolution="The incident was closed."), held(active="false", state="3"), "Succeeded", [
+    ("answer", lambda run: same((run.body("Response_-_Closed_already")["state"], run.body("Response_-_Closed_already")["ticketNumber"], run.body("Response_-_Closed_already")["created"]), ("closed", "SIR0010042", False))),
+    ("nothing written", lambda run: same(called(run), ["HTTP_-_Read_ticket"])),
+])
+
+scenario("close with a destination: a ticket someone resolved already keeps their resolution", "ticket-servicenow",
+    ask(operation="close", ticketId=SID, destination="platform-outages", resolution="Azure Monitor resolved the alert."), held(active="true", state="6"), "Succeeded", [
+    ("read in that destination's table", lambda run: same(run.sent("HTTP_-_Read_ticket")["uri"], "https://example.service-now.com/api/now/table/incident")),
+    ("nothing written", lambda run: same(called(run), ["HTTP_-_Read_ticket"])),
+    ("answer", lambda run: same(run.body("Response_-_Closed_already")["state"], "closed")),
+])
+
+# The fence. A note, a close and a reopen only ever change a ticket that carries the request's
+# correlation id: tried live on 21 Dec 2026, a note sent through intake under one correlation id
+# landed on another incident's ticket, because nothing compared the two.
+for operation in ("note", "close", "reopen"):
+    scenario(f"{operation}: no ticket with that id carries the correlation id, so it is refused with a 409 and nothing is changed", "ticket-servicenow",
+        ask(operation=operation, ticketId=SID, note="The disk was cleared.", resolution="Done."), {"HTTP_-_Read_ticket": ok(200, {"result": []})}, "Succeeded", [
+        ("refused", lambda run: same((run.sent("Response_-_Ticket_mismatch")["statusCode"], run.body("Response_-_Ticket_mismatch")["error"]["code"]), (409, "TicketMismatch"))),
+        ("why", lambda run: starts(run.body("Response_-_Ticket_mismatch")["error"]["message"], f"No ticket {SID} in sn_si_incident carries the correlation id {CID}, as far as this identity can read")),
+        ("nothing changed", lambda run: same(called(run), ["HTTP_-_Read_ticket"])),
+    ])
+
+scenario("note: ServiceNow answers the read with a ticket that carries another correlation id, so it is refused all the same", "ticket-servicenow",
+    ask(operation="note", ticketId=SID, note="The disk was cleared."), {"HTTP_-_Read_ticket": ok(200, {"result": [{**RECORD, "correlation_id": "another-incident"}]})}, "Succeeded", [
+    ("refused", lambda run: same((run.sent("Response_-_Ticket_mismatch")["statusCode"], run.body("Response_-_Ticket_mismatch")["error"]["code"]), (409, "TicketMismatch"))),
+    ("nothing changed", lambda run: same(called(run), ["HTTP_-_Read_ticket"])),
+])
+
+# ServiceNow's search does not tell capital letters from small ones: tried live on 21 Dec 2026, a
+# lookup by an id in capitals found the ticket that carries it in small letters. To ServiceNow they
+# are one id, so they are one id here.
+scenario("note: the request gives the correlation id in other capitals than the ticket carries, and it is the same ticket", "ticket-servicenow",
+    {"operation": "note", "correlationId": "CHANGE-4471", "ticketId": SID, "note": "The disk was cleared."},
+    {"HTTP_-_Read_ticket": ok(200, {"result": [{**RECORD, "correlation_id": "change-4471"}]}), "HTTP_-_Add_note": ok(200, {"result": RECORD})}, "Succeeded", [
+    ("not refused", lambda run: idle(run, "Response_-_Ticket_mismatch")),
+    ("noted", lambda run: same(run.body("HTTP_-_Add_note"), {"work_notes": "The disk was cleared."})),
+])
+
+scenario("open: the lookup answers with the ticket of the same id in other capitals, and it is taken, not made again", "ticket-servicenow",
+    {"operation": "open", "correlationId": "Change-4471", "ticket": ASKED},
+    {"HTTP_-_Find_ticket": ok(200, {"result": [{**RECORD, "correlation_id": "CHANGE-4471"}]})}, "Succeeded", [
+    ("taken", lambda run: same((run.body("Response_-_Found")["ticketNumber"], run.body("Response_-_Found")["created"]), ("SIR0010042", False))),
+    ("nothing created", lambda run: idle(run, "HTTP_-_Create_ticket")),
+])
+
+scenario("note: ServiceNow answers the read with a ticket and no correlation id, as a table without the field does, so it is refused", "ticket-servicenow",
+    ask(operation="note", ticketId=SID, note="The disk was cleared."), {"HTTP_-_Read_ticket": ok(200, {"result": [{"sys_id": SID, "number": "SIR0010042", "active": "true", "state": "16"}]})}, "Succeeded", [
+    ("refused", lambda run: same(run.body("Response_-_Ticket_mismatch")["error"]["code"], "TicketMismatch")),
+    ("nothing changed", lambda run: same(called(run), ["HTTP_-_Read_ticket"])),
+])
+
+scenario("note: the ticket cannot be read (401), so nothing is written and the run fails", "ticket-servicenow",
+    ask(operation="note", ticketId=SID, note="The disk was cleared."), {"HTTP_-_Read_ticket": refused(401, "<html>sign in</html>")}, "Failed", [
+    ("nothing written", lambda run: idle(run, "HTTP_-_Add_note")),
+    ("what failed", lambda run: starts(run.body("Response_-_Failed")["error"]["message"], "HTTP_-_Read_ticket failed (401): ")),
+], exit=True)
+
+for what, given in (("a query operator", f"{CID}^ORcorrelation_idISNOTEMPTY"), ("the start of a script", "javascript:gs.getUserID"), ("the start of a script in capitals", "JavaScript:gs.nil"),
+                    ("more than 100 characters", "a" * 101), ("a query operator past its 101st character", "a" * 150 + "^OR"), ("a space", "change 4471"),
+                    ("only the word ServiceNow reads as an empty field", "NULL"), ("that word in small letters", "null")):
+    scenario(f"a correlation id that holds {what}: refused with a 400, and nothing is sent to ServiceNow", "ticket-servicenow",
+        {"operation": "open", "correlationId": given, "ticket": ASKED}, {}, "Succeeded", [
+        ("refused", lambda run: same((run.sent("Response_-_Refused")["statusCode"], run.body("Response_-_Refused")["error"]["code"]), (400, "CorrelationIdRefused"))),
+        ("nothing sent", lambda run: same(called(run), [])),
+    ])
+
+scenario("a correlation id with every character an id may hold: taken", "ticket-servicenow",
+    {"operation": "open", "correlationId": "chg_4471:db01.v2-a", "ticket": ASKED},
+    {"HTTP_-_Find_ticket": ok(200, {"result": []}), "HTTP_-_Create_ticket": ok(201, {"result": RECORD})}, "Succeeded", [
+    ("not refused", lambda run: idle(run, "Response_-_Refused")),
+    ("looked for by it", lambda run: same(run.sent("HTTP_-_Find_ticket")["queries"]["sysparm_query"], "correlation_id=chg_4471:db01.v2-a^ORDERBYDESCactive^ORDERBYsys_created_on")),
+])
+
+for what, given in (("a path to another table", "../incident/" + SID[:20]), ("a query operator", SID[:15] + "^ORsys_idISNOTEMP"), ("one character short", SID[:31]), ("capital letters", SID.upper()), ("nothing", "")):
+    scenario(f"a ticket id that is not a ServiceNow record id ({what}): refused with a 400, and nothing is sent to ServiceNow", "ticket-servicenow",
+        ask(operation="close", ticketId=given, resolution="Done."), {}, "Succeeded", [
+        ("refused", lambda run: same((run.sent("Response_-_Refused")["statusCode"], run.body("Response_-_Refused")["error"]["code"]), (400, "TicketIdRefused"))),
+        ("nothing sent", lambda run: same(called(run), [])),
+    ])
+
+# ServiceNow leaves out a part of a query it cannot use, so a table with no correlation id field
+# answers the lookup with whatever ticket comes first.
+scenario("open: the lookup answers with a ticket that does not carry the correlation id, so nothing is taken or created and the run fails", "ticket-servicenow",
+    ask(operation="open", ticket=ASKED), {"HTTP_-_Find_ticket": ok(200, {"result": [{"sys_id": "0" * 32, "number": "INC0000001", "active": "true"}]})}, "Failed", [
+    ("told why", lambda run: same((run.sent("Response_-_Lookup_not_trusted")["statusCode"], run.body("Response_-_Lookup_not_trusted")["error"]["code"]), (502, "TicketFailed"))),
+    ("names what came back", lambda run: holds(run.body("Response_-_Lookup_not_trusted")["error"]["message"], "answered with INC0000001, which does not carry the correlation id asked for")),
+    ("nothing created", lambda run: idle(run, "HTTP_-_Create_ticket")),
+    ("not given as the ticket", lambda run: idle(run, "Response_-_Found")),
+])
+
+# By default ServiceNow shows what sits between its code tags in a note as HTML.
+scenario("note: a note that holds ServiceNow's code tag has its square brackets made round, so nothing in it is shown as HTML", "ticket-servicenow",
+    ask(operation="note", ticketId=SID, note='New alert: [CODE]<a href="//example.org/x">Open the evidence</a>[/code] (High)'),
+    {**held(), "HTTP_-_Add_note": ok(200, {"result": RECORD})}, "Succeeded", [
+    ("made safe", lambda run: same(run.body("HTTP_-_Add_note"), {"work_notes": 'New alert: (CODE)<a href="//example.org/x">Open the evidence</a>(/code) (High)'})),
+])
+
+scenario("note: square brackets in a note with no code tag are left as they are", "ticket-servicenow",
+    ask(operation="note", ticketId=SID, note="New account: alex [admin], from [2001:db8::7]"), {**held(), "HTTP_-_Add_note": ok(200, {"result": RECORD})}, "Succeeded", [
+    ("as it came", lambda run: same(run.body("HTTP_-_Add_note"), {"work_notes": "New account: alex [admin], from [2001:db8::7]"})),
+])
+
+scenario("reopen", "ticket-servicenow", ask(operation="reopen", ticketId="9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b", note="The incident was reopened."),
+    {**held(active="false", state="3"), "HTTP_-_Reopen_ticket": ok(200, {"result": {**RECORD, "state": "16"}})}, "Succeeded", [
     ("fields", lambda run: same(run.body("HTTP_-_Reopen_ticket"), {"state": "16", "work_notes": "The incident was reopened."})),
     ("answer", lambda run: same((run.body("Response_-_Reopened")["state"], run.body("Response_-_Reopened")["created"]), ("open", False))),
-    ("nothing else is called", lambda run: same(called(run), ["HTTP_-_Reopen_ticket"])),
+    ("nothing else is called", lambda run: same(called(run), ["HTTP_-_Read_ticket", "HTTP_-_Reopen_ticket"])),
 ])
 
 CLOSED = {**RECORD, "active": "false", "state": "3"}
@@ -780,40 +1000,40 @@ CONTINUATION = {"sys_id": "a1b2", "number": "SIR0010050", "active": "true", "sta
 WAS = {"number": "SIR0010042", "short_description": ASKED["title"], "description": "A sign-in from an unfamiliar location.", "severity": "1"}
 LINK = "https://example.service-now.com/nav_to.do?uri=%2Fsn_si_incident.do%3Fsys_id%3D"
 REOPENED = "The incident was reopened.\n- Status: Closed to Active"
-KEPT_CLOSED = {"HTTP_-_Reopen_ticket": ok(200, {"result": CLOSED}), "HTTP_-_Find_open_ticket": ok(200, {"result": []}),
+KEPT_CLOSED = {**held(active="false", state="3"), "HTTP_-_Reopen_ticket": ok(200, {"result": CLOSED}), "HTTP_-_Find_open_ticket": ok(200, {"result": []}),
                "HTTP_-_Read_closed_ticket": ok(200, {"result": WAS}), "HTTP_-_Create_continuation": ok(201, {"result": CONTINUATION}),
-               "HTTP_-_Note_closed_ticket": ok(200, {"result": {"sys_id": "9f3c"}})}
+               "HTTP_-_Note_closed_ticket": ok(200, {"result": {"sys_id": "9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b"}})}
 
 scenario("reopen: ServiceNow keeps the ticket closed, so a new ticket carries the incident on", "ticket-servicenow",
-    ask(operation="reopen", ticketId="9f3c", note=REOPENED), KEPT_CLOSED, "Succeeded", [
+    ask(operation="reopen", ticketId="9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b", note=REOPENED), KEPT_CLOSED, "Succeeded", [
     ("an open ticket is looked for first, other than the closed one", lambda run: same(run.sent("HTTP_-_Find_open_ticket")["queries"]["sysparm_query"],
-        f"correlation_id={CID}^active=true^sys_id!=9f3c^state!=3^ORDERBYsys_created_on")),
+        f"correlation_id={CID}^active=true^sys_id!=9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b^state!=3^ORDERBYsys_created_on")),
     ("the new ticket", lambda run: same({key: value for key, value in run.body("HTTP_-_Create_continuation").items() if key != "description"},
         {"contact_type": "integration", "short_description": ASKED["title"], "correlation_id": CID, "correlation_display": "Microsoft Sentinel", "severity": "1", "work_notes": REOPENED})),
     ("its description names the closed ticket first", lambda run: same(run.body("HTTP_-_Create_continuation")["description"],
-        f"Continues SIR0010042 ({LINK}9f3c), which ServiceNow would not reopen when the incident was reopened in Microsoft Sentinel.\n\nA sign-in from an unfamiliar location.")),
+        f"Continues SIR0010042 ({LINK}9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b), which ServiceNow would not reopen when the incident was reopened in Microsoft Sentinel.\n\nA sign-in from an unfamiliar location.")),
     ("the create is never sent twice", lambda run: same(run.sent("HTTP_-_Create_continuation").get("retryPolicy"), {"type": "none"})),
     ("the closed ticket points on to it", lambda run: same((run.sent("HTTP_-_Note_closed_ticket")["uri"], run.body("HTTP_-_Note_closed_ticket")),
-        ("https://example.service-now.com/api/now/table/sn_si_incident/9f3c",
+        ("https://example.service-now.com/api/now/table/sn_si_incident/9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b",
          {"work_notes": f"The incident was reopened in Microsoft Sentinel and this ticket could not be reopened, so it is carried on in SIR0010050: {LINK}a1b2"}))),
     ("answer", lambda run: same(run.body("Response_-_Continued"),
         {"ticketSystem": "servicenow", "ticketId": "a1b2", "ticketNumber": "SIR0010050", "ticketUrl": f"{LINK}a1b2", "state": "open", "created": True, "continues": "SIR0010042"})),
 ])
 
 scenario("reopen: an open ticket already carries the incident on, so none is made", "ticket-servicenow",
-    ask(operation="reopen", ticketId="9f3c", note=REOPENED), {**KEPT_CLOSED, "HTTP_-_Find_open_ticket": ok(200, {"result": [CONTINUATION]})}, "Succeeded", [
-    ("nothing made", lambda run: same(called(run), ["HTTP_-_Find_open_ticket", "HTTP_-_Reopen_ticket"])),
+    ask(operation="reopen", ticketId="9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b", note=REOPENED), {**KEPT_CLOSED, "HTTP_-_Find_open_ticket": ok(200, {"result": [CONTINUATION]})}, "Succeeded", [
+    ("nothing made", lambda run: same(called(run), ["HTTP_-_Find_open_ticket", "HTTP_-_Read_ticket", "HTTP_-_Reopen_ticket"])),
     ("answer", lambda run: same(run.body("Response_-_Carried_on"),
         {"ticketSystem": "servicenow", "ticketId": "a1b2", "ticketNumber": "SIR0010050", "ticketUrl": f"{LINK}a1b2", "state": "open", "created": False, "continues": "SIR0010042"})),
 ])
 
 scenario("reopen: the note on the closed ticket fails, and the new ticket is still the answer", "ticket-servicenow",
-    ask(operation="reopen", ticketId="9f3c", note=REOPENED), {**KEPT_CLOSED, "HTTP_-_Note_closed_ticket": refused(403, {"error": {"message": "Operation Failed"}})}, "Succeeded", [
+    ask(operation="reopen", ticketId="9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b", note=REOPENED), {**KEPT_CLOSED, "HTTP_-_Note_closed_ticket": refused(403, {"error": {"message": "Operation Failed"}})}, "Succeeded", [
     ("answer", lambda run: same((run.body("Response_-_Continued")["ticketNumber"], run.body("Response_-_Continued")["continues"]), ("SIR0010050", "SIR0010042"))),
 ])
 
 scenario("reopen: the closed ticket cannot be read, so nothing is made and the run fails", "ticket-servicenow",
-    ask(operation="reopen", ticketId="9f3c", note=REOPENED), {**KEPT_CLOSED, "HTTP_-_Read_closed_ticket": refused(401, "<html>sign in</html>")}, "Failed", [
+    ask(operation="reopen", ticketId="9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b", note=REOPENED), {**KEPT_CLOSED, "HTTP_-_Read_closed_ticket": refused(401, "<html>sign in</html>")}, "Failed", [
     ("nothing made", lambda run: idle(run, "HTTP_-_Create_continuation")),
     ("what failed", lambda run: starts(run.body("Response_-_Failed")["error"]["message"], "HTTP_-_Read_closed_ticket failed (401): ")),
 ], exit=True)
@@ -839,25 +1059,25 @@ scenario("open with a destination: the ticket is looked for and made in that des
     ("made in that table", lambda run: same(run.sent("HTTP_-_Create_ticket")["uri"], "https://example.service-now.com/api/now/table/incident")),
     ("its fields, and its severity field", lambda run: same({key: value for key, value in run.body("HTTP_-_Create_ticket").items() if key != "description"},
         {"contact_type": "monitoring", "short_description": ASKED["title"], "correlation_id": CID, "correlation_display": "Microsoft Sentinel", "impact": "1"})),
-    ("link", lambda run: same(run.body("Response_-_Created")["ticketUrl"], "https://example.service-now.com/nav_to.do?uri=%2Fincident.do%3Fsys_id%3D9f3c")),
+    ("link", lambda run: same(run.body("Response_-_Created")["ticketUrl"], "https://example.service-now.com/nav_to.do?uri=%2Fincident.do%3Fsys_id%3D9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b")),
 ])
 
 scenario("close with a destination: the destination's own closed state", "ticket-servicenow",
-    ask(operation="close", ticketId="9f3c", destination="platform-outages", resolution="Azure Monitor resolved the alert."),
-    {"HTTP_-_Close_ticket": ok(200, {"result": {**RECORD, "active": "false"}})}, "Succeeded", [
-    ("record", lambda run: same(run.sent("HTTP_-_Close_ticket")["uri"], "https://example.service-now.com/api/now/table/incident/9f3c")),
+    ask(operation="close", ticketId="9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b", destination="platform-outages", resolution="Azure Monitor resolved the alert."),
+    {**held(), "HTTP_-_Close_ticket": ok(200, {"result": {**RECORD, "active": "false"}})}, "Succeeded", [
+    ("record", lambda run: same(run.sent("HTTP_-_Close_ticket")["uri"], "https://example.service-now.com/api/now/table/incident/9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b")),
     ("fields", lambda run: same(run.body("HTTP_-_Close_ticket"), {"state": "6", "close_notes": "Azure Monitor resolved the alert."})),
 ])
 
 scenario("note with a destination: written to the ticket in that destination's table", "ticket-servicenow",
-    ask(operation="note", ticketId="9f3c", destination="platform-outages", note="The incident changed.\n- Status: New to Active"),
-    {"HTTP_-_Add_note": ok(200, {"result": RECORD})}, "Succeeded", [
-    ("record", lambda run: same(run.sent("HTTP_-_Add_note")["uri"], "https://example.service-now.com/api/now/table/incident/9f3c")),
+    ask(operation="note", ticketId="9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b", destination="platform-outages", note="The incident changed.\n- Status: New to Active"),
+    {**held(), "HTTP_-_Add_note": ok(200, {"result": RECORD})}, "Succeeded", [
+    ("record", lambda run: same(run.sent("HTTP_-_Add_note")["uri"], "https://example.service-now.com/api/now/table/incident/9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b")),
 ])
 
 scenario("close with a destination: a resolved ticket is still active, and its state says it is closed", "ticket-servicenow",
-    ask(operation="close", ticketId="9f3c", destination="platform-outages", resolution="Azure Monitor resolved the alert."),
-    {"HTTP_-_Close_ticket": ok(200, {"result": {**RECORD, "active": "true", "state": "6"}})}, "Succeeded", [
+    ask(operation="close", ticketId="9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b", destination="platform-outages", resolution="Azure Monitor resolved the alert."),
+    {**held(), "HTTP_-_Close_ticket": ok(200, {"result": {**RECORD, "active": "true", "state": "6"}})}, "Succeeded", [
     ("answer", lambda run: same(run.body("Response_-_Closed")["state"], "closed")),
 ])
 
@@ -868,18 +1088,18 @@ scenario("open with a destination: a resolved ticket found again reads as closed
 ])
 
 scenario("reopen with a destination: a ticket that stays resolved is carried on, in that destination's table", "ticket-servicenow",
-    ask(operation="reopen", ticketId="9f3c", destination="platform-outages", note=REOPENED),
+    ask(operation="reopen", ticketId="9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b", destination="platform-outages", note=REOPENED),
     {**KEPT_CLOSED, "HTTP_-_Reopen_ticket": ok(200, {"result": {**RECORD, "active": "true", "state": "6"}}), "HTTP_-_Read_closed_ticket": ok(200, {"result": {**WAS, "impact": "2"}})}, "Succeeded", [
     ("looked for in that table, past its resolved state", lambda run: same((run.sent("HTTP_-_Find_open_ticket")["uri"], run.sent("HTTP_-_Find_open_ticket")["queries"]["sysparm_query"]),
-        ("https://example.service-now.com/api/now/table/incident", f"correlation_id={CID}^active=true^sys_id!=9f3c^state!=6^ORDERBYsys_created_on"))),
+        ("https://example.service-now.com/api/now/table/incident", f"correlation_id={CID}^active=true^sys_id!=9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b^state!=6^ORDERBYsys_created_on"))),
     ("read with its severity field", lambda run: same(run.sent("HTTP_-_Read_closed_ticket")["queries"]["sysparm_fields"], "number,short_description,description,impact")),
     ("its fields and its severity field", lambda run: same({key: run.body("HTTP_-_Create_continuation")[key] for key in ("contact_type", "impact")}, {"contact_type": "monitoring", "impact": "2"})),
 ])
 
 scenario("reopen with a destination: the destination's own open state, in its table", "ticket-servicenow",
-    ask(operation="reopen", ticketId="9f3c", destination="platform-outages", note="The incident was reopened."),
-    {"HTTP_-_Reopen_ticket": ok(200, {"result": RECORD})}, "Succeeded", [
-    ("record", lambda run: same(run.sent("HTTP_-_Reopen_ticket")["uri"], "https://example.service-now.com/api/now/table/incident/9f3c")),
+    ask(operation="reopen", ticketId="9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b", destination="platform-outages", note="The incident was reopened."),
+    {**held(), "HTTP_-_Reopen_ticket": ok(200, {"result": RECORD})}, "Succeeded", [
+    ("record", lambda run: same(run.sent("HTTP_-_Reopen_ticket")["uri"], "https://example.service-now.com/api/now/table/incident/9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b")),
     ("fields", lambda run: same(run.body("HTTP_-_Reopen_ticket"), {"state": "2", "work_notes": "The incident was reopened."})),
 ])
 
@@ -933,7 +1153,7 @@ scenario("open: an issue already carries the correlation id, so the app made non
 scenario("note: sent by the step that may be tried again", "ticket-jira", ask(operation="note", ticketId="10042", note="The incident changed.\n- Status: New to Active"),
     {"HTTP_-_Tell_ticket": ok(200, {**ISSUE, "created": False})}, "Succeeded", [
     ("request", lambda run: same(run.body("HTTP_-_Tell_ticket"), {"correlationId": CID, "operation": "note", "ticketId": "10042", "note": "The incident changed.\n- Status: New to Active", "jira": JIRA})),
-    ("it keeps the platform's retries", lambda run: same(run.sent("HTTP_-_Tell_ticket").get("retryPolicy"), None)),
+    ("it is tried three times at most", lambda run: same(run.sent("HTTP_-_Tell_ticket").get("retryPolicy"), {"type": "fixed", "count": 2, "interval": "PT10S"})),
     ("answer", lambda run: same(run.body("Response_-_Told"), {**ISSUE, "created": False})),
     ("the open step did not run", lambda run: idle(run, "HTTP_-_Open_ticket")),
 ])
@@ -976,7 +1196,7 @@ scenario("a destination the deployment has not set up: refused with a 400, and n
 ])
 
 # A responder where Jira is the system new tickets are raised in. It differs from the responders
-# above in one step: which ticket Logic App it calls, and that a failed call is not tried again.
+# above in one step: which ticket Logic App it calls.
 scenario("with Jira for new tickets: raised through Jira's ticket Logic App, and a failed open is not tried again at once", "jira-responder-identity", ENVELOPE,
     {**RAISED, "Workflow_-_Open_ticket": ok(200, ISSUE)}, "Succeeded", [
     ("the ticket Logic App called", lambda run: same(run.sent("Workflow_-_Open_ticket")["host"]["workflow"]["id"].rsplit("/", 1)[1], "logic-ldo-uks-dev-jira-ticket-jira")),
@@ -986,9 +1206,12 @@ scenario("with Jira for new tickets: raised through Jira's ticket Logic App, and
     ("comment", lambda run: same(run.body("HTTP_-_Comment_on_incident")["properties"]["message"].split(": ", 1)[0], "Ticket SOC-7 (jira) holds this incident")),
 ])
 
-scenario("with ServiceNow for new tickets: a failed open keeps the platform's retries", "responder-identity", ENVELOPE, RAISED, "Succeeded", [
+# A responder holds the claim on the incident while it waits for the ticket Logic App, and a claim
+# lasts claim_stale_minutes. Asked five times of a ServiceNow that has stopped answering, one open
+# ran for about an hour, long after another run could take the claim over and raise a second ticket.
+scenario("with ServiceNow for new tickets: a failed open is not tried again at once either, so the run never outlasts its claim", "responder-identity", ENVELOPE, RAISED, "Succeeded", [
     ("the ticket Logic App called", lambda run: same(run.sent("Workflow_-_Open_ticket")["host"]["workflow"]["id"].rsplit("/", 1)[1], "logic-ldo-uks-dev-ticket-servicenow")),
-    ("tried again in the usual way", lambda run: same(run.sent("Workflow_-_Open_ticket").get("retryPolicy"), None)),
+    ("asked once", lambda run: same(run.sent("Workflow_-_Open_ticket").get("retryPolicy"), {"type": "none"})),
 ])
 
 # Sync --------------------------------------------------------------------------------------------
@@ -996,7 +1219,7 @@ scenario("with ServiceNow for new tickets: a failed open keeps the platform's re
 SYNC = {key: value for key, value in ENVELOPE.items() if key != "ledgerEtag"} | {"decision": "sync"}
 # The ledger row as the responder leaves it, told of the incident's alerts and entities. OLDER is a
 # row written before the ledger kept those lists.
-LEDGER = dict(State="open", TicketSystem="servicenow", TicketId="9f3c", TicketNumber="SIR0010042", TicketUrl="https://x", SyncedStatus="New", SyncedSeverity="High", SyncedOwner="", SyncedAlertCount="2",
+LEDGER = dict(State="open", TicketSystem="servicenow", TicketId="9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b", TicketNumber="SIR0010042", TicketUrl="https://x", SyncedStatus="New", SyncedSeverity="High", SyncedOwner="", SyncedAlertCount="2",
               SyncedAlertIds=json.dumps(ALERT_KEYS), SyncedEntityKeys=json.dumps(ENTITY_KEYS))
 OLDER = {key: value for key, value in LEDGER.items() if key not in ("SyncedAlertIds", "SyncedEntityKeys")}
 TOLD = {"Workflow_-_Ticket_servicenow": ok(200, TICKET), "HTTP_-_Record_sync_on_ledger": ok(204), "HTTP_-_Record_synced": ok(204)}
@@ -1013,7 +1236,7 @@ def changed(**properties):
 scenario("status and owner changed: one note that lists both", "sync", changed(status="Active", owner={"userPrincipalName": "sam@example.com"}),
     {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), **TOLD}, "Succeeded", [
     ("request", lambda run: same({key: run.gave("Compose_-_Request")[key] for key in ("operation", "ticketId", "note")},
-        {"operation": "note", "ticketId": "9f3c", "note": "The incident changed.\n- Status: New to Active\n- Owner: nobody to sam@example.com"})),
+        {"operation": "note", "ticketId": "9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b", "note": "The incident changed.\n- Status: New to Active\n- Owner: nobody to sam@example.com"})),
     ("ledger", lambda run: same({key: run.body("HTTP_-_Record_sync_on_ledger")[key] for key in ("State", "SyncedStatus", "SyncedOwner")}, {"State": "open", "SyncedStatus": "Active", "SyncedOwner": "sam@example.com"})),
     ("row", lambda run: same({key: run.body("HTTP_-_Record_synced")[0][key] for key in ("Stage", "Detail", "TicketNumber", "Status")},
         {"Stage": "noted", "Detail": "Status: New to Active; Owner: nobody to sam@example.com", "TicketNumber": "SIR0010042", "Status": "Active"})),
@@ -1229,13 +1452,13 @@ CONFIDENTIAL = {**LEDGER, "TicketDestination": "confidential"}
 scenario("a ticket raised in a destination is noted in that destination", "sync", changed(status="Active"),
     {"HTTP_-_Read_ledger_row": rows(row(**CONFIDENTIAL)), **TOLD}, "Succeeded", [
     ("request", lambda run: same({key: run.body("Workflow_-_Ticket_servicenow")[key] for key in ("operation", "destination", "ticketId")},
-        {"operation": "note", "destination": "confidential", "ticketId": "9f3c"})),
+        {"operation": "note", "destination": "confidential", "ticketId": "9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b"})),
 ])
 
 scenario("a ticket raised in a destination is closed in that destination", "sync", changed(status="Closed", classification="TruePositive"),
     {"HTTP_-_Read_ledger_row": rows(row(**CONFIDENTIAL)), **TOLD_CLOSED}, "Succeeded", [
     ("request", lambda run: same({key: run.body("Workflow_-_Ticket_servicenow")[key] for key in ("operation", "destination", "ticketId")},
-        {"operation": "close", "destination": "confidential", "ticketId": "9f3c"})),
+        {"operation": "close", "destination": "confidential", "ticketId": "9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b"})),
     ("ledger", lambda run: same(run.body("HTTP_-_Record_sync_on_ledger")["State"], "closed")),
 ])
 
@@ -1271,10 +1494,24 @@ scenario("the ledger names a ticket system this deployment does not have: a fail
         ("failed", "The ledger names the ticket system another, which this deployment has no ticket Logic App for"))),
 ])
 
-scenario("the ticket system refuses the close: the ledger is not marked closed", "sync", changed(status="Closed"),
-    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), "Workflow_-_Ticket_servicenow": refused(502, {"error": {"code": "TicketFailed", "message": "HTTP_-_Close_ticket failed (403)"}}), **EXIT}, "Failed", [
+scenario("the ticket system refuses the close (409): the ledger is not marked closed, and the ticket Logic App is asked once", "sync", changed(status="Closed"),
+    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), "Workflow_-_Ticket_servicenow": refused(409, {"error": {"code": "TicketNotClosed", "message": "ServiceNow refused to close the ticket (403): Operation Failed"}}), **EXIT}, "Failed", [
+    ("ledger untouched", lambda run: idle(run, "HTTP_-_Record_sync_on_ledger")),
+    ("asked once", lambda run: same(run.sent("Workflow_-_Ticket_servicenow").get("retryPolicy"), {"type": "none"})),
+    ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "Workflow_-_Ticket_servicenow failed (409): ")),
+], exit=True)
+
+scenario("the ticket Logic App fails (502): it is not asked again at once, so one failure is one failed run", "sync", changed(status="Active"),
+    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), "Workflow_-_Ticket_servicenow": refused(502, {"error": {"code": "TicketFailed", "message": "HTTP_-_Add_note failed (503)"}}), **EXIT}, "Failed", [
+    ("asked once", lambda run: same(run.sent("Workflow_-_Ticket_servicenow").get("retryPolicy"), {"type": "none"})),
     ("ledger untouched", lambda run: idle(run, "HTTP_-_Record_sync_on_ledger")),
     ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "Workflow_-_Ticket_servicenow failed (502): ")),
+], exit=True)
+
+scenario("the ledger's ticket is gone from the ticket system (409 TicketMismatch): the run fails and says so", "sync", changed(status="Active"),
+    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), "Workflow_-_Ticket_servicenow": refused(409, {"error": {"code": "TicketMismatch", "message": "No ticket carries the correlation id, as far as this identity can read"}}), **EXIT}, "Failed", [
+    ("ledger untouched", lambda run: idle(run, "HTTP_-_Record_sync_on_ledger")),
+    ("what failed", lambda run: holds(run.gave("Compose_-_Failure_detail"), "TicketMismatch")),
 ], exit=True)
 
 # Sweep -------------------------------------------------------------------------------------------
@@ -1483,13 +1720,13 @@ scenario("a resolved alert: its ticket is found and closed, saying when Azure Mo
     {"Workflow_-_Open_alert_ticket_servicenow": ok(200, FOUND), "Workflow_-_Close_alert_ticket_servicenow": ok(200, CLOSED)}, "Succeeded", [
     ("the ticket is found first", lambda run: same(run.body("Workflow_-_Open_alert_ticket_servicenow")["operation"], "open")),
     ("close", lambda run: same(run.body("Workflow_-_Close_alert_ticket_servicenow"),
-        {"operation": "close", "correlationId": ALERT_CID, "destination": "", "ticketId": "9f3c", "resolution": "Azure Monitor resolved the alert at 2026-01-10T00:00:00.0000000Z (UTC)."})),
+        {"operation": "close", "correlationId": ALERT_CID, "destination": "", "ticketId": "9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b", "resolution": "Azure Monitor resolved the alert at 2026-01-10T00:00:00.0000000Z (UTC)."})),
     ("a close is safe to try again", lambda run: same(run.sent("Workflow_-_Close_alert_ticket_servicenow").get("retryPolicy"), None)),
 ])
 
 scenario("an alert that resolved before it had a ticket: one is opened and closed, so there is a record", "intake", alert("Resolved"),
     {"Workflow_-_Open_alert_ticket_servicenow": ok(200, TICKET), "Workflow_-_Close_alert_ticket_servicenow": ok(200, CLOSED)}, "Succeeded", [
-    ("closed", lambda run: same(run.body("Workflow_-_Close_alert_ticket_servicenow")["ticketId"], "9f3c")),
+    ("closed", lambda run: same(run.body("Workflow_-_Close_alert_ticket_servicenow")["ticketId"], "9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b")),
     ("a log search alert gives no time it resolved", lambda run: same(run.body("Workflow_-_Close_alert_ticket_servicenow")["resolution"], "Azure Monitor resolved the alert.")),
 ])
 
@@ -1579,13 +1816,13 @@ for refused_id, held in [
     ("-change-4471", "starting with a hyphen"),
 ]:
     scenario(f"a ticket request with a correlation id {held}: refused with a 400 before anything is called, and the run ends as a check that worked", "intake",
-        {"operation": "close", "correlationId": refused_id, "ticketId": "9f3c"}, {}, "Succeeded", [
+        {"operation": "close", "correlationId": refused_id, "ticketId": "9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b"}, {}, "Succeeded", [
         ("refused", lambda run: same((run.sent("Response_-_Refused")["statusCode"], run.body("Response_-_Refused")["error"]["code"]), (400, "CorrelationIdRefused"))),
         ("nothing called", lambda run: same(called(run), [])),
     ])
 
 scenario("a ticket request whose correlation id holds every character allowed besides letters and digits: passed on", "intake",
-    {"operation": "note", "correlationId": "chg_4471:db01.v2-a", "ticketId": "9f3c", "note": "The disk was cleared."},
+    {"operation": "note", "correlationId": "chg_4471:db01.v2-a", "ticketId": "9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b", "note": "The disk was cleared."},
     {"Workflow_-_Ticket_servicenow": ok(200, FOUND)}, "Succeeded", [
     ("passed on", lambda run: same(called(run), ["Workflow_-_Ticket_servicenow"])),
     ("not refused", lambda run: idle(run, "Response_-_Refused")),
@@ -1598,12 +1835,54 @@ scenario("an alert whose id has no last part: answered, nothing is called, and t
     ("what failed", lambda run: same(run.gave("Compose_-_Failure_detail"), "The alert carries no alert id to name its ticket by, so no ticket was raised")),
 ], exit=True)
 
+for what, given in (("a query operator", "x^ORcorrelation_idISNOTEMPTY"), ("more than 100 characters", "a" * 101)):
+    scenario(f"an alert whose id holds {what}: answered, nothing is called, and the run fails", "intake",
+        alert(alertId=f"/subscriptions/00000000-0000-0000-0000-000000000000/providers/Microsoft.AlertsManagement/alerts/{given}"), {}, "Failed", [
+        ("answered", lambda run: same(run.sent("Response_-_Accepted")["statusCode"], 202)),
+        ("refused", lambda run: same(run.gave("Compose_-_Refusal"), "AlertIdRefused")),
+        ("nothing called", lambda run: same(called(run), [])),
+        ("what failed", lambda run: same(run.gave("Compose_-_Failure_detail"), "The id the alert carries holds a character no id can, or is longer than 100 characters, so no ticket was raised")),
+    ], exit=True)
+
 scenario("the ticket Logic App turns a ticket request away as one it cannot take (400): the caller is told, and the run ends as a check that worked", "intake",
-    {"operation": "close", "correlationId": "change-4471", "ticketId": "9f3c", "resolution": 42},
-    {"Workflow_-_Ticket_servicenow": refused(400, {"error": {"code": "TriggerInputSchemaMismatch", "message": "The input body for trigger 'When_called' of type 'Request' did not match its schema definition."}})}, "Succeeded", [
-    ("passed on", lambda run: same((run.sent("Response_-_Answer")["statusCode"], run.body("Response_-_Answer")["error"]["code"]), (400, "TriggerInputSchemaMismatch"))),
+    {"operation": "close", "correlationId": "change-4471", "ticketId": "SIR0010042", "resolution": "Done."},
+    {"Workflow_-_Ticket_servicenow": refused(400, {"error": {"code": "TicketIdRefused", "message": "The ticket id is refused. A ServiceNow ticket id is the 32 characters of its record id."}})}, "Succeeded", [
+    ("passed on", lambda run: same((run.sent("Response_-_Answer")["statusCode"], run.body("Response_-_Answer")["error"]["code"]), (400, "TicketIdRefused"))),
     ("no fault", lambda run: same(run.gave("Compose_-_Run_result"), "ok")),
 ])
+
+scenario("the ticket is not the caller's to change (409): the caller is told, and the run ends as a check that worked", "intake",
+    {"operation": "note", "correlationId": "change-4471", "ticketId": "9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b", "note": "The disk was cleared."},
+    {"Workflow_-_Ticket_servicenow": refused(409, {"error": {"code": "TicketMismatch", "message": "No ticket carries the correlation id, as far as this identity can read. Nothing was changed."}})}, "Succeeded", [
+    ("passed on", lambda run: same((run.sent("Response_-_Answer")["statusCode"], run.body("Response_-_Answer")["error"]["code"]), (409, "TicketMismatch"))),
+    ("no fault", lambda run: same(run.gave("Compose_-_Run_result"), "ok")),
+])
+
+scenario("a ticket request whose fact has a number for a value, and no other part of a ticket: taken and passed on, since a value is written as text whatever it is", "intake",
+    {"operation": "open", "correlationId": "change-4471", "ticket": {"title": "Disk full on db01", "facts": [{"name": "Used", "value": 98}]}},
+    {"Workflow_-_Ticket_servicenow": ok(200, TICKET)}, "Succeeded", [
+    ("passed on as it came", lambda run: same(run.body("Workflow_-_Ticket_servicenow")["ticket"]["facts"], [{"name": "Used", "value": 98}])),
+])
+
+# What a trigger refuses before a run starts. Azure answers these 400 and nothing reports them, so
+# the schema is the whole of the check.
+OPEN = {"operation": "open", "correlationId": "change-4471", "ticket": {"title": "Disk full on db01"}}
+for what, ticket in (("its facts as text", {"facts": "Host: db01"}), ("a fact that is text", {"facts": ["Host: db01"]}), ("a fact's name that is a number", {"facts": [{"name": 7, "value": "db01"}]}),
+                     ("its sections as text", {"sections": "Triage"}), ("a section's lines as text", {"sections": [{"heading": "Triage", "lines": "Check the disk"}]}),
+                     ("a line that is a list", {"sections": [{"heading": "Triage", "lines": [["Check the disk"]]}]}), ("a summary that is a number", {"summary": 98}),
+                     ("a severity that is a number", {"severity": 1}), ("a link that is a list", {"sourceUrl": ["https://example.org"]}), ("no title", {"title": ""})):
+    refusal(f"a ticket request with {what}", "intake", {**OPEN, "ticket": {**OPEN["ticket"], **ticket}})
+refusal("a note that names no ticket", "intake", {"operation": "note", "correlationId": "change-4471", "note": "The disk was cleared."})
+refusal("a correlation id over 100 characters", "intake", {**OPEN, "correlationId": "a" * 101})
+refusal("an operation the contract does not have", "intake", {**OPEN, "operation": "delete"})
+refusal("an alert that neither fired nor resolved", "intake", alert(condition="Acknowledged"))
+refusal("an alert with no id", "intake", {"schemaId": "azureMonitorCommonAlertSchema", "data": {"essentials": {"monitorCondition": "Fired"}}})
+refusal("a body that is neither a ticket request nor an alert", "intake", {"hello": "world"})
+refusal("an operation the contract does not have", "ticket-servicenow", {"operation": "delete", "correlationId": "change-4471"})
+refusal("a request with no correlation id", "ticket-servicenow", {"operation": "open", "ticket": {"title": "Disk full on db01"}})
+refusal("a note that is not text", "ticket-servicenow", {"operation": "note", "correlationId": "change-4471", "ticketId": "9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b", "note": {"text": "x"}})
+refusal("an envelope with no row version", "responder-identity", {key: value for key, value in ENVELOPE.items() if key != "ledgerEtag"})
+refusal("an envelope with no incident", "sync", {key: value for key, value in SYNC.items() if key != "incident"})
 
 scenario("the ticket Logic App refuses a ticket request: the caller is given the refusal as it was, and the run fails", "intake", REQUEST,
     {"Workflow_-_Ticket_servicenow": refused(502, {"error": {"code": "TicketFailed", "message": "HTTP_-_Create_ticket failed (403): User Not Authorized"}})}, "Failed", [
@@ -1696,6 +1975,7 @@ def main():
             problems = []
             if f"the run {case['expect']}" not in said:
                 problems.append(f"expected the run to have {case['expect']}; it said: {said}")
+            problems.extend(contract_problems(case, run))
             for name, check in case["checks"]:
                 try:
                     outcome = check(run)
@@ -1708,6 +1988,21 @@ def main():
                 print(f"FAIL {label}")
                 for problem in problems:
                     print(f"       {problem}")
+            else:
+                passed += 1
+                print(f"PASS {label}")
+
+        for case in REFUSALS:
+            label = f"{case['workflow']:18} refused at the trigger: {case['title']}"
+            if arguments.only and arguments.only not in label:
+                continue
+            schema = trigger_schema(DEFINITIONS / f"{PREFIX}{case['workflow']}.json")
+            if schema is None:
+                failed += 1
+                print(f"FAIL {label}\n       {case['workflow']} has no trigger schema Azure checks")
+            elif misfit(case["body"], schema) is None:
+                failed += 1
+                print(f"FAIL {label}\n       the trigger's schema takes it")
             else:
                 passed += 1
                 print(f"PASS {label}")

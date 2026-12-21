@@ -317,8 +317,8 @@ def tear_down(instance, directory, arguments):
 
 
 def show_choices(instance, table):
-    """Print the values the table's state and severity fields take on this instance."""
-    for field in ("state", "severity"):
+    """Print the values the table's state, severity and close code fields take on this instance."""
+    for field in ("state", "severity", "close_code"):
         found = instance.call(
             "GET",
             "/api/now/table/sys_choice",
@@ -429,7 +429,7 @@ def parse(argv):
     parser.add_argument("--provider-name", default="Microsoft Entra ID (ticket automation)", help="name of the OIDC provider configuration")
     parser.add_argument("--entity-name", default="Microsoft Sentinel ticket automation", help="name of the OIDC entity")
     parser.add_argument("--username", help="the administrator to sign in as (default: SERVICENOW_USERNAME, else ldo's SNOW_INSTANCE_USERNAME on ldo's instance, else admin)")
-    parser.add_argument("--show-choices", action="store_true", help="list the table's state and severity values, and change nothing")
+    parser.add_argument("--show-choices", action="store_true", help="list the table's state, severity and close code values, and change nothing")
     parser.add_argument("--show-ticket", metavar="TICKET", help="show the ticket with this number, or the tickets raised under this correlation id, and change nothing")
     parser.add_argument("--dry-run", action="store_true", help="print the records that would be written, and call nothing; with --teardown, say what would change, and change nothing")
     parser.add_argument("--teardown", action="store_true", help="deactivate the users setup made for ticket identities Microsoft Entra ID no longer has")

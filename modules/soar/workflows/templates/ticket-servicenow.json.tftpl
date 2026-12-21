@@ -151,19 +151,252 @@
             ]
           }
         },
-        "Compose_-_Closed_state": {
-          "type": "Compose",
-          "description": "The state a closed ticket has in this place: the state the deployment closes tickets with, or nothing when it closes them some other way. Every answer below reads a ticket as closed when it is no longer active or is in this state, because the ITSM incident table keeps a resolved ticket active, and both readings come from this one step so they never disagree.",
-          "inputs": "@string(coalesce(outputs('Compose_-_Place')?['close_fields']?['state'], ''))",
+        "Filter_-_Correlation_id_characters": {
+          "type": "Query",
+          "description": "The characters of the correlation id that are not letters, digits, full stops, underscores, colons or hyphens. The id is written into the query ServiceNow is asked, where another character could widen what the query finds, so an id that holds one is refused below. The trigger's schema cannot say this, because Azure refuses patterns in a trigger schema, so each character is looked at here. Only the first 101 are looked at: a longer id is refused for its length.",
+          "inputs": {
+            "from": "@range(0, max(min(length(triggerBody()?['correlationId']), 101), 1))",
+            "where": "@not(contains('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._:-', substring(concat(triggerBody()?['correlationId'], ' '), item(), 1)))"
+          },
           "runAfter": {
             "Condition_-_Unknown_destination": [
               "Succeeded"
             ]
           }
         },
+        "Filter_-_Ticket_id_characters": {
+          "type": "Query",
+          "description": "The characters of the ticket id that are not the digits and letters a ServiceNow record id is made of. The id is written into the record's address and into a query, so nothing else is let through. An open names no ticket, so nothing is looked at for one. Only the first 33 are looked at: a longer id is refused for its length.",
+          "inputs": {
+            "from": "@if(equals(triggerBody()?['operation'], 'open'), json('[]'), range(0, max(min(length(coalesce(triggerBody()?['ticketId'], '')), 33), 1)))",
+            "where": "@not(contains('0123456789abcdef', substring(concat(coalesce(triggerBody()?['ticketId'], ''), ' '), item(), 1)))"
+          },
+          "runAfter": {
+            "Filter_-_Correlation_id_characters": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Compose_-_Refusal": {
+          "type": "Compose",
+          "description": "Why the request is refused before anything is sent, or empty when it is not. A correlation id is refused when it holds a character an id cannot, is longer than the 100 characters ServiceNow's field holds, starts javascript:, which ServiceNow runs as a script inside a query, or is the word null, which ServiceNow reads as an empty field and answers with tickets that have no correlation id at all. A note, a close and a reopen are refused when the ticket id is not a ServiceNow record id: 32 characters, digits and the letters a to f. Intake makes the first check too; this is the same check where the query is written, so it holds whoever calls.",
+          "inputs": "@{if(or(greater(length(body('Filter_-_Correlation_id_characters')), 0), greater(length(triggerBody()?['correlationId']), 100), startsWith(toLower(triggerBody()?['correlationId']), 'javascript:'), equals(toLower(triggerBody()?['correlationId']), 'null')), 'CorrelationIdRefused', if(and(not(equals(triggerBody()?['operation'], 'open')), or(greater(length(body('Filter_-_Ticket_id_characters')), 0), not(equals(length(coalesce(triggerBody()?['ticketId'], '')), 32)))), 'TicketIdRefused', ''))}",
+          "runAfter": {
+            "Filter_-_Ticket_id_characters": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Condition_-_Request_refused": {
+          "type": "If",
+          "description": "Nothing is sent to ServiceNow for a request whose ids could change what a query finds or which record an address names.",
+          "expression": {
+            "and": [
+              {
+                "not": {
+                  "equals": [
+                    "@outputs('Compose_-_Refusal')",
+                    ""
+                  ]
+                }
+              }
+            ]
+          },
+          "actions": {
+            "Response_-_Refused": {
+              "type": "Response",
+              "kind": "Http",
+              "description": "Refuses the request, saying which id was refused and what one has to look like.",
+              "inputs": {
+                "statusCode": 400,
+                "headers": {
+                  "Content-Type": "application/json"
+                },
+                "body": {
+                  "error": {
+                    "code": "@{outputs('Compose_-_Refusal')}",
+                    "message": "@{if(equals(outputs('Compose_-_Refusal'), 'CorrelationIdRefused'), 'The correlation id is refused. It must hold only letters, digits, full stops, underscores, colons and hyphens, be no longer than 100 characters, not start javascript: and not be the word null.', 'The ticket id is refused. A ServiceNow ticket id is the 32 characters of its record id, digits and the letters a to f, as the answer to an open gives it.')}"
+                  }
+                }
+              },
+              "runAfter": {}
+            },
+            "Terminate_-_Refused": {
+              "type": "Terminate",
+              "description": "Ends the run before any call to ServiceNow. It ends Succeeded: refusing a request the caller got wrong is the check working, and the caller is told why.",
+              "inputs": {
+                "runStatus": "Succeeded"
+              },
+              "runAfter": {
+                "Response_-_Refused": [
+                  "Succeeded",
+                  "Failed",
+                  "TimedOut"
+                ]
+              }
+            }
+          },
+          "else": {
+            "actions": {}
+          },
+          "runAfter": {
+            "Compose_-_Refusal": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Compose_-_Closed_state": {
+          "type": "Compose",
+          "description": "The state a closed ticket has in this place: the state the deployment closes tickets with, or nothing when it closes them some other way. Every answer below reads a ticket as closed when it is no longer active or is in this state, because the ITSM incident table keeps a resolved ticket active, and both readings come from this one step so they never disagree.",
+          "inputs": "@string(coalesce(outputs('Compose_-_Place')?['close_fields']?['state'], ''))",
+          "runAfter": {
+            "Condition_-_Request_refused": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Condition_-_Names_a_ticket": {
+          "type": "If",
+          "description": "A note, a close and a reopen name the ticket they are for. Before any of them changes it the ticket is read, and it has to carry the correlation id the request gives. So a caller can only ever change the tickets of its own correlation id, whatever ticket id it sends, and a ticket that has been deleted, or that this identity can no longer read, is answered plainly, never written to blind. An open names no ticket and skips this.",
+          "expression": {
+            "and": [
+              {
+                "not": {
+                  "equals": [
+                    "@triggerBody()?['operation']",
+                    "open"
+                  ]
+                }
+              }
+            ]
+          },
+          "actions": {
+            "HTTP_-_Read_ticket": {
+              "type": "Http",
+              "description": "Reads the ticket the request names, asking for it by its id and the request's correlation id together, in the place's table only. The answer says whether the ticket is the caller's to change, and how it stands now, which the close below reads. A failure here stops the run: an outage is never read as no such ticket.",
+              "inputs": {
+                "method": "GET",
+                "uri": "@{parameters('instance_url')}/api/now/table/@{outputs('Compose_-_Place')?['table']}",
+                "queries": {
+                  "sysparm_query": "sys_id=@{triggerBody()?['ticketId']}^correlation_id=@{triggerBody()?['correlationId']}",
+                  "sysparm_fields": "sys_id,number,active,state,correlation_id",
+                  "sysparm_limit": "1"
+                },
+                "headers": {
+                  "Accept": "application/json"
+                },
+                    "authentication": {
+                      "type": "ManagedServiceIdentity",
+                      "identity": "${identity_id}",
+                      "audience": "${audience}"
+                    },
+                    "retryPolicy": {
+                      "type": "fixed",
+                      "count": 2,
+                      "interval": "PT10S"
+                    }
+              },
+              "runAfter": {}
+            },
+            "Compose_-_Ticket_read": {
+              "type": "Compose",
+              "description": "The ticket as ServiceNow holds it now, or an empty object when the read found none.",
+              "inputs": "@coalesce(first(coalesce(body('HTTP_-_Read_ticket')?['result'], json('[]'))), json('{}'))",
+              "runAfter": {
+                "HTTP_-_Read_ticket": [
+                  "Succeeded"
+                ]
+              }
+            },
+            "Condition_-_Not_this_correlation_ids_ticket": {
+              "type": "If",
+              "description": "The ticket read has to be the one named and has to carry the request's correlation id, both read from the answer itself: some instances leave out a part of a query they cannot use without a word, so the query alone proves nothing. The correlation id is compared without regard to capital letters, which is how ServiceNow's own search compares it: to ServiceNow an id in other capitals is the same id. Anything else is refused and nothing is changed.",
+              "expression": {
+                "or": [
+                  {
+                    "not": {
+                      "equals": [
+                        "@coalesce(outputs('Compose_-_Ticket_read')?['sys_id'], '')",
+                        "@triggerBody()?['ticketId']"
+                      ]
+                    }
+                  },
+                  {
+                    "not": {
+                      "equals": [
+                        "@toLower(string(coalesce(outputs('Compose_-_Ticket_read')?['correlation_id'], '')))",
+                        "@toLower(triggerBody()?['correlationId'])"
+                      ]
+                    }
+                  }
+                ]
+              },
+              "actions": {
+                "Response_-_Ticket_mismatch": {
+                  "type": "Response",
+                  "kind": "Http",
+                  "description": "Refuses the request: no ticket with that id carries that correlation id, as far as this identity can read. It is a 409, which a caller does not ask again at once.",
+                  "inputs": {
+                    "statusCode": 409,
+                    "headers": {
+                      "Content-Type": "application/json"
+                    },
+                    "body": {
+                      "error": {
+                        "code": "TicketMismatch",
+                        "message": "No ticket @{triggerBody()?['ticketId']} in @{outputs('Compose_-_Place')?['table']} carries the correlation id @{triggerBody()?['correlationId']}, as far as this identity can read: it may belong to another correlation id, have been deleted, or be kept from this identity. Nothing was changed."
+                      }
+                    }
+                  },
+                  "runAfter": {}
+                },
+                "Terminate_-_Ticket_mismatch": {
+                  "type": "Terminate",
+                  "description": "Ends the run before anything is changed. It ends Succeeded: the check worked and the caller is told. A caller that meant its own ticket, as sync does, fails its own run on this answer, and that is where the fault shows.",
+                  "inputs": {
+                    "runStatus": "Succeeded"
+                  },
+                  "runAfter": {
+                    "Response_-_Ticket_mismatch": [
+                      "Succeeded",
+                      "Failed",
+                      "TimedOut"
+                    ]
+                  }
+                }
+              },
+              "else": {
+                "actions": {}
+              },
+              "runAfter": {
+                "Compose_-_Ticket_read": [
+                  "Succeeded"
+                ]
+              }
+            }
+          },
+          "else": {
+            "actions": {}
+          },
+          "runAfter": {
+            "Compose_-_Closed_state": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Compose_-_Note": {
+          "type": "Compose",
+          "description": "The note the request carries, made safe for ServiceNow: by default ServiceNow shows whatever sits between its code tags in a note as HTML, so a note that holds the tag, in any case, has its square brackets made round. A note names alerts and entities whose names an attacker can choose, and this keeps one from putting a working link in front of an analyst. Empty when the request carries no note.",
+          "inputs": "@{if(contains(toLower(coalesce(triggerBody()?['note'], '')), '[code]'), replace(replace(coalesce(triggerBody()?['note'], ''), '[', '('), ']', ')'), coalesce(triggerBody()?['note'], ''))}",
+          "runAfter": {
+            "Condition_-_Names_a_ticket": [
+              "Succeeded"
+            ]
+          }
+        },
         "Switch_-_Operation": {
           "type": "Switch",
-          "description": "One case per operation in the contract. Each makes one change in ServiceNow through the Table API, signed in as this workflow's managed identity: ServiceNow trusts the token Microsoft Entra issues for it, so no password, key or client secret exists anywhere.",
+          "description": "One case per operation in the contract. Each makes one change in ServiceNow through the Table API, signed in as this workflow's managed identity: ServiceNow trusts the token Microsoft Entra issues for it, so no password, key or client secret exists anywhere. Every call but a create is tried three times, ten seconds apart, and no more: a read or a close changes nothing when it is repeated, and a note that lands twice is better than a note that never lands. A create is tried once. Against a ServiceNow that has stopped answering, an open then ends well inside the time a responder's claim on the incident lasts, so a second responder never starts beside the first.",
           "expression": "@triggerBody()?['operation']",
           "cases": {
             "Open": {
@@ -171,13 +404,13 @@
               "actions": {
                 "HTTP_-_Find_ticket": {
                   "type": "Http",
-                  "description": "Looks for a ticket that already carries this correlation id before creating one, so asking twice for the same incident gives the same ticket. It looks in the place's table only, and takes an open ticket before a closed one, then the oldest: an incident whose ticket could not be reopened is carried on by a newer ticket, and that is the one to give. A failure here stops the run: an outage is never read as no ticket found.",
+                  "description": "Looks for a ticket that already carries this correlation id before creating one, so asking twice for the same incident gives the same ticket. It looks in the place's table only, and takes an open ticket before a closed one, then the oldest: an incident whose ticket could not be reopened is carried on by a newer ticket, and that is the one to give. It asks for the correlation id back, which the step after next checks. A failure here stops the run: an outage is never read as no ticket found.",
                   "inputs": {
                     "method": "GET",
                     "uri": "@{parameters('instance_url')}/api/now/table/@{outputs('Compose_-_Place')?['table']}",
                     "queries": {
                       "sysparm_query": "correlation_id=@{triggerBody()?['correlationId']}^ORDERBYDESCactive^ORDERBYsys_created_on",
-                      "sysparm_fields": "sys_id,number,active,state",
+                      "sysparm_fields": "sys_id,number,active,state,correlation_id",
                       "sysparm_limit": "1"
                     },
                     "headers": {
@@ -187,6 +420,11 @@
                       "type": "ManagedServiceIdentity",
                       "identity": "${identity_id}",
                       "audience": "${audience}"
+                    },
+                    "retryPolicy": {
+                      "type": "fixed",
+                      "count": 2,
+                      "interval": "PT10S"
                     }
                   },
                   "runAfter": {}
@@ -197,6 +435,74 @@
                   "inputs": "@coalesce(first(coalesce(body('HTTP_-_Find_ticket')?['result'], json('[]'))), json('{}'))",
                   "runAfter": {
                     "HTTP_-_Find_ticket": [
+                      "Succeeded"
+                    ]
+                  }
+                },
+                "Condition_-_Lookup_answered_another_ticket": {
+                  "type": "If",
+                  "description": "The ticket found is taken only when it carries the correlation id asked for. Some ServiceNow instances leave out a part of a query they cannot use, without a word, so a table with no correlation id field this identity can read can answer the lookup with whatever ticket comes first. That stops here: taking a stranger's ticket would give every incident that one ticket and raise none. The id is compared without regard to capital letters, which is how ServiceNow's own search compares it, so a ticket whose id differs only in its capitals is the ticket asked for.",
+                  "expression": {
+                    "and": [
+                      {
+                        "equals": [
+                          "@empty(outputs('Compose_-_Found'))",
+                          false
+                        ]
+                      },
+                      {
+                        "not": {
+                          "equals": [
+                            "@toLower(string(coalesce(outputs('Compose_-_Found')?['correlation_id'], '')))",
+                            "@toLower(triggerBody()?['correlationId'])"
+                          ]
+                        }
+                      }
+                    ]
+                  },
+                  "actions": {
+                    "Response_-_Lookup_not_trusted": {
+                      "type": "Response",
+                      "kind": "Http",
+                      "description": "Tells the caller the lookup cannot be trusted in this place, and that nothing was created or taken.",
+                      "inputs": {
+                        "statusCode": 502,
+                        "headers": {
+                          "Content-Type": "application/json"
+                        },
+                        "body": {
+                          "error": {
+                            "code": "TicketFailed",
+                            "message": "The lookup in @{outputs('Compose_-_Place')?['table']} answered with @{coalesce(outputs('Compose_-_Found')?['number'], 'a ticket')}, which does not carry the correlation id asked for: the table may have no correlation_id field, or this identity may not be allowed to read it. Nothing was created."
+                          }
+                        }
+                      },
+                      "runAfter": {}
+                    },
+                    "Terminate_-_Lookup_not_trusted": {
+                      "type": "Terminate",
+                      "description": "Ends the run as failed: the place is set up in a way that cannot work, and a failed run is what raises the alert.",
+                      "inputs": {
+                        "runStatus": "Failed",
+                        "runError": {
+                          "code": "TicketFailed",
+                          "message": "The lookup in @{outputs('Compose_-_Place')?['table']} answered with a ticket that does not carry the correlation id asked for."
+                        }
+                      },
+                      "runAfter": {
+                        "Response_-_Lookup_not_trusted": [
+                          "Succeeded",
+                          "Failed",
+                          "TimedOut"
+                        ]
+                      }
+                    }
+                  },
+                  "else": {
+                    "actions": {}
+                  },
+                  "runAfter": {
+                    "Compose_-_Found": [
                       "Succeeded"
                     ]
                   }
@@ -349,7 +655,7 @@
                     }
                   },
                   "runAfter": {
-                    "Compose_-_Found": [
+                    "Condition_-_Lookup_answered_another_ticket": [
                       "Succeeded"
                     ]
                   }
@@ -361,7 +667,7 @@
               "actions": {
                 "HTTP_-_Add_note": {
                   "type": "Http",
-                  "description": "Adds the note to the ticket, in the field the deployment names for notes.",
+                  "description": "Adds the note to the ticket, in the field the deployment names for notes. It is tried up to three times. If ServiceNow took the note and its answer was lost, the note lands twice: that is the price of not losing one.",
                   "inputs": {
                     "method": "PATCH",
                     "uri": "@{parameters('instance_url')}/api/now/table/@{outputs('Compose_-_Place')?['table']}/@{triggerBody()?['ticketId']}",
@@ -372,11 +678,16 @@
                       "Accept": "application/json",
                       "Content-Type": "application/json"
                     },
-                    "body": "@setProperty(json('{}'), parameters('note_field'), coalesce(triggerBody()?['note'], ''))",
+                    "body": "@setProperty(json('{}'), parameters('note_field'), outputs('Compose_-_Note'))",
                     "authentication": {
                       "type": "ManagedServiceIdentity",
                       "identity": "${identity_id}",
                       "audience": "${audience}"
+                    },
+                    "retryPolicy": {
+                      "type": "fixed",
+                      "count": 2,
+                      "interval": "PT10S"
                     }
                   },
                   "runAfter": {}
@@ -410,6 +721,60 @@
             "Close": {
               "case": "close",
               "actions": {
+                "Condition_-_Closed_already": {
+                  "type": "If",
+                  "description": "A ticket that reads as closed already is left as it is, and the caller is told it is closed: that is the outcome the close asked for, and writing the close again would put this resolution over the notes of whoever closed it.",
+                  "expression": {
+                    "and": [
+                      {
+                        "equals": [
+                          "@or(equals(toLower(string(coalesce(outputs('Compose_-_Ticket_read')?['active'], 'true'))), 'false'), and(not(empty(outputs('Compose_-_Closed_state'))), equals(string(coalesce(outputs('Compose_-_Ticket_read')?['state'], '')), outputs('Compose_-_Closed_state'))))",
+                          true
+                        ]
+                      }
+                    ]
+                  },
+                  "actions": {
+                    "Response_-_Closed_already": {
+                      "type": "Response",
+                      "kind": "Http",
+                      "description": "The same answer, for a ticket that was closed before this run: nothing was written to it.",
+                      "inputs": {
+                        "statusCode": 200,
+                        "headers": {
+                          "Content-Type": "application/json"
+                        },
+                        "body": {
+                          "ticketSystem": "servicenow",
+                          "ticketId": "@{outputs('Compose_-_Ticket_read')?['sys_id']}",
+                          "ticketNumber": "@{outputs('Compose_-_Ticket_read')?['number']}",
+                          "ticketUrl": "@{parameters('instance_url')}/nav_to.do?uri=%2F@{outputs('Compose_-_Place')?['table']}.do%3Fsys_id%3D@{outputs('Compose_-_Ticket_read')?['sys_id']}",
+                          "state": "closed",
+                          "created": false
+                        }
+                      },
+                      "runAfter": {}
+                    },
+                    "Terminate_-_Closed_already": {
+                      "type": "Terminate",
+                      "description": "Ends the run here, with nothing sent to the ticket: the steps below are the close itself.",
+                      "inputs": {
+                        "runStatus": "Succeeded"
+                      },
+                      "runAfter": {
+                        "Response_-_Closed_already": [
+                          "Succeeded",
+                          "Failed",
+                          "TimedOut"
+                        ]
+                      }
+                    }
+                  },
+                  "else": {
+                    "actions": {}
+                  },
+                  "runAfter": {}
+                },
                 "HTTP_-_Close_ticket": {
                   "type": "Http",
                   "description": "Closes the ticket: the fields the deployment sets on close, and the resolution in the field it names for it. The answer carries the ticket's state as ServiceNow now holds it, which the step below reads.",
@@ -428,9 +793,18 @@
                       "type": "ManagedServiceIdentity",
                       "identity": "${identity_id}",
                       "audience": "${audience}"
+                    },
+                    "retryPolicy": {
+                      "type": "fixed",
+                      "count": 2,
+                      "interval": "PT10S"
                     }
                   },
-                  "runAfter": {}
+                  "runAfter": {
+                    "Condition_-_Closed_already": [
+                      "Succeeded"
+                    ]
+                  }
                 },
                 "Condition_-_Closed": {
                   "type": "If",
@@ -472,7 +846,7 @@
                       "Response_-_Not_closed": {
                         "type": "Response",
                         "kind": "Http",
-                        "description": "Tells the caller ServiceNow kept the ticket open, so nothing records a close that never happened. The caller's run fails on it, and the sweep asks again later, by when whatever held the ticket open may be done.",
+                        "description": "Tells the caller ServiceNow kept the ticket open, so nothing records a close that never happened. The caller's run fails on it and decides when to ask again: for an incident's ticket the sweep does, later, by when whatever held the ticket open may be done.",
                         "inputs": {
                           "statusCode": 409,
                           "headers": {
@@ -481,7 +855,7 @@
                           "body": {
                             "error": {
                               "code": "TicketNotClosed",
-                              "message": "ServiceNow kept @{body('HTTP_-_Close_ticket')?['result']?['number']} in state @{body('HTTP_-_Close_ticket')?['result']?['state']} rather than close it: a write rule or a business rule kept the change from landing. Once the ticket can be closed, the sweep closes it."
+                              "message": "ServiceNow kept @{body('HTTP_-_Close_ticket')?['result']?['number']} in state @{body('HTTP_-_Close_ticket')?['result']?['state']} rather than close it: a write rule or a business rule kept the change from landing. It can be closed once whatever holds it open is done."
                             }
                           }
                         },
@@ -530,7 +904,7 @@
                     "Response_-_Close_refused": {
                       "type": "Response",
                       "kind": "Http",
-                      "description": "Tells the caller ServiceNow refused the close, in ServiceNow's own words, which name the rule that refused it. The caller's run fails on it and records nothing as closed, and the sweep asks again later, by when whatever held the ticket open may be done.",
+                      "description": "Tells the caller ServiceNow refused the close, in ServiceNow's own words, which name the rule that refused it. The caller's run fails on it, records nothing as closed, and decides when to ask again: for an incident's ticket the sweep does, later, by when whatever held the ticket open may be done.",
                       "inputs": {
                         "statusCode": 409,
                         "headers": {
@@ -539,7 +913,7 @@
                         "body": {
                           "error": {
                             "code": "TicketNotClosed",
-                            "message": "ServiceNow refused to close the ticket (403): @{take(string(coalesce(actions('HTTP_-_Close_ticket')?['outputs']?['body'], '')), 300)}. Once the ticket can be closed, the sweep closes it."
+                            "message": "ServiceNow refused to close the ticket (403): @{take(string(coalesce(actions('HTTP_-_Close_ticket')?['outputs']?['body'], '')), 300)}. It can be closed once whatever holds it open is done."
                           }
                         }
                       },
@@ -628,11 +1002,16 @@
                       "Accept": "application/json",
                       "Content-Type": "application/json"
                     },
-                    "body": "@setProperty(outputs('Compose_-_Place')?['reopen_fields'], parameters('note_field'), coalesce(triggerBody()?['note'], 'Reopened in Microsoft Sentinel.'))",
+                    "body": "@setProperty(outputs('Compose_-_Place')?['reopen_fields'], parameters('note_field'), if(empty(outputs('Compose_-_Note')), 'Reopened in Microsoft Sentinel.', outputs('Compose_-_Note')))",
                     "authentication": {
                       "type": "ManagedServiceIdentity",
                       "identity": "${identity_id}",
                       "audience": "${audience}"
+                    },
+                    "retryPolicy": {
+                      "type": "fixed",
+                      "count": 2,
+                      "interval": "PT10S"
                     }
                   },
                   "runAfter": {}
@@ -692,6 +1071,11 @@
                             "type": "ManagedServiceIdentity",
                             "identity": "${identity_id}",
                             "audience": "${audience}"
+                          },
+                          "retryPolicy": {
+                            "type": "fixed",
+                            "count": 2,
+                            "interval": "PT10S"
                           }
                         },
                         "runAfter": {}
@@ -750,6 +1134,11 @@
                                   "type": "ManagedServiceIdentity",
                                   "identity": "${identity_id}",
                                   "audience": "${audience}"
+                                },
+                                "retryPolicy": {
+                                  "type": "fixed",
+                                  "count": 2,
+                                  "interval": "PT10S"
                                 }
                               },
                               "runAfter": {}
@@ -757,7 +1146,7 @@
                             "Compose_-_Continuation": {
                               "type": "Compose",
                               "description": "The ticket that carries the incident on. Like any new ticket it starts from the fields the deployment sets on every ticket, so it lands in the same queue, then takes the closed ticket's title and severity. Its description names the closed ticket and links to it before repeating what that ticket said, and the reopen note is its first note. It carries the same correlation id, so the lookups find it.",
-                              "inputs": "@setProperty(setProperty(setProperty(setProperty(setProperty(setProperty(outputs('Compose_-_Place')?['field_defaults'], 'short_description', take(coalesce(body('HTTP_-_Read_closed_ticket')?['result']?['short_description'], 'Microsoft Sentinel incident'), 160)), 'description', concat('Continues ', coalesce(body('HTTP_-_Read_closed_ticket')?['result']?['number'], 'a closed ticket'), ' (', parameters('instance_url'), '/nav_to.do?uri=%2F', outputs('Compose_-_Place')?['table'], '.do%3Fsys_id%3D', triggerBody()?['ticketId'], '), which ServiceNow would not reopen when the incident was reopened in Microsoft Sentinel.', decodeUriComponent('%0A'), decodeUriComponent('%0A'), coalesce(body('HTTP_-_Read_closed_ticket')?['result']?['description'], ''))), 'correlation_id', triggerBody()?['correlationId']), 'correlation_display', 'Microsoft Sentinel'), outputs('Compose_-_Place')?['severity_field'], coalesce(body('HTTP_-_Read_closed_ticket')?['result']?[outputs('Compose_-_Place')?['severity_field']], '')), parameters('note_field'), coalesce(triggerBody()?['note'], 'Reopened in Microsoft Sentinel.'))",
+                              "inputs": "@setProperty(setProperty(setProperty(setProperty(setProperty(setProperty(outputs('Compose_-_Place')?['field_defaults'], 'short_description', take(coalesce(body('HTTP_-_Read_closed_ticket')?['result']?['short_description'], 'Microsoft Sentinel incident'), 160)), 'description', concat('Continues ', coalesce(body('HTTP_-_Read_closed_ticket')?['result']?['number'], 'a closed ticket'), ' (', parameters('instance_url'), '/nav_to.do?uri=%2F', outputs('Compose_-_Place')?['table'], '.do%3Fsys_id%3D', triggerBody()?['ticketId'], '), which ServiceNow would not reopen when the incident was reopened in Microsoft Sentinel.', decodeUriComponent('%0A'), decodeUriComponent('%0A'), coalesce(body('HTTP_-_Read_closed_ticket')?['result']?['description'], ''))), 'correlation_id', triggerBody()?['correlationId']), 'correlation_display', 'Microsoft Sentinel'), outputs('Compose_-_Place')?['severity_field'], coalesce(body('HTTP_-_Read_closed_ticket')?['result']?[outputs('Compose_-_Place')?['severity_field']], '')), parameters('note_field'), if(empty(outputs('Compose_-_Note')), 'Reopened in Microsoft Sentinel.', outputs('Compose_-_Note')))",
                               "runAfter": {
                                 "HTTP_-_Read_closed_ticket": [
                                   "Succeeded"
@@ -811,6 +1200,11 @@
                                   "type": "ManagedServiceIdentity",
                                   "identity": "${identity_id}",
                                   "audience": "${audience}"
+                                },
+                                "retryPolicy": {
+                                  "type": "fixed",
+                                  "count": 2,
+                                  "interval": "PT10S"
                                 }
                               },
                               "runAfter": {
@@ -869,7 +1263,7 @@
             "actions": {}
           },
           "runAfter": {
-            "Compose_-_Closed_state": [
+            "Compose_-_Note": [
               "Succeeded"
             ]
           }

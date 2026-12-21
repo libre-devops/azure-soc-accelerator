@@ -103,22 +103,6 @@ locals {
 # Responders --------------------------------------------------------------------------------------
 
 locals {
-  # Whether a responder asks the ticket Logic App again at once when an open fails, and the sentence
-  # that says so in the step's own description. Asking again is only safe where a second try is sure
-  # to find the first try's ticket. ServiceNow answers a lookup with a record made a moment ago.
-  # Jira's search trails a new issue by a moment, so there the open is left to fail, and the
-  # incident is tried again later by the dispatcher or the sweep.
-  ticket_open = {
-    servicenow = {
-      retried = true
-      note    = "A failed call is tried again in the platform's usual way: ServiceNow answers a lookup with a ticket made a moment ago, so a second try finds the first try's ticket."
-    }
-    jira = {
-      retried = false
-      note    = "A failed call is not tried again at once: Jira's search trails a new issue by a moment, so a second try could miss the first try's issue and make another. The run fails, and the dispatcher or the sweep tries the incident again later, when the search has caught up."
-    }
-  }
-
   # The ticket system each responder raises its tickets in: its destination's when it names one,
   # since a destination is a place in one system, and otherwise the one new tickets go to.
   responder_systems = {
@@ -128,12 +112,10 @@ locals {
   responder_template = "${path.module}/templates/responder.json.tftpl"
   responder_tokens = {
     for k in keys(var.responders) : k => {
-      enrich_actions         = trimspace(file("${path.module}/templates/enrich/${local.enrich[k]}.json"))
-      ticket_workflow_id     = local.ids.tickets[local.responder_systems[k]]
-      ticket_open_retried    = local.ticket_open[local.responder_systems[k]].retried
-      ticket_open_retry_note = local.ticket_open[local.responder_systems[k]].note
-      told_actions           = templatefile(local.told_fragment, { run_after = "Filter_-_Sections_with_lines" })
-      told_limit             = local.told_limit
+      enrich_actions     = trimspace(file("${path.module}/templates/enrich/${local.enrich[k]}.json"))
+      ticket_workflow_id = local.ids.tickets[local.responder_systems[k]]
+      told_actions       = templatefile(local.told_fragment, { run_after = "Filter_-_Sections_with_lines" })
+      told_limit         = local.told_limit
     }
   }
   responder_calls = {
@@ -231,12 +213,21 @@ locals {
   # verbose.
   alert_severity_map = { Sev0 = "High", Sev1 = "High", Sev2 = "Medium", Sev3 = "Low", Sev4 = "Informational" }
 
-  # Whether intake asks a ticket Logic App again at once when an alert's open fails, for the same
-  # reason a responder does or does not, and the sentence that says so. Nothing drives an alert
-  # through again, so where it is not asked again the failed run is how people hear of it.
-  intake_open_notes = {
-    servicenow = local.ticket_open.servicenow.note
-    jira       = "A failed call is not tried again at once: Jira's search trails a new issue by a moment, so a second try could miss the first try's issue and make another. The run fails instead, and the failed run is how people hear of it."
+  # Whether intake asks a ticket Logic App again at once when an alert's open fails, and the sentence
+  # that says so in the step's own description. A responder never asks again, because it holds a
+  # claim that must not outlast its time. Intake holds none, and nothing drives an alert through
+  # again, so it asks again where a second try is sure to find the first try's ticket: ServiceNow
+  # answers a lookup with a record made a moment ago. Jira's search trails a new issue by a moment,
+  # so there the open is left to fail, and the failed run is how people hear of it.
+  intake_open = {
+    servicenow = {
+      retried = true
+      note    = "A failed call is tried again in the platform's usual way: ServiceNow answers a lookup with a ticket made a moment ago, so a second try finds the first try's ticket."
+    }
+    jira = {
+      retried = false
+      note    = "A failed call is not tried again at once: Jira's search trails a new issue by a moment, so a second try could miss the first try's issue and make another. The run fails instead, and the failed run is how people hear of it."
+    }
   }
 
   intake_template = "${path.module}/templates/intake.json.tftpl"
@@ -244,8 +235,8 @@ locals {
     ticket_systems = [for k in sort(keys(local.ids.tickets)) : {
       key             = k
       workflow_id     = local.ids.tickets[k]
-      open_retried    = local.ticket_open[k].retried
-      open_retry_note = local.intake_open_notes[k]
+      open_retried    = local.intake_open[k].retried
+      open_retry_note = local.intake_open[k].note
     }]
   }
   intake_calls = distinct(flatten(regexall(local.call_pattern, templatefile(local.intake_template, merge(local.intake_tokens, local.no_failure)))))

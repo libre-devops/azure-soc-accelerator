@@ -459,7 +459,7 @@ ${told_actions},
                     "actions": {
                       "Workflow_-_Ticket_${s.key}": {
                         "type": "Workflow",
-                        "description": "Tells the ${s.key} ticket and waits for the answer.",
+                        "description": "Tells the ${s.key} ticket and waits for the answer. It is asked once: the ticket Logic App has already tried again whatever was safe to try again, and an answer it has given is not changed by asking at once. A failure fails this run, and the sweep drives the incident through again later.",
                         "inputs": {
                           "host": {
                             "triggerName": "When_called",
@@ -467,7 +467,10 @@ ${told_actions},
                               "id": "${s.workflow_id}"
                             }
                           },
-                          "body": "@outputs('Compose_-_Request')"
+                          "body": "@outputs('Compose_-_Request')",
+                          "retryPolicy": {
+                            "type": "none"
+                          }
                         },
                         "runAfter": {}
                       },

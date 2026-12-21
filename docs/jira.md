@@ -292,7 +292,8 @@ And one the app never sees:
   second issue. Neither `ticket-jira` nor the responder that calls it repeats a failed open. The
   incident is picked up again by the dispatcher once its claim has gone quiet
   (`claim_stale_minutes`, 15 by default) or by the sweep (`sweep.grace_minutes`, 20 by default), and
-  by then the search has caught up. `note`, `close` and `reopen` keep the platform's usual retries.
+  by then the search has caught up. `note`, `close` and `reopen` are safe to repeat, so
+  `ticket-jira` tries each three times, ten seconds apart; `sync` asks `ticket-jira` once.
 - **The app sets six fields on a new issue:** project, issue type, summary, description, priority
   and labels. A project whose issue type insists on another field at creation refuses the create,
   and Jira's message names the field.

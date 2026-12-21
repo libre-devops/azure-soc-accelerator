@@ -280,10 +280,13 @@ class SetupTests(unittest.TestCase):
     def test_show_choices_lists_values_and_changes_nothing(self):
         self.tables["sys_choice"] = [
             {"sys_id": "c" * 32, "name": "sn_si_incident", "element": "state", "inactive": "false", "value": "3", "label": "Closed"},
+            {"sys_id": "d" * 32, "name": "sn_si_incident", "element": "close_code", "inactive": "false", "value": "101", "label": "Threat mitigated"},
         ]
         code, out, _ = self.run_script("--show-choices")
         self.assertEqual(code, 0)
         self.assertIn("     3  Closed", out)
+        self.assertIn("sn_si_incident.close_code", out)
+        self.assertIn("   101  Threat mitigated", out)
         self.assertIn("none defined on this table", out)
         self.assertEqual(self.server.state["made"], 0)
         self.assertTrue(all(method == "GET" for method, _ in self.server.state["calls"]))
