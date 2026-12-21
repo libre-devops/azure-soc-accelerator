@@ -308,10 +308,17 @@ module needs no change to the justfile, and every Terraform call runs the versio
 PowerShell module the deploy workflow's action is built on, with `scripts/Invoke-SocStack.ps1`. Each
 stack gets what the workflow gives it: the format check, init against the remote state under the
 same key, the workspace, validate, tflint, trivy, the plan, the Conftest policies against the plan,
-then the apply. The state account's firewall is opened to your address for the run and shut again
-afterwards, whatever happens; a new rule takes up to a minute to apply, so the first init waits for
-it. State is read and written with your Microsoft Entra ID sign-in, never a storage key, so the
-state account can keep shared keys off; you need Storage Blob Data Contributor on it.
+then the apply. One check goes further than the workflow's: before the apply, ldo-go
+(`ldo-go logicapp validate`) sends each Logic App the plan creates or changes to Azure's own
+validate endpoint, with the values the plan gives it, and nothing is applied if Azure would refuse
+one or cannot be asked. Azure enforces limits the offline checks cannot see, such as how long a
+trigger's description may be. A Logic App that calls one the same plan creates waits for the next
+plan, because Azure cannot check a call to a Logic App that does not exist yet
+(`scripts/validate_plan_workflows.py`). The state account's firewall is opened to your address for
+the run and shut again afterwards, whatever happens; a new rule takes up to a minute to apply, so
+the first init waits for it. State is read and written with your Microsoft Entra ID sign-in, never a
+storage key, so the state account can keep shared keys off; you need Storage Blob Data Contributor
+on it.
 
 ```sh
 az login

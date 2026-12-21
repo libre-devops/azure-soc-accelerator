@@ -9,6 +9,12 @@
     account's firewall opened to this machine for the run and shut again afterwards. `just plan`,
     `just apply` and `just destroy` call this.
 
+    One check goes beyond the action's: after each plan, every Logic App it creates or changes is
+    sent to Azure's own validate endpoint through ldo-go (scripts/validate_plan_workflows.py), from
+    the saved plan the apply then carries out. The offline gate cannot see what only Azure enforces,
+    so a definition Azure would refuse, or no answer from Azure, stops the run before anything is
+    applied.
+
     Sign in first with the Azure CLI (az login), and say where the state is kept:
     TFSTATE_RESOURCE_GROUP, TFSTATE_STORAGE_ACCOUNT and TFSTATE_BLOB_CONTAINER.
 
@@ -38,6 +44,11 @@
     libre-devops/terraform-rego-policies for the run. Conftest is skipped, with a warning, when it is
     not installed.
 
+.PARAMETER LdoGo
+    The ldo-go that asks Azure to check each Logic App in a plan. Unset, the LDO_GO environment
+    variable is used, and failing that the ldo-go on PATH. It is needed only for a plan that creates
+    or changes a Logic App.
+
 .PARAMETER PrintOnly
     Print the stacks in the order they would be taken, and stop. Nothing is signed in to or changed.
     SOC_PRINT_ONLY set to anything in the environment does the same.
@@ -62,6 +73,7 @@ param(
     [ValidateNotNullOrEmpty()][string]$Soar = 'servicenow-oidc',
     [ValidateNotNullOrEmpty()][string]$StateKeyPrefix = 'azure-soc-accelerator',
     [string]$ConftestPoliciesPath = $env:LDO_CONFTEST_POLICIES,
+    [ValidateNotNullOrEmpty()][string]$LdoGo = $(if ($env:LDO_GO) { $env:LDO_GO } else { 'ldo-go' }),
     [switch]$PrintOnly
 )
 
@@ -198,11 +210,18 @@ try {
         Invoke-LdoTfLint -CodePath $path -ConfigFile $tflintConfig
         Invoke-LdoTrivy -CodePath $path
         Invoke-LdoTerraformPlan -CodePath $path
+        $planJson = Convert-LdoTerraformPlanToJson -CodePath $path -PassThru
         if ($policies) {
-            $planJson = Convert-LdoTerraformPlanToJson -CodePath $path -PassThru
             Invoke-LdoConftest -PlanJsonPath $planJson -PolicyPath $policies
         }
         Show-LdoFindingsSummary
+
+        # Azure's own verdict on each Logic App the plan creates or changes, read from the saved plan
+        # the apply carries out. A refusal, or no answer, stops the run before anything is applied.
+        & python3 (Join-Path $PSScriptRoot 'validate_plan_workflows.py') $planJson --ldo-go $LdoGo
+        if ($LASTEXITCODE -ne 0) {
+            throw "Azure would refuse a Logic App in the plan for $([System.IO.Path]::GetRelativePath($stacksRoot, $path)), or could not be asked: see above. Nothing was applied."
+        }
 
         if ($Operation -eq 'apply') {
             Invoke-LdoTerraformApply -CodePath $path -SkipApprove

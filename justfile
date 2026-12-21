@@ -315,4 +315,4 @@ _terraform-version:
 # libre-devops/terraform-azure action does it in deploy.yml: the same checks, the same state keys.
 # SOC_PRINT_ONLY=1 prints the stacks in the order they would be taken, and stops there.
 _stack operation stack:
-    pwsh -NoProfile -File scripts/Invoke-SocStack.ps1 -Operation "{{ operation }}" -Stack "{{ stack }}" -Workspace "{{ workspace }}" -Soar "{{ soar }}" -StateKeyPrefix "{{ state_key_prefix }}" ${SOC_PRINT_ONLY:+-PrintOnly}
+    pwsh -NoProfile -File scripts/Invoke-SocStack.ps1 -Operation "{{ operation }}" -Stack "{{ stack }}" -Workspace "{{ workspace }}" -Soar "{{ soar }}" -StateKeyPrefix "{{ state_key_prefix }}" -LdoGo "{{ ldo_go }}" ${SOC_PRINT_ONLY:+-PrintOnly}
