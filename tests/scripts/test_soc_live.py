@@ -58,25 +58,44 @@ class FakeAzure:
         if self.story:
             self.story.pop(0)(self)
 
+    def touch(self):
+        """Sentinel gives an incident a new etag whenever anything is written to it."""
+        self.incident["etag"] = f'"{int(self.incident["etag"].strip(chr(34))) + 1}"'
+
+    def comment(self, message, time="2026-12-20T19:00:05Z"):
+        """A comment, as a responder leaves one: it moves the incident's etag too."""
+        self.comments.append({"createdTimeUtc": time, "message": message})
+        self.touch()
+
     def arm(self, method, path, api_version, what, body=None, parameters=None):
+        # Every answer is a copy, as Azure's are: what the script holds goes stale when Azure moves on.
         if method == "GET" and path.endswith("/workspaces/log-ldo-uks-dev-001"):
             return {"properties": {"customerId": WORKSPACE_GUID}}
         if method == "GET" and path.endswith("/providers/Microsoft.SecurityInsights/incidents"):
             number = int(parameters["$filter"].rsplit(" ", 1)[1])
             found = self.incident and self.incident["properties"].get("incidentNumber") == number
-            return {"value": [self.incident] if found else []}
+            return {"value": [copy.deepcopy(self.incident)] if found else []}
         if method == "GET" and path.endswith("/comments"):
             return {"value": [{"properties": comment} for comment in self.comments]}
+        if method == "GET" and "/incidents/" in path:
+            if self.incident is None or path.rsplit("/", 1)[1] != self.incident["name"]:
+                raise soc_live.Failed(f"Could not {what}: HTTP 404. Not found.", status=404)
+            return copy.deepcopy(self.incident)
         if method == "PUT" and "/incidents/" in path:
             name = path.rsplit("/", 1)[1]
             self.puts.append(body)
             if self.incident is None:
                 self.incident = {"name": name, "etag": '"1"', "properties": {**body["properties"], "incidentNumber": 7}}
             else:
+                if body.get("etag") not in (None, self.incident["etag"]):
+                    raise soc_live.Failed(
+                        f"Could not {what}: HTTP 409. Newer version of resource '{name}' exists. Data was not saved", status=409,
+                    )
                 self.incident["properties"].update(body["properties"])
+                self.touch()
             if self.story and body["properties"]["status"] in ("New", "Closed"):
                 self.story.pop(0)(self)
-            return self.incident
+            return copy.deepcopy(self.incident)
         if method == "GET" and path.endswith("/providers/Microsoft.Logic/workflows"):
             return {"value": [{"name": PREFIX + name} for name in WORKFLOWS]}
         if method == "GET" and path.endswith("/runs"):
@@ -233,6 +252,56 @@ class CloseTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("sync finished without the ticket Logic App running", err)
 
+    def test_a_close_that_loses_a_race_reads_the_incident_again(self):
+        fake = FakeAzure(incident())
+        read = fake.arm
+
+        def arm(method, path, *arguments, **options):
+            answer = read(method, path, *arguments, **options)
+            # Something writes to the incident between the close's read and its PUT, once.
+            if method == "GET" and path.endswith(fake.incident["name"]) and len(fake.comments) == 0:
+                fake.comment("Something else wrote to the incident.")
+            return answer
+
+        fake.arm = arm
+        code, _, err = main(fake, "close", "7")
+        self.assertEqual(code, 0, err)
+        self.assertEqual([body["etag"] for body in fake.puts], ['"7"', '"8"'])
+        self.assertEqual(fake.incident["properties"]["status"], "Closed")
+
+    def test_a_close_that_keeps_losing_the_race_gives_up(self):
+        fake = FakeAzure(incident())
+        read = fake.arm
+
+        def arm(method, path, *arguments, **options):
+            answer = read(method, path, *arguments, **options)
+            if method == "GET" and path.endswith(fake.incident["name"]):
+                fake.comment("Something else wrote to the incident.")
+            return answer
+
+        fake.arm = arm
+        code, _, err = main(fake, "close", "7")
+        self.assertEqual(code, 1)
+        self.assertIn("HTTP 409. Newer version of resource", err)
+        self.assertEqual(len(fake.puts), 3)
+        self.assertEqual(fake.incident["properties"]["status"], "New")
+
+    def test_a_refusal_that_is_not_a_race_is_not_tried_again(self):
+        fake = FakeAzure(incident())
+        read = fake.arm
+
+        def arm(method, path, *arguments, **options):
+            if method == "PUT":
+                fake.puts.append(options.get("body"))
+                raise soc_live.Failed("Could not close incident 7: HTTP 400. Bad request.", status=400)
+            return read(method, path, *arguments, **options)
+
+        fake.arm = arm
+        code, _, err = main(fake, "close", "7")
+        self.assertEqual(code, 1)
+        self.assertIn("HTTP 400", err)
+        self.assertEqual(len(fake.puts), 1)
+
 
 class EndToEndTests(unittest.TestCase):
     def test_a_ticket_opened_closed_and_recorded_passes(self):
@@ -245,7 +314,9 @@ class EndToEndTests(unittest.TestCase):
                 "responder-default": [run("r1", "Succeeded")],
                 "ticket-servicenow": [run("t1", "Succeeded")],
             }
-            fake.comments = [{"createdTimeUtc": "2026-12-20T19:00:05Z", "message": TICKET.format(name=fake.incident["name"])}]
+            # The responder's comment moves the incident's etag, so the close must not use the
+            # incident as it was raised.
+            fake.comment(TICKET.format(name=fake.incident["name"]))
 
         def closing(fake):
             fake.runs["dispatcher"].append(run("d2", "Succeeded"))

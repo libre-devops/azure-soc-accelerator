@@ -93,7 +93,12 @@ TEST_DESCRIPTION = (
 
 
 class Failed(Exception):
-    """A step could not be done, or did not happen in time. The text is what the operator is told."""
+    """A step could not be done, or did not happen in time. The text is what the operator is told;
+    status is the HTTP status, when it was Azure's answer that stopped the step."""
+
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status
 
 
 def query_string(parameters):
@@ -147,7 +152,7 @@ class Azure:
                 message = json.loads(detail)["error"]["message"]
             except (ValueError, KeyError, TypeError):
                 message = detail.strip()[:300]
-            raise Failed(f"Could not {what}: HTTP {error.code}. {message}") from error
+            raise Failed(f"Could not {what}: HTTP {error.code}. {message}", status=error.code) from error
         except urllib.error.URLError as error:
             raise Failed(f"Could not {what}: {urllib.parse.urlsplit(url).netloc} could not be reached ({error.reason}).") from error
 
@@ -233,23 +238,32 @@ class Sentinel:
             body={"properties": properties},
         )
 
-    def close_incident(self, incident, classification, reason, comment):
-        current = incident["properties"]
-        properties = {key: current[key] for key in KEPT if current.get(key) not in (None, [], {})}
-        if not any((properties.get("owner") or {}).values()):
-            properties.pop("owner", None)
-        if "labels" in properties:
-            properties["labels"] = [{"labelName": label["labelName"]} for label in properties["labels"]]
-        properties.update({"status": "Closed", "classification": classification, "classificationComment": comment})
-        if reason:
-            properties["classificationReason"] = reason
-        body = {"properties": properties}
-        if incident.get("etag"):
-            body["etag"] = incident["etag"]
-        return self.azure.arm(
-            "PUT", f"{self.incidents_path}/{incident['name']}", SENTINEL_API,
-            f"close incident {current.get('incidentNumber')}", body=body,
-        )
+    def close_incident(self, incident, classification, reason, comment, attempts=3):
+        """Closes the incident as it stands, not as it stood when it was read. Sentinel gives an
+        incident a new etag whenever anything is written to it, a responder's comment included, and
+        refuses a PUT that carries an older one (HTTP 409). So the incident is read again just
+        before the PUT, and once more each time something writes to it in between."""
+        path = f"{self.incidents_path}/{incident['name']}"
+        number = incident["properties"].get("incidentNumber")
+        for attempt in range(1, attempts + 1):
+            latest = self.azure.arm("GET", path, SENTINEL_API, f"read incident {number}")
+            current = latest["properties"]
+            properties = {key: current[key] for key in KEPT if current.get(key) not in (None, [], {})}
+            if not any((properties.get("owner") or {}).values()):
+                properties.pop("owner", None)
+            if "labels" in properties:
+                properties["labels"] = [{"labelName": label["labelName"]} for label in properties["labels"]]
+            properties.update({"status": "Closed", "classification": classification, "classificationComment": comment})
+            if reason:
+                properties["classificationReason"] = reason
+            body = {"properties": properties}
+            if latest.get("etag"):
+                body["etag"] = latest["etag"]
+            try:
+                return self.azure.arm("PUT", path, SENTINEL_API, f"close incident {number}", body=body)
+            except Failed as error:
+                if error.status != 409 or attempt == attempts:
+                    raise
 
     def comments(self, incident):
         found = self.azure.arm(
