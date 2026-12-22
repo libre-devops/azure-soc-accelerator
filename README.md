@@ -28,29 +28,6 @@ Libre DevOps modules. The Logic Apps sign in with managed identities, and no sec
 
 ---
 
-## Status
-
-Running in a dev environment since December 2026: the three numbered stacks and the ServiceNow SOAR
-are applied, and a Sentinel incident has raised a ServiceNow security incident through the SOAR,
-which closed when the incident did.
-
-- It is a whole SOC, not only its automation. More detection content is to come in `02-content`.
-  The SOAR has seven responders: identity, endpoint, email, cloud, Microsoft Purview (data loss
-  prevention and insider risk, raised as confidential tickets), Defender XDR, and a default for
-  every other product. The Purview and Defender XDR responders are built and checked offline, and
-  not yet run against a real incident.
-- Each ticket system is a SOAR stack of its own, a whole SOAR built from one module:
-  `soar-servicenow-oidc` (ServiceNow, signed in to with a managed identity) and `soar-jira` (Jira
-  Cloud, through a small Forge app). The Jira SOAR is built and checked offline, and not yet run
-  against a Jira site. ServiceNow signed in to with an OAuth client, and GitHub Issues, are to come
-  as two more stacks on the same module.
-- The Logic Apps run on Consumption: the get-started tier, the cheapest way in, but not an
-  enterprise design. The enterprise tier, the same definitions on Logic App Standard in an App
-  Service Environment, is a design for now. See [Two tiers](#two-tiers).
-- Defender XDR unified RBAC, `stacks/urbac`, is built and tested offline and not yet applied to a
-  tenant: it deploys no role until the Graph strings behind it are read from one. See
-  [Defender unified RBAC](#defender-unified-rbac).
-
 ## Get started
 
 Try it in a dev tenant first, with a free ServiceNow developer instance, so nothing reaches
