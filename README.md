@@ -762,20 +762,20 @@ pages above.
 
 ```text
 stacks/01-platform/           the Sentinel workspace, data collection, the ledger and its firewall
-stacks/02-content/            what raises incidents: solutions, rules, connectors, watchlists, workbooks
+stacks/02-content/            content that raises incidents: solutions, rules, connectors, watchlists, workbooks
 stacks/03-observability/      the dashboard and the alerts
-stacks/soar-servicenow-oidc/  the SOAR for ServiceNow, signed in to with a managed identity
+stacks/soar-servicenow-oidc/  the SOAR for ServiceNow, authenticating with a managed identity
 stacks/soar-jira/             the SOAR for Jira Cloud
 stacks/urbac/                 Defender unified RBAC: the role model, the stack, its identity and its tool
 modules/soar/                 the SOAR itself: the Logic Apps, the identities and how Sentinel runs them
-modules/soar/workflows/       the Logic App definitions, as a module that creates nothing
+modules/soar/workflows/       the Logic App definitions, as a module that creates no resources
 apps/jira/                    the Forge app that lets the Jira ticket Logic App sign in with its identity
-docs/                         connecting a ticket system, and the Defender portal
+docs/                         guides: ticket system setup, the Defender portal, the enterprise tier design
 docs/diagrams/                the draw.io diagrams, and each page exported as an SVG
-scripts/                      rendering the definitions, deploying, renaming, and the one-time setup steps
+scripts/                      rendering the definitions, deploying, renaming, checks and the one-time setup steps
 tests/                        the scenario tests for the definitions, and the scripts' tests
 .github/workflows/            CI, CodeQL, dependency review, Scorecard, the manual deploy and destroy, and urbac
-brand.toml                    the names the estate goes by, which just rebrand changes
+brand.toml                    the estate's names, changed by just rebrand
 justfile                      the checks, the rename and the deploy, as just recipes
 ```
 
