@@ -579,6 +579,7 @@ shown in its README. `just diagrams` exports them along with these.
 | [03-observability](stacks/03-observability/README.md) | What raises each alert and where it goes, the dashboard section by section, and its Logic Apps section row by row. |
 | [soar-servicenow-oidc](stacks/soar-servicenow-oidc/README.md) | The SOAR with ServiceNow: what it builds, one incident to a ticket, the responders, sync, sweep and watch, the sign-in, and every role it grants. |
 | [soar-jira](stacks/soar-jira/README.md) | The same six pages for the SOAR with Jira. |
+| [urbac](stacks/urbac/README.md) | Defender unified RBAC: what the stack reads and makes, how its workflow signs in and what its identity holds, and the nine steps of the first run in a tenant. |
 
 ## Layout
 

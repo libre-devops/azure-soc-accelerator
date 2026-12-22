@@ -12,7 +12,7 @@ it goes again with one destroy.
 | User-assigned managed identity | `id-<short>-<loc>-<env>-002` | What `urbac.yml` signs in as. |
 | Federated credential | `github-<environment>` | Lets a GitHub Actions job sign in as the identity with the token GitHub gives it, so no secret exists. Only a job in `github_repository`, running in the GitHub environment `github_environment`, presents the subject it names: `repo:libre-devops/azure-soc-accelerator:environment:urbac` by default. |
 | Graph application permissions | `RoleManagement.ReadWrite.Defender`, `Directory.Read.All` | The first creates and changes the unified RBAC roles and their assignments, and nothing else. The second lets the stack read the groups it is given and check that each assignment goes to a group. |
-| Graph application permission, only with `grant_group_creation` | `Group.Create` | For the stack's `create_groups`: it lets the identity create groups, and manage only the groups it owns. |
+| Graph application permission, only with `grant_group_creation` | `Group.Create` | For the stack's `create_groups`: it lets the identity create groups, and manage only the groups it owns. The stack makes its identity an owner of every group it creates, which is what lets this stand in for `Group.ReadWrite.All`, a permission over every group in the tenant. |
 | Azure roles on the state account, only with `state_storage_account_id` | see below | So `urbac.yml` can keep the stack's state beside the others'. |
 
 The names follow the repository's naming convention, at the next free numbers, and

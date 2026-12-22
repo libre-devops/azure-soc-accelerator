@@ -13,14 +13,18 @@ It has not yet been applied to a real tenant. Everything below has been planned 
 providers and tested offline; the first real run is the one [The first run in a tenant](#the-first-run-in-a-tenant)
 describes.
 
-## Nothing happens until you ask, twice
+![Libre DevOps - Defender Unified RBAC Diagram](docs/diagrams/export/urbac-Overview.svg)
+
+## Opt-in, and opt-in again for groups
+
+Nothing is deployed unless you ask for it, and no group is made unless you ask for that as well:
 
 - `roles` is empty by default, and an empty `roles` plans nothing at all. A role is deployed only
   once it is named there.
 - `create_groups` is off by default. Without it, a role is assigned only to a group you name in
-  `group_object_ids`, and a role with neither gets its role definition and no assignment (the
-  `roles_without_group` output lists them). With it, each named role without a group gets an empty
-  security group, `SG-<role>`.
+  `group_object_ids`, and a role with neither gets its role definition and no assignment, so nobody
+  holds it (the `roles_without_group` output lists them). With it, each named role without a group
+  gets an empty security group, `SG-<role>`.
 
 A group you name has to be that role's own: a security group called `SG-` and the role's name, such
 as `SG-XDR-SOC-Reader`, given to no other role. The plan fails otherwise. Twenty role names against
@@ -46,6 +50,7 @@ Today the catalogue confirms nothing, so every role is refused: see [The permiss
 | `role-model.yaml` | The roles, their permission keys, what each inherits, its data sources and its access tier. The source of truth. |
 | `permission-catalogue.yaml` | The Microsoft Graph strings behind each permission key, and the identifiers behind each data source and Sentinel workspace, each marked confirmed or not. |
 | `docs/role-matrix.md` | The model as tables: roles as rows, permissions as columns. Written by `just matrix`, never by hand, and a test fails when it is out of date. |
+| `docs/diagrams/` | The stack's [diagrams](#diagrams), as a draw.io file and each page exported as an SVG. |
 | `*.tf` | The stack. It reads the two YAML files and calls the [xdr-urbac-role-assignment module](https://registry.terraform.io/modules/libre-devops/xdr-urbac-role-assignment/msgraph/latest), and the [group module](https://registry.terraform.io/modules/libre-devops/group/azuread/latest) when it creates groups. |
 | `tests/` | `terraform test` with both providers mocked. The catalogues and models in `tests/fixtures/` are made up: their action strings (`microsoft.xdr/test/...`) and identifiers are stand-ins, never read from a tenant. |
 | `tool/` | `urbac-model`, the Python tool that checks the model, writes the matrix, and reads a tenant to compare or to discover. |
@@ -113,7 +118,9 @@ a tenant, and not before.
 
 ## The first run in a tenant
 
-Do it in a lab or non-production tenant first. In order:
+Do it in a lab or non-production tenant first. In order, with each step's number as the page shows it:
+
+![Libre DevOps - Defender Unified RBAC Model to Tenant Diagram](docs/diagrams/export/urbac-Model-to-tenant.svg)
 
 1. **Fit the model to the estate.** Name your Sentinel workspaces in the `sentinel_` sets, or give
    them as `sentinel_workspace_names`, and fill in the `appsec` placeholder once the data source for
@@ -239,6 +246,8 @@ runs `just lint` first and plans or applies only `urbac`. A person's Azure CLI s
 given the Defender role management permission, so `just plan urbac` on your own machine plans only
 while `roles` is empty.
 
+![Libre DevOps - Defender Unified RBAC Sign-in Diagram](docs/diagrams/export/urbac-Sign-in-and-permissions.svg)
+
 `urbac.yml` runs in one of two ways:
 
 | | By default | On your own runners |
@@ -303,3 +312,15 @@ Its state is kept beside the other stacks', under `azure-soc-accelerator-stacks-
 and any groups the stack created. People lose what those roles gave them as soon as the roles go,
 in every workload already turned over to unified RBAC, so the workflow destroys nothing until
 `urbac` is typed in its confirm box.
+
+## Diagrams
+
+The pages are draw.io's, in [docs/diagrams/urbac.drawio](docs/diagrams/urbac.drawio). Edit the file
+in draw.io, then `just diagrams` exports each page to `docs/diagrams/export` as an SVG with the
+diagram embedded, which GitHub shows and draw.io still opens.
+
+| Page | What it shows |
+| --- | --- |
+| [Overview](docs/diagrams/export/urbac-Overview.svg) | What the stack reads, the two things you ask for, and what it makes: custom role definitions and their assignments in Defender XDR, each to one security group in Microsoft Entra ID, over the workloads and Sentinel workspaces the role names. |
+| [Sign-in and permissions](docs/diagrams/export/urbac-Sign-in-and-permissions.svg) | How `urbac.yml` signs in as the stack's identity with no secret, from a GitHub-hosted runner or your own, what refuses any other job, and each permission the identity holds and what it is for. |
+| [Model to tenant](docs/diagrams/export/urbac-Model-to-tenant.svg) | The nine steps of the first run in a tenant, in order: which read the tenant, which change it, and which are done by hand outside the tool. |
