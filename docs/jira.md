@@ -117,6 +117,12 @@ forge lint
 forge deploy -e production
 ```
 
+`forge deploy` ends by reporting that the app is not eligible for
+[Runs on Atlassian](https://developer.atlassian.com/platform/forge/runs-on-atlassian/). This is
+expected. Runs on Atlassian is a badge for apps that keep data inside Atlassian, and this app has a
+web trigger and reads signing keys from `login.microsoftonline.com`. The app deploys and runs
+without it, and `forge eligibility -e production` lists the same two reasons.
+
 Install it on your site, and create the web trigger's URL:
 
 ```sh
