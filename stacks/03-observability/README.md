@@ -149,6 +149,12 @@ Each rule runs its query as its own system-assigned managed identity, which this
 Analytics Reader on the workspace. The first evaluations after the first apply can fail until that
 role assignment takes effect.
 
+A Logic App's runs reach the workspace only once its diagnostic setting has started exporting, which
+Azure does some time after the setting is created: about twenty minutes in a new environment here,
+and up to ninety by Microsoft's account. Runs before that are never exported. So for the first half
+hour or so after the SOAR is first applied, a failed run raises no alert and the dashboard's run
+tiles do not count it: read the Logic App's run history, or `just incident-trace`, which does.
+
 Two activity log alerts watch for outages, which no query of the workspace can see when the workspace
 is what is down. They are global, scoped to the subscription, and free.
 
