@@ -87,7 +87,7 @@ most of these.
 | A Microsoft Purview incident | The ticket is confidential and has its handling section. |
 | A Microsoft Purview alert joining an incident that has an ordinary ticket | The note names that a confidential alert arrived, with its link, and none of its detail. |
 | `skipped` with a product listed in `skipped.products` | An incident with only that product gets no ticket. One that also has, or later gains, an alert from another product gets its ticket. |
-| An incident that is already resolved when it arrives | No ticket is left open for it. |
+| An incident that is already closed when it arrives | No ticket is raised. Its rows end in `skipped`, with the detail "The incident was closed before a ticket was raised". This has run with an incident created closed through the API. |
 
 ## Insider risk incidents
 

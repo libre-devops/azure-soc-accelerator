@@ -1193,12 +1193,12 @@ raise an alert in each product, and what to check.
   does, and so going to the default responder and not to `purview`.
 - Two cases of `skipped`, which need alerts from two different products: an incident with alerts
   from a skipped product and from another, and a skipped incident that gains an alert from a
-  ticketed product. The other cases have run against the Jira deployment. An incident was skipped
-  by its `route:skipped` label and got its ticket once the label was removed. Another was skipped
-  because its only alerts came from a listed product, matched case-insensitively, and stayed
-  skipped when a second alert from that product joined it. A `route:` label for a responder took
-  precedence over the product list, and the alert for incidents with no ticket ignored the skipped
-  incident.
+  ticketed product. The other cases have run. On both deployments, an incident was skipped by its
+  `route:skipped` label and got its ticket once the label was removed. On the Jira deployment,
+  another was skipped because its only alerts came from a listed product, matched
+  case-insensitively, and stayed skipped when a second alert from that product joined it. A
+  `route:` label for a responder took precedence over the product list, and the alert for
+  incidents with no ticket ignored the skipped incident.
 - An entity that arrives on its own being listed on the ticket by a run that watch started. Watch
   starting its runs, and `sync` listing an alert that arrived late, have been verified against the
   deployment.
