@@ -89,6 +89,9 @@ try {
 if (typeof common.getCommonWebpackConfig !== 'function') fail(`${moved}: getCommonWebpackConfig is gone.`);
 
 const output = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-bundle-'));
+// The CLI makes a temporary folder of its own as it builds the configuration. Nothing is written
+// to it here, so it is removed at the end, while it is still empty.
+let unused = null;
 let failed = false;
 try {
   // The configuration the CLI builds for every bundle, then what its bundler for the Node.js
@@ -99,6 +102,7 @@ try {
   config.name = 'node-runtime';
   config.module.rules.push({ test: /\.m?js$/, resolve: { fullySpecified: false } });
   // The one difference from a deploy: the bundle is written to a folder of this script's own.
+  unused = config.output.path;
   config.output.path = output;
 
   const stats = await new Promise((resolve, reject) => {
@@ -136,5 +140,13 @@ try {
 } finally {
   if (keep) console.log(`forge-bundle: the bundle is in ${output}`);
   else fs.rmSync(output, { recursive: true, force: true });
+  if (typeof unused === 'string' && unused !== output) {
+    try {
+      // Removes the folder only if it is empty.
+      fs.rmdirSync(unused);
+    } catch {
+      // It is not there, or the CLI put something in it: either way it is left alone.
+    }
+  }
 }
 process.exit(failed ? 1 : 0);
