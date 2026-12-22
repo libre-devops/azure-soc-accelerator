@@ -12,8 +12,9 @@
 # (`just update-ldo-pwsh`) and the Azure CLI, signed in. The "prove it" recipes work in a deployed
 # environment as the Azure CLI's account: e2e, incident-raise and incident-close raise or close
 # incidents, and so real tickets; rehearse turns a rehearsal rule on and off, and its incident
-# raises a real ticket; incident-delete deletes a test incident; incident-trace and query only
-# read. The servicenow recipes reach the ServiceNow instance.
+# raises a real ticket; suite does all of that at once, and with the ticket system's sign-in reads
+# and closes its own test tickets there; incident-delete deletes a test incident; incident-trace
+# and query only read. The servicenow recipes reach the ServiceNow instance.
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
@@ -347,6 +348,22 @@ alert-e2e *args:
 [positional-arguments]
 rehearse *args:
     python3 scripts/soc_live.py --environment "{{ workspace }}" rehearse "$@"
+
+# Runs every behaviour the SOAR has against the environment, each on a test incident of its own and
+# all at the same time: a ticket opens and closes, an incident with no description, a confidential
+# incident, each responder by its route label, a change of severity and of owner, a reopened
+# incident, a ticket closed by hand, a close the ticket system holds, a deleted incident, the
+# dispatcher run twice, an alert through intake, and each rehearsal rule the workspace has. A whole
+# run takes about forty minutes and raises about twenty-five real tickets, closed again. --list
+# names the scenarios; --only and --skip choose among them. With the ticket system's administrator
+# sign-in in the environment (SERVICENOW_INSTANCE_URL and SERVICENOW_PASSWORD, or JIRA_SITE_URL,
+# JIRA_EMAIL and JIRA_API_TOKEN) each ticket is read in the ticket system as well, and the two
+# scenarios that act there are run. scripts/soc_suite.py.
+[doc('Prove everything a deployed SOAR does, against its real ticket system. Example: just suite --only severity reopen')]
+[group('prove it')]
+[positional-arguments]
+suite *args:
+    python3 scripts/soc_suite.py --environment "{{ workspace }}" "$@"
 
 # Creates an incident in the environment's Sentinel workspace, which raises a real ticket, and
 # follows it until the ticket is open. --responder <key> and --severity <level> as for e2e.

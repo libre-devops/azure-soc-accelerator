@@ -10,11 +10,15 @@ Run: python3 -m unittest discover -s tests/scripts
 """
 
 import argparse
+import contextlib
 import copy
 import datetime
+import io
+import json
 import pathlib
 import sys
 import unittest
+import urllib.error
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent / "scripts"))
@@ -433,6 +437,100 @@ class AzureTests(unittest.TestCase):
         self.assertEqual(called[1:], [f"{soc_live.ARM}/next?page=2"])
         pages[f"{soc_live.ARM}/next?page=2"] = {"value": [3]}
         self.assertEqual(azure.arm_list("/things", "2025-09-01", "list the things"), [1, 2, 3])
+
+
+class Answers:
+    """An opener that answers each call in turn: with a status and headers to refuse with, a fault to
+    raise, or a body."""
+
+    def __init__(self, *answers):
+        self.answers = list(answers)
+        self.calls = 0
+
+    def open(self, request, timeout=None):
+        self.calls += 1
+        answer = self.answers.pop(0)
+        if isinstance(answer, tuple):
+            status, headers = answer
+            raise urllib.error.HTTPError(request.full_url, status, "refused", headers, io.BytesIO(b'{"error": {"message": "Not now."}}'))
+        if isinstance(answer, Exception):
+            raise answer
+        return contextlib.closing(io.BytesIO(json.dumps(answer).encode()))
+
+
+class RetryTests(unittest.TestCase):
+    """A call is made again only when making it again is safe."""
+
+    URL = "https://example.com/thing"
+
+    def azure(self, *answers):
+        opener, waits = Answers(*answers), []
+        return soc_live.Azure(run=None, opener=opener, pause=waits.append), opener, waits
+
+    def test_a_throttled_call_waits_as_long_as_azure_asks_and_is_made_again(self):
+        azure, opener, waits = self.azure((429, {"Retry-After": "7"}), (429, {}), {"value": 1})
+        self.assertEqual(azure.call("GET", self.URL, None, None, "read the thing"), {"value": 1})
+        self.assertEqual((opener.calls, waits), (3, [7, 10]))
+
+    def test_a_throttled_write_is_made_again_since_azure_did_nothing_with_it(self):
+        azure, opener, waits = self.azure((429, {"Retry-After": "600"}), {})
+        self.assertEqual(azure.call("PUT", self.URL, None, {"a": 1}, "write the thing"), {})
+        self.assertEqual((opener.calls, waits), (2, [60]))
+
+    def test_a_read_that_met_a_passing_fault_or_no_answer_is_made_again(self):
+        faults = ((503, {}), urllib.error.URLError("no route"), TimeoutError("timed out"), ConnectionResetError("reset"))
+        for fault in faults:
+            with self.subTest(fault):
+                azure, opener, waits = self.azure(fault, {"value": 1})
+                self.assertEqual(azure.call("GET", self.URL, None, None, "read the thing"), {"value": 1})
+                self.assertEqual((opener.calls, waits), (2, [5]))
+
+    def test_a_query_is_a_read_though_it_is_a_post(self):
+        azure, opener, _ = self.azure((502, {}), {"tables": []})
+        self.assertEqual(azure.call("POST", self.URL, None, {"query": "T"}, "run the query", read=True), {"tables": []})
+        self.assertEqual(opener.calls, 2)
+
+    def test_a_workspace_query_is_made_again_after_a_passing_fault(self):
+        def cli(arguments, **_):
+            return argparse.Namespace(returncode=0, stdout="token\n", stderr="")
+
+        opener, waits = Answers((502, {}), {"tables": [{"columns": [{"name": "Stage"}], "rows": [["opened"]]}]}), []
+        azure = soc_live.Azure(run=cli, opener=opener, pause=waits.append)
+        self.assertEqual(azure.query("55555555-5555-5555-5555-555555555555", "SocIncidents_CL", "read the rows"), [{"Stage": "opened"}])
+        self.assertEqual((opener.calls, waits), (2, [5]))
+
+    def test_a_write_that_met_a_fault_is_not_made_again_since_it_may_have_landed(self):
+        for fault in ((503, {}), urllib.error.URLError("no route")):
+            with self.subTest(fault):
+                azure, opener, waits = self.azure(fault, {})
+                with self.assertRaises(soc_live.Failed):
+                    azure.call("PUT", self.URL, None, {"a": 1}, "write the thing")
+                self.assertEqual((opener.calls, waits), (1, []))
+
+    def test_a_refusal_is_not_asked_again(self):
+        for status in (400, 401, 403, 404, 409):
+            with self.subTest(status):
+                azure, opener, waits = self.azure((status, {}), {})
+                with self.assertRaises(soc_live.Failed) as refused:
+                    azure.call("GET", self.URL, None, None, "read the thing")
+                self.assertEqual((refused.exception.status, opener.calls, waits), (status, 1, []))
+
+    def test_a_call_that_keeps_failing_is_given_up_with_its_last_answer(self):
+        azure, opener, waits = self.azure(*[(503, {})] * 4)
+        with self.assertRaisesRegex(soc_live.Failed, "Could not read the thing: HTTP 503. Not now."):
+            azure.call("GET", self.URL, None, None, "read the thing")
+        self.assertEqual((opener.calls, waits), (4, [5, 10, 20]))
+
+    def test_a_sign_in_that_fails_is_said_at_once(self):
+        waits = []
+
+        def cli(arguments, **_):
+            return argparse.Namespace(returncode=1, stdout="", stderr="Please run az login.")
+
+        azure = soc_live.Azure(run=cli, opener=Answers(), pause=waits.append)
+        with self.assertRaisesRegex(soc_live.Failed, "Sign in with az login"):
+            azure.call("GET", self.URL, soc_live.ARM, None, "read the thing")
+        self.assertEqual(waits, [])
 
 
 class TogetherTests(unittest.TestCase):

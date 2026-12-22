@@ -313,6 +313,7 @@ just check     # every stack and module formatted, initialised without its backe
 | `just incident-trace <number>` | Shows what happened to an incident: its Logic App runs, its comments and its rows in `SocIncidents_CL`; changes nothing |
 | `just alert-e2e` | Proves intake end to end with a test alert from the health action group: see [Proving it works](#proving-it-works) |
 | `just rehearse <responder>` | Runs a responder end to end with an incident Microsoft Sentinel raises itself, from a rehearsal rule: see [Proving it works](#proving-it-works) |
+| `just suite` | Proves everything a deployed SOAR does, each behaviour on a test incident of its own, against the real ticket system: see [Proving it works](#proving-it-works) |
 | `just query <file>` | Runs a KQL file in the environment's workspace, such as an analytics rule's query, and changes nothing |
 | `just query-cases` | Proves the four queries that read an incident's state (the sweep's, watch's, the alert's for an incident with no ticket, and the dashboard's for a close a ticket system is holding) on made-up incidents in the environment workspace's own query engine: it reads nothing from the workspace and changes nothing |
 
@@ -412,8 +413,55 @@ Microsoft Sentinel Contributor on the workspace, to turn a rule on and off.
 [stacks/02-content](stacks/02-content/README.md#rehearsals) says what each rule raises and why it is
 safe to keep.
 
-`scripts/soc_live.py` is the script behind the incident, alert and rehearsal recipes; `--help` lists
-everything it takes.
+`just suite` proves the rest. `just e2e` shows that a ticket opens and closes; the suite runs every
+behaviour the SOAR has, each on a test incident of its own and all at the same time, and says which
+held:
+
+| Scenario | What it proves |
+| --- | --- |
+| `open-close` | A ticket opens for an incident and closes with it, and one ticket holds it |
+| `no-description` | An incident with no description still gets a ticket that has one |
+| `confidential` | An incident for the `purview` responder is raised as confidential, and its rows in `SocIncidents_CL` say so |
+| `route-<key>` | Each other responder takes an incident labelled `route:<key>` |
+| `severity` | A change of severity is told to the ticket in a note, and the ticket's own severity stays as it was raised |
+| `owner` | A change of owner is told to the ticket in a note |
+| `reopen` | A reopened incident reopens its ticket, or is carried on in a new one where the ticket system keeps a closed ticket closed |
+| `closed-by-hand` | A ticket someone closed while its incident is open is carried on at the incident's next change |
+| `held-close` | A close the ticket system refuses is held and told to the ticket once, and goes through when the sweep asks again |
+| `deleted` | The ticket of a deleted incident is told once, by the sweep |
+| `again` | The dispatcher run a second time on an incident raises no second ticket |
+| `alert` | An Azure Monitor alert raises a ticket through intake, and its resolving is noted, as `just alert-e2e` |
+| `rehearsal-<key>` | Each rehearsal rule the workspace has, as `just rehearse` |
+
+```sh
+just suite                            # everything: about 40 minutes, and about 25 real tickets
+just suite --list                     # the scenarios this environment has
+just suite --only severity reopen     # some of them
+just suite --skip rehearsal alert     # all but some: route and rehearsal name every one of theirs
+```
+
+Each scenario is judged on what Microsoft Sentinel, the Logic Apps' runs and `SocIncidents_CL` show.
+Given the ticket system's administrator sign-in in the environment, it also reads each ticket in the
+ticket system itself: that it is open or closed, what its notes say, that its severity was not
+written again, and that one ticket carries the incident's correlation id. `closed-by-hand` and
+`held-close` have to act there, so they are not run without it. For ServiceNow the sign-in is
+`SERVICENOW_INSTANCE_URL` and `SERVICENOW_PASSWORD` (and `SERVICENOW_USERNAME`, `admin` if unset),
+as for `just servicenow-setup`; for Jira it is `JIRA_SITE_URL`, `JIRA_EMAIL` and `JIRA_API_TOKEN`.
+Nothing is asked for at a prompt, a sign-in is sent only to that https address, and it has to be
+the ticket system the SOAR raises its tickets in. The suite closes no ticket by hand but one a test
+raised.
+
+A scenario that fails leaves its incident and its ticket as they are, and names the incident for
+`just incident-trace`. One that needs something the environment does not have is not run, and the
+summary says what it needed. `held-close` and `deleted` set the pace: each waits out the sweep's
+waiting period (`sweep.grace_minutes`, 20 by default) before it runs the sweep. Every ticket is
+closed again, the deleted incident's and the alert's by hand when the suite has the sign-in. The
+suite needs Microsoft Sentinel Contributor on the workspace and Logic App Contributor on the SOAR's
+resource group, and for `alert` Monitoring Contributor on the platform's. No scenario has run
+against a deployment yet: the first run is the proof of the suite as much as of the SOAR.
+
+`scripts/soc_live.py` is the script behind the incident, alert and rehearsal recipes, and
+`scripts/soc_suite.py` the one behind `just suite`; `--help` lists everything each takes.
 
 ### With Terraform alone
 

@@ -121,15 +121,24 @@ REHEARSAL_GROUPING_HOURS = 5
 # How long a token from the Azure CLI is used before another is asked for. The CLI hands out a token
 # it already holds while that has five minutes left, and a rehearsal outlasts that.
 TOKEN_SECONDS = 240
+# The sweep's waiting period when its deployed query does not say: the SOAR module's default.
+SWEEP_GRACE_MINUTES = 20
+# How many times one call to Azure is made before its failure stands, and the answers that say a
+# read met a fault at Azure's end and not a refusal.
+ATTEMPTS = 4
+PASSING_FAULTS = {500, 502, 503, 504}
 
 
 class Failed(Exception):
     """A step could not be done, or did not happen in time. The text is what the operator is told;
-    status is the HTTP status, when it was Azure's answer that stopped the step."""
+    status is the HTTP status, when it was Azure's answer that stopped the step, and retry_after the
+    seconds Azure asked to be left alone for, when it said. unreachable says no answer came at all."""
 
-    def __init__(self, message, status=None):
+    def __init__(self, message, status=None, retry_after=None, unreachable=False):
         super().__init__(message)
         self.status = status
+        self.retry_after = retry_after
+        self.unreachable = unreachable
 
 
 class Skipped(Exception):
@@ -144,12 +153,16 @@ def query_string(parameters):
 class Azure:
     """Azure Resource Manager and Log Analytics, as whoever the Azure CLI is signed in as."""
 
-    def __init__(self, run=subprocess.run, opener=None, clock=time.monotonic):
+    def __init__(self, run=subprocess.run, opener=None, clock=time.monotonic, pause=None):
         self.run = run
         self.opener = opener or urllib.request.build_opener()
         self.clock = clock
+        self.pause = pause
+        # Several checks can run at the same time, and one of them asks for a new token at a time.
+        self.asking = threading.Lock()
         self.tokens = {}
         self.subscription_id = None
+        self.tenant = None
 
     def cli(self, *arguments):
         try:
@@ -165,14 +178,45 @@ class Azure:
             self.subscription_id = self.cli("account", "show", "--query", "id")
         return self.subscription_id
 
-    def token(self, resource):
-        held = self.tokens.get(resource)
-        if held is None or self.clock() - held[1] > TOKEN_SECONDS:
-            held = (self.cli("account", "get-access-token", "--resource", resource, "--query", "accessToken"), self.clock())
-            self.tokens[resource] = held
-        return held[0]
+    def tenant_id(self):
+        if self.tenant is None:
+            self.tenant = self.cli("account", "show", "--query", "tenantId")
+        return self.tenant
 
-    def call(self, method, url, resource, body, what):
+    def signed_in_user(self):
+        """Whoever the Azure CLI is signed in as, when that is a person, as the owner of an incident
+        is written. Sentinel is given the name as well as the id, so the owner reads the same
+        whether or not it looks the person up."""
+        found = self.cli("ad", "signed-in-user", "show", "--query", "[id, userPrincipalName, displayName]").split("\t")
+        if len(found) != 3 or not found[0]:
+            raise Failed("The Azure CLI did not say who is signed in.")
+        return {"objectId": found[0], "userPrincipalName": found[1], "assignedTo": found[2]}
+
+    def token(self, resource):
+        with self.asking:
+            held = self.tokens.get(resource)
+            if held is None or self.clock() - held[1] > TOKEN_SECONDS:
+                held = (self.cli("account", "get-access-token", "--resource", resource, "--query", "accessToken"), self.clock())
+                self.tokens[resource] = held
+            return held[0]
+
+    def call(self, method, url, resource, body, what, read=None):
+        """One call to Azure, made again when making it again is safe. A call Azure throttled (HTTP
+        429) did nothing, so it is made again after the wait Azure asks for, whatever the call. A
+        read that met a fault at Azure's end, or could not reach it, is made again as well. A write
+        that did is not: it may have landed. read says a POST only reads, as a query does."""
+        read = method == "GET" if read is None else read
+        for attempt in range(1, ATTEMPTS + 1):
+            try:
+                return self.once(method, url, resource, body, what)
+            except Failed as failed:
+                passing = failed.status == 429 or (read and (failed.unreachable or failed.status in PASSING_FAULTS))
+                if not passing or attempt == ATTEMPTS:
+                    raise
+                (self.pause or time.sleep)(min(60, failed.retry_after or 5 * 2 ** (attempt - 1)))
+        return None
+
+    def once(self, method, url, resource, body, what):
         data = json.dumps(body).encode("utf-8") if body is not None else None
         request = urllib.request.Request(url, data=data, method=method)
         if resource is not None:
@@ -186,13 +230,16 @@ class Azure:
                 return json.loads(text) if text else {}
         except urllib.error.HTTPError as error:
             detail = error.read().decode("utf-8", "replace")
+            error.close()
             try:
                 message = json.loads(detail)["error"]["message"]
             except (ValueError, KeyError, TypeError):
                 message = detail.strip()[:300]
-            raise Failed(f"Could not {what}: HTTP {error.code}. {message}", status=error.code) from error
-        except urllib.error.URLError as error:
-            raise Failed(f"Could not {what}: {urllib.parse.urlsplit(url).netloc} could not be reached ({error.reason}).") from error
+            wait = (error.headers.get("Retry-After") or "") if error.headers else ""
+            raise Failed(f"Could not {what}: HTTP {error.code}. {message}", status=error.code, retry_after=int(wait) if wait.isdigit() else None) from error
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
+            reason = getattr(error, "reason", None) or error
+            raise Failed(f"Could not {what}: {urllib.parse.urlsplit(url).netloc} could not be reached ({reason}).", unreachable=True) from error
 
     def arm(self, method, path, api_version, what, body=None, parameters=None):
         url = f"{ARM}{path}?{query_string({'api-version': api_version, **(parameters or {})})}"
@@ -219,7 +266,7 @@ class Azure:
         body = {"query": kql}
         if timespan:
             body["timespan"] = timespan
-        result = self.call("POST", f"{LOG_ANALYTICS}/v1/workspaces/{workspace_guid}/query", LOG_ANALYTICS, body, what)
+        result = self.call("POST", f"{LOG_ANALYTICS}/v1/workspaces/{workspace_guid}/query", LOG_ANALYTICS, body, what, read=True)
         table = result["tables"][0]
         names = [column["name"] for column in table["columns"]]
         return [dict(zip(names, row)) for row in table["rows"]]
@@ -353,6 +400,44 @@ class Sentinel:
             incident for incident in found
             if rule in [related.lower() for related in incident["properties"].get("relatedAnalyticRuleIds") or []]
         ]
+
+    def run_dispatcher(self, incident):
+        """Has Microsoft Sentinel run the dispatcher on the incident, as "Run playbook" does in the
+        portal and as the sweep does for an incident whose ticket is out of step."""
+        number = incident["properties"].get("incidentNumber")
+        return self.azure.arm(
+            "POST", f"{self.incidents_path}/{incident['name']}/runPlaybook", SENTINEL_API,
+            f"run the dispatcher on incident {number}",
+            body={"logicAppsResourceId": f"{self.workflows_path}/{self.estate.logic_prefix}dispatcher", "tenantId": self.azure.tenant_id()},
+        )
+
+    def run_now(self, workflow):
+        """Starts one of the SOAR's timed Logic Apps now, without waiting for its timer."""
+        path = f"{self.workflows_path}/{self.estate.logic_prefix}{workflow}/triggers"
+        found = self.azure.arm("GET", path, LOGIC_API, f"read the trigger of {workflow}").get("value", [])
+        if not found:
+            raise Failed(f"The Logic App {workflow} has no trigger to run.")
+        return self.azure.arm("POST", f"{path}/{found[0]['name']}/run", LOGIC_API, f"run {workflow} now")
+
+    def sweep_grace_minutes(self):
+        """How long the sweep leaves an incident alone after its last change, read from the query the
+        deployed sweep runs (sweep.grace_minutes of the SOAR stack)."""
+        found = self.azure.arm("GET", f"{self.workflows_path}/{self.estate.logic_prefix}sweep", LOGIC_API, "read the sweep")
+        match = re.search(r"let Grace = ([0-9]+)m;", json.dumps((found.get("properties") or {}).get("definition") or {}))
+        return int(match.group(1)) if match else SWEEP_GRACE_MINUTES
+
+    def deleted_in_sentinel(self, incident):
+        """Whether the workspace holds Sentinel's last row for the incident, the one that says it was
+        deleted. The sweep reads that row, and it arrives a few minutes after the deletion."""
+        check_guid(incident["name"])
+        kql = (
+            "SecurityIncident\n"
+            "| where TimeGenerated > ago(2d)\n"
+            f"| where IncidentName == '{incident['name']}'\n"
+            "| summarize arg_max(TimeGenerated, Status)\n"
+            "| where Status == 'Deleted'"
+        )
+        return bool(self.azure.query(self.workspace_guid(), kql, "read Sentinel's record of the incident"))
 
     def rehearsal_rules(self):
         """The rehearsal rules the workspace has, by the responder each is for."""
@@ -614,10 +699,11 @@ def labels_of(incident):
     return [label.get("labelName") for label in incident["properties"].get("labels") or []]
 
 
-def recorded(sentinel, incident, stages):
-    """The incident's rows once they hold every stage named; None until then."""
+def recorded(sentinel, incident, stages, failures_allowed=False):
+    """The incident's rows once they hold every stage named; None until then. A failed row stops the
+    wait, unless the caller expects one."""
     rows = sentinel.rows(incident["name"])
-    failures = [row for row in rows if row.get("Stage") == "failed"]
+    failures = [] if failures_allowed else [row for row in rows if row.get("Stage") == "failed"]
     if failures:
         raise Failed(f"SocIncidents_CL has a failed row for the incident: {failures[0].get('Detail', '')}")
     if set(stages) <= {row.get("Stage") for row in rows}:
@@ -741,6 +827,7 @@ def alert_e2e(sentinel, arguments, out=print, sleep=None):
         out(f"PASS: the test alert reached intake, which found ticket {delivered}; the alert under a new id raised ticket {number}, and resolving it added the note and left the ticket open.")
     else:
         out(f"PASS: the test alert {'raised' if ticket.get('created') else 'found'} ticket {number}, and resolving the alert added the note and left the ticket open.")
+    return noted.get("ticketNumber", number)
 
 
 def describe(run):
@@ -844,8 +931,8 @@ def do_delete(sentinel, incident, out=print):
     sentinel.delete_incident(incident)
     out(
         f"Deleted incident {number}. Sentinel keeps a last row for it in SecurityIncident with the status Deleted and runs "
-        "nothing on it again, so the sweep and watch leave it alone once that row has arrived, a few minutes from now. "
-        "Its ticket, if it has one, stays as it was: close it by hand."
+        "nothing on it again. Once that row has arrived and the sweep's waiting period has passed, the sweep has its "
+        "ticket, if it has an open one, told once that the incident is gone. The ticket is left open: close it by hand."
     )
 
 
