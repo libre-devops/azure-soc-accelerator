@@ -10,7 +10,8 @@ and never print a token.
       the ticket system the SOAR uses. --responder adds the label route:KEY, which sends the
       incident to that responder whatever raised it. --wait follows it until its ticket is open.
   soc_live.py close NUMBER [--classification NAME] [--reason NAME] [--comment TEXT] [--wait]
-      Close an incident, which closes its ticket. --wait follows it until the ticket is closed.
+      Close an incident, which closes its ticket. --wait follows it until the ticket is closed,
+      as its row in SocIncidents_CL records, and fails when the ticket system held the close.
   soc_live.py trace NUMBER
       Read only. The incident, every Logic App run that carried its correlation id, its comments,
       and its rows in SocIncidents_CL.
@@ -763,13 +764,20 @@ def labels_of(incident):
     return [label.get("labelName") for label in incident["properties"].get("labels") or []]
 
 
-def recorded(sentinel, incident, stages, failures_allowed=False):
+def held_reason(row):
+    """What to say of a close the ticket system would not make, from the row that records it."""
+    return f"The ticket system would not close ticket {row.get('TicketNumber') or '(not named)'}, which stays open: {row.get('Detail', '')}"
+
+
+def recorded(sentinel, incident, stages, failures_allowed=False, held_fails=False):
     """The incident's rows once they hold every stage named; None until then. A failed row stops the
-    wait, unless the caller expects one."""
+    wait, unless the caller expects one. So does a held row, for a caller waiting for a close."""
     rows = sentinel.rows(incident["name"])
     failures = [] if failures_allowed else [row for row in rows if row.get("Stage") == "failed"]
     if failures:
         raise Failed(f"SocIncidents_CL has a failed row for the incident: {failures[0].get('Detail', '')}")
+    if held_fails and any(row.get("Stage") == "held" for row in rows):
+        raise Failed(held_reason(next(row for row in rows if row.get("Stage") == "held")))
     if set(stages) <= {row.get("Stage") for row in rows}:
         return rows
     return None
@@ -1041,8 +1049,32 @@ def follow_close(sentinel, incident, before, minutes, out=print, sleep=None):
     number = incident["properties"].get("incidentNumber")
     out(f"Waiting for incident {number}'s ticket to close...")
     runs = wait_for(lambda: closed(sentinel, incident, before), minutes, f"incident {number}'s ticket to close", sleep=sleep)
-    out("The ticket is closed: " + ", ".join(f"{run['workflow']} {run['status']}" for run in runs) + ".")
+    # The runs show that the ticket system was asked and answered. Whether it closed the ticket or
+    # held the close is in the row the run wrote, which confirm_close reads.
+    out("The ticket was asked to close: " + ", ".join(f"{run['workflow']} {run['status']}" for run in runs) + ".")
     return runs
+
+
+def close_rows(sentinel, incident):
+    """The incident's rows that record a close: closed, or held when the ticket system would not close the ticket."""
+    return [row for row in sentinel.rows(incident["name"]) if row.get("Stage") in ("closed", "held")]
+
+
+def confirm_close(sentinel, incident, already, minutes, out=print, sleep=None):
+    """Waits for the row that records a close and says which it was. already is how many such rows
+    the incident had before the close. A held close fails: the incident is closed and its ticket is not."""
+    number = incident["properties"].get("incidentNumber")
+    out("Waiting for the row in SocIncidents_CL that records it (rows arrive a few minutes after the runs)...")
+
+    def arrived():
+        rows = close_rows(sentinel, incident)
+        return rows[-1] if len(rows) > already else None
+
+    row = wait_for(arrived, minutes, f"the row that records the close of incident {number}'s ticket", sleep=sleep)
+    if row.get("Stage") == "held":
+        raise Failed(held_reason(row))
+    out(f"Ticket {row.get('TicketNumber') or '(not named)'} is closed.")
+    return row
 
 
 def e2e(sentinel, arguments, out=print, sleep=None):
@@ -1058,7 +1090,7 @@ def e2e(sentinel, arguments, out=print, sleep=None):
     follow_close(sentinel, incident, before, arguments.timeout_minutes, out, sleep)
     out("Waiting for the rows in SocIncidents_CL that record both (they arrive a few minutes after the runs)...")
     rows = wait_for(
-        lambda: recorded(sentinel, incident, ("opened", "closed")), arguments.timeout_minutes,
+        lambda: recorded(sentinel, incident, ("opened", "closed"), held_fails=True), arguments.timeout_minutes,
         f"incident {number}'s opened and closed rows", sleep=sleep,
     )
     out("Rows: " + ", ".join(row.get("Stage", "") for row in rows) + ".")
@@ -1394,12 +1426,14 @@ def main(argv=None, azure=None):
             if incident["properties"].get("status") == "Closed":
                 raise Failed(f"Incident {arguments.number} is already closed.")
             ticket = ticket_from(sentinel.comments(incident))
+            already = len(close_rows(sentinel, incident)) if arguments.wait and ticket else 0
             before = do_close(sentinel, incident, arguments)
             if arguments.wait and ticket is None:
                 # An incident no ticket was raised for, by design or because none was raised yet.
                 print(f"No comment on incident {arguments.number} names a ticket, so there is none to wait for.")
             elif arguments.wait:
                 follow_close(sentinel, incident, before, arguments.timeout_minutes)
+                confirm_close(sentinel, incident, already, arguments.timeout_minutes)
         elif arguments.command == "delete":
             do_delete(sentinel, sentinel.incident(arguments.number))
         elif arguments.command == "trace":

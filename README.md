@@ -377,7 +377,7 @@ just check     # checks every stack and module is formatted, initialises without
 | `just urbac-matrix` | Writes the role model as tables to `stacks/urbac/docs/role-matrix.md`, and writes the table of each role's permissions and what it is used for into the stack's README. `--xlsx <file>` also writes a workbook for review |
 | `just urbac-diff`, `just urbac-discover` | Read the tenant's unified RBAC roles through Microsoft Graph without changing them. `urbac-diff` compares them with the model, and `urbac-discover` proposes catalogue entries from roles created manually for discovery |
 | `just e2e` | Tests a deployed SOAR end to end with a test incident. See [Testing a deployment](#testing-a-deployment) |
-| `just incident-raise`, `just incident-close <number>` | Raises a test incident, or closes an incident, and waits for its ticket to open or close |
+| `just incident-raise`, `just incident-close <number>` | Raises a test incident, or closes an incident, and waits for its ticket to open or close. The close fails if the ticket system holds it, and reports the reason |
 | `just incident-delete <number>` | Deletes a test incident, to show how the SOAR handles an incident that Sentinel no longer has. It deletes only an incident whose title starts "End-to-end test" |
 | `just incident-trace <number>` | Shows what happened to an incident: its Logic App runs, its comments and its rows in `SocIncidents_CL`. Read-only |
 | `just payload-save <number>` | Saves the payload each Logic App was called with for a test incident to `build/payloads`, for the scenario tests, with every id, name and address of the deployment replaced. `--alert <correlation id>` does the same for an alert |

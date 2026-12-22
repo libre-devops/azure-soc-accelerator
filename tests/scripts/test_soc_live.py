@@ -335,13 +335,55 @@ class CloseTests(unittest.TestCase):
             fake.runs["sync"] = [run("s1", "Succeeded")]
             fake.runs["ticket-servicenow"].append(run("t2", "Succeeded"))
 
-        fake = FakeAzure(incident(), story=[closing, closed])
+        def recorded(fake):
+            fake.rows = fake.rows + [{"Stage": "closed", "TicketNumber": "SIR0010001", "Detail": ""}]
+
+        fake = FakeAzure(incident(), story=[closing, closed, recorded])
         # The runs that opened the ticket were there before the close, and do not count for it.
         fake.runs = {"dispatcher": [run("d1", "Succeeded")], "ticket-servicenow": [run("t1", "Succeeded")]}
+        fake.rows = [{"Stage": "opened", "TicketNumber": "SIR0010001", "Detail": ""}]
         fake.comment(TICKET.format(name=fake.incident["name"]))
         code, out, err = main(fake, "close", "7", "--wait")
         self.assertEqual(code, 0, err)
-        self.assertIn("The ticket is closed: dispatcher Succeeded, sync Succeeded, ticket-servicenow Succeeded.", out)
+        self.assertIn("The ticket was asked to close: dispatcher Succeeded, sync Succeeded, ticket-servicenow Succeeded.", out)
+        self.assertIn("Ticket SIR0010001 is closed.", out)
+
+    def test_a_close_the_ticket_system_holds_fails_and_says_why(self):
+        # The runs all succeed when a close is held: only the row says the ticket is still open.
+        def closing(fake):
+            fake.runs["dispatcher"].append(run("d2", "Succeeded"))
+            fake.runs["sync"] = [run("s1", "Succeeded")]
+            fake.runs["ticket-servicenow"] += [run("t2", "Succeeded"), run("t3", "Succeeded")]
+
+        def recorded(fake):
+            fake.rows = fake.rows + [{"Stage": "held", "TicketNumber": "SIR0010001", "Detail": "The ticket could not be closed, and was told so. An open task holds it."}]
+
+        fake = FakeAzure(incident(), story=[closing, recorded])
+        fake.runs = {"dispatcher": [run("d1", "Succeeded")], "ticket-servicenow": [run("t1", "Succeeded")]}
+        fake.rows = [{"Stage": "opened", "TicketNumber": "SIR0010001", "Detail": ""}]
+        fake.comment(TICKET.format(name=fake.incident["name"]))
+        code, out, err = main(fake, "close", "7", "--wait")
+        self.assertEqual(code, 1)
+        self.assertIn("The ticket system would not close ticket SIR0010001, which stays open: The ticket could not be closed, and was told so. An open task holds it.", err)
+        self.assertNotIn("is closed.", out)
+
+    def test_a_close_is_judged_by_its_own_row_and_not_by_an_earlier_one(self):
+        # An incident closed, reopened and closed again: the first close's row is not this close's.
+        def closing(fake):
+            fake.runs["dispatcher"].append(run("d2", "Succeeded"))
+            fake.runs["sync"] = [run("s1", "Succeeded")]
+            fake.runs["ticket-servicenow"].append(run("t2", "Succeeded"))
+
+        def recorded(fake):
+            fake.rows = fake.rows + [{"Stage": "held", "TicketNumber": "SIR0010001", "Detail": "An open task holds it."}]
+
+        fake = FakeAzure(incident(), story=[closing, recorded])
+        fake.runs = {"dispatcher": [run("d1", "Succeeded")], "ticket-servicenow": [run("t1", "Succeeded")]}
+        fake.rows = [{"Stage": stage, "TicketNumber": "SIR0010001", "Detail": ""} for stage in ("opened", "closed", "reopened")]
+        fake.comment(TICKET.format(name=fake.incident["name"]))
+        code, _, err = main(fake, "close", "7", "--wait")
+        self.assertEqual(code, 1)
+        self.assertIn("The ticket system would not close ticket SIR0010001", err)
 
     def test_an_incident_with_no_ticket_is_closed_and_not_waited_for(self):
         # One left without a ticket by design: the dispatcher records its close, and no ticket Logic App runs.
@@ -449,6 +491,28 @@ class EndToEndTests(unittest.TestCase):
         self.assertIn("PASS: incident 7 opened its ticket and closed it, and both are recorded.", out)
         self.assertEqual([body["properties"]["status"] for body in fake.puts], ["New", "Closed"])
         self.assertIn(f"where CorrelationId == '{fake.incident['name']}'", fake.queries[-1][0])
+
+    def test_a_close_the_ticket_system_holds_fails_the_test_and_says_why(self):
+        def raised(fake):
+            fake.runs = {"dispatcher": [run("d1", "Running")]}
+
+        def opened(fake):
+            fake.runs = {"dispatcher": [run("d1", "Succeeded")], "responder-default": [run("r1", "Succeeded")], "ticket-servicenow": [run("t1", "Succeeded")]}
+            fake.comment(TICKET.format(name=fake.incident["name"]))
+
+        def closing(fake):
+            fake.runs["dispatcher"].append(run("d2", "Succeeded"))
+            fake.runs["sync"] = [run("s1", "Succeeded")]
+            fake.runs["ticket-servicenow"].append(run("t2", "Succeeded"))
+
+        def recorded(fake):
+            fake.rows = [{"Stage": stage, "TicketNumber": "SIR0010001", "Detail": "A workflow rule holds it." if stage == "held" else ""} for stage in ("received", "claimed", "dispatched", "opened", "received", "dispatched", "held")]
+
+        fake = FakeAzure(story=[raised, opened, closing, recorded])
+        code, out, err = main(fake, "e2e")
+        self.assertEqual(code, 1)
+        self.assertIn("The ticket system would not close ticket SIR0010001, which stays open: A workflow rule holds it.", err)
+        self.assertNotIn("PASS", out)
 
     def test_a_failed_run_fails_and_leaves_the_incident_open(self):
         def raised(fake):

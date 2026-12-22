@@ -380,7 +380,9 @@ suite *args:
 incident-raise *args:
     python3 scripts/soc_live.py --environment "{{ workspace }}" raise --wait "$@"
 
-# Closes an incident, which closes its ticket, and follows it until the ticket is closed.
+# Closes an incident, which closes its ticket, and follows it until the ticket is closed. The row
+# in SocIncidents_CL is what shows it: the recipe fails when the ticket system held the close, and
+# returns at once for an incident that has no ticket.
 # --classification, --reason and --comment set how it is closed (BenignPositive by default).
 [doc('Close an incident and wait for its ticket to close. Example: just incident-close 42')]
 [group('prove it')]
