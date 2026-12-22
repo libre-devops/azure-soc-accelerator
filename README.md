@@ -360,6 +360,7 @@ just check     # checks every stack and module is formatted, initialises without
 | `just pwsh-analyze` | Runs PSScriptAnalyzer over the PowerShell scripts |
 | `just secrets` | Scans the working tree for secrets with gitleaks |
 | `just dashes` | Fails on an en dash or em dash in any file. The house style uses a comma, a colon or brackets instead |
+| `just links` | Checks that every relative link in the Markdown points at a file that exists, and every anchor at a heading |
 | `just ci` | Runs every check that CI runs, and the tests |
 | `just rebrand` (or `just brand`) | Renames the estate for your organisation. See [Rebranding](#rebranding) |
 | `just rebrand-check` | Renames a copy of the estate in a temporary folder and runs `just ci` there, to check that it passes under other names. The working tree is not changed |
@@ -710,6 +711,7 @@ passes only under the current names is caught before anyone renames the estate.
 | Scenarios | a definition that takes the wrong path. Each definition is run offline against a made-up incident with every call mocked, and the tests assert the path taken and what was sent | `just gate`, CI |
 | Tests | a stack or module that no longer plans from an empty state, plans the wrong resources, or accepts a setting it should reject, with every provider mocked | `just test`, CI |
 | Script tests | a script that sends the wrong request, or creates something twice; a rename that misses a name, changes something it should not, or cannot be reversed | `just test-scripts`, CI |
+| Links | a relative link in the Markdown to a file that does not exist, or an anchor that matches no heading | `just links`; CI, with the script tests |
 | A renamed estate | a test, a render or a check that passes only under the estate's current names, and would fail after a rename | `just rebrand-check`; CI, with the tests |
 | PowerShell | a PSScriptAnalyzer error or warning in the deploy script | `just pwsh-analyze`, CI |
 | App tests | a token the Jira app should reject but accepts, or an operation that does the wrong thing in Jira | `just test-app`, CI |

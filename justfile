@@ -183,9 +183,14 @@ dashes:
     fi
     @echo "dashes: none"
 
+# Every relative Markdown link points at a file that exists, and every anchor at a heading. test-scripts runs it too.
+[group('check')]
+links:
+    python3 scripts/check_links.py
+
 # Everything CI checks, and the tests.
 [group('check')]
-ci: check lint scan gate test test-scripts test-app urbac-lint urbac-test pwsh-analyze secrets dashes
+ci: check lint scan gate test test-scripts test-app urbac-lint urbac-test pwsh-analyze secrets dashes links
 
 # Every name is a parameter; `just rebrand --help` lists them. Without --dry-run it rewrites the
 # code, the tests and the docs, and brand.toml with them. Run `just ci` afterwards.
