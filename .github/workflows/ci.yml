@@ -2,7 +2,7 @@
 # initialised without its backend and validated, tflint, trivy, the tests of each, the Logic App
 # definitions rendered, checked and run through their scenarios, the scripts' tests, the unified
 # RBAC role model's checks and its tool's tests and dependencies, the tests once more on a renamed
-# estate, the Jira app's tests and its dependencies, and a secret scan. Nothing here signs in to
+# estate, the Jira app's type check, tests and dependencies, and a secret scan. Nothing here signs in to
 # Azure; deploy.yml, destroy.yml and urbac.yml are the only workflows that do, and only by hand.
 # The same checks run on your own machine with `just ci`, and the renamed estate's with
 # `just rebrand-check`.
@@ -385,7 +385,7 @@ jobs:
           echo "dashes: none"
 
   app:
-    name: Jira app (tests and dependencies)
+    name: Jira app (types, tests and dependencies)
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -412,8 +412,10 @@ jobs:
       - name: Check the dependencies against known advisories (a high or critical one fails)
         run: npm audit --audit-level=high
 
-      # Against stand-ins for Microsoft Entra ID's signing keys and for Jira: nothing leaves the runner.
-      - name: Run the tests
+      # tsc compiles the app and its tests with strict on, so a type error fails here. The tests then
+      # run against stand-ins for Microsoft Entra ID's signing keys and for Jira: nothing leaves the
+      # runner.
+      - name: Compile the TypeScript and run the tests
         run: npm test
 
   secrets:

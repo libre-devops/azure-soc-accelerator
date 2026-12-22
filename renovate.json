@@ -24,5 +24,19 @@
         "#\\s*renovate:\\s*datasource=(?<datasource>\\S+)\\s+depName=(?<depName>\\S+)\\s*\\n[a-z_]+\\s*:=\\s*\"[^\"@]+:(?<currentValue>[^\"@]+)@(?<currentDigest>sha256:[a-f0-9]+)\""
       ]
     }
+  ],
+  "packageRules": [
+    {
+      "description": "The Forge CLI compiles the Jira app with its own TypeScript when it deploys (5.9 in Forge CLI 16), so the compiler the app's tests use stays on that minor version: a newer one could accept code the deploy rejects. Raise the limit when the Forge CLI moves.",
+      "matchManagers": ["npm"],
+      "matchPackageNames": ["typescript"],
+      "allowedVersions": "<5.10.0"
+    },
+    {
+      "description": "The Jira app's Node.js type definitions follow the Node.js major its manifest names as the runtime (nodejs24.x). Raise the limit with the runtime.",
+      "matchManagers": ["npm"],
+      "matchPackageNames": ["@types/node"],
+      "allowedVersions": "<25.0.0"
+    }
   ]
 }

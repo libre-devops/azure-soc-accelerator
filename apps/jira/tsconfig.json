@@ -1,0 +1,33 @@
+// Read by two compilers: tsc, when `npm test` compiles the app and its tests, and the Forge CLI's
+// bundler, when `forge deploy` bundles the app. The bundler compiles only the files the function
+// reaches from src/index.ts, and ignores rootDir and outDir.
+{
+  "compilerOptions": {
+    // What the Forge runtime runs (nodejs24.x in manifest.yml) and the oldest Node.js the tests
+    // support (22) both have.
+    "target": "ES2022",
+    "lib": ["ES2022"],
+    // package.json has no "type": "module", so each file is compiled to CommonJS, which is what the
+    // Forge bundle is, and an import of one of the app's own files needs no file extension.
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "types": ["node"],
+
+    "strict": true,
+    "noImplicitOverride": true,
+    "noImplicitReturns": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    // Only syntax that can be removed to leave JavaScript: no enums, namespaces or parameter
+    // properties.
+    "erasableSyntaxOnly": true,
+    "forceConsistentCasingInFileNames": true,
+    "skipLibCheck": true,
+
+    // Where `npm test` writes the compiled app and tests. Git ignores it.
+    "rootDir": ".",
+    "outDir": ".build"
+  },
+  "include": ["src", "test"]
+}

@@ -126,11 +126,11 @@ lint: init
     done; \
     [ -z "$failed" ] || { echo "Failed:$failed" >&2; exit 1; }
 
-# trivy's misconfiguration checks over the whole repository, then the Jira app's dependencies and the unified RBAC tool's against known vulnerabilities: a HIGH or CRITICAL finding fails, bar those .trivyignore.yaml lists with a reason.
+# trivy's misconfiguration checks over the whole repository, then the Jira app's dependencies (the TypeScript compiler and the other development packages included) and the unified RBAC tool's against known vulnerabilities: a HIGH or CRITICAL finding fails, bar those .trivyignore.yaml lists with a reason.
 [group('check')]
 scan: init
     trivy config --ignorefile .trivyignore.yaml --severity HIGH,CRITICAL --exit-code 1 .
-    trivy fs --scanners vuln --severity HIGH,CRITICAL --exit-code 1 apps/jira
+    trivy fs --scanners vuln --include-dev-deps --severity HIGH,CRITICAL --exit-code 1 apps/jira
     trivy fs --scanners vuln --severity HIGH,CRITICAL --exit-code 1 stacks/urbac/tool
 
 # Render every Logic App definition from its template into build/definitions, with made-up values and no Azure sign-in.
@@ -160,10 +160,10 @@ test: init
 test-scripts:
     python3 -m unittest discover -s tests/scripts
 
-# The Jira app's own tests, against stand-ins for Microsoft Entra ID's keys and for Jira: nothing to install and nothing reached.
+# The Jira app's own tests, against stand-ins for Microsoft Entra ID's keys and for Jira. It installs the packages package-lock.json names (no install script is run), compiles the TypeScript, which fails on a type error, and runs the tests. Only the npm registry is reached.
 [group('check')]
 test-app:
-    cd apps/jira && node --test "test/*.test.js"
+    cd apps/jira && npm ci --ignore-scripts --no-audit --no-fund && npm test
 
 # PSScriptAnalyzer over the PowerShell scripts: an error or a warning fails.
 [group('check')]
@@ -215,11 +215,12 @@ diagrams:
       {{ container }} run --rm -v "{{ justfile_directory() }}/$dir:/data:Z" -w /data {{ drawio_export }} --format svg --output export --embed-diagram --embed-svg-images --embed-svg-fonts false --border 10 . || exit 1; \
     done
 
-# Remove what the recipes and Terraform leave behind: .terraform folders, plan files, rendered definitions, Python caches and the unified RBAC tool's environment. State and lock files are kept.
+# Remove what the recipes and Terraform leave behind: .terraform folders, plan files, rendered definitions, Python caches, the unified RBAC tool's environment, and the Jira app's installed packages and compiled tests. State and lock files are kept.
 [group('make it yours')]
 clean:
     find . -path ./.git -prune -o -type d \( -name .terraform -o -name __pycache__ \) -prune -exec rm -rf {} +
     rm -rf stacks/urbac/tool/.venv
+    rm -rf apps/jira/node_modules apps/jira/.build
     find . -path ./.git -prune -o -type f \( -name 'tfplan*' -o -name '*.tfplan' \) -exec rm -f {} +
     rm -rf build
 

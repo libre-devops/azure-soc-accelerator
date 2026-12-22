@@ -1,23 +1,35 @@
-'use strict';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, it } from 'node:test';
 
-const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
-const { describe, it } = require('node:test');
+import * as entry from '../src/index';
 
 // The rules below are ones `forge lint` enforces. The linter needs the Forge CLI, which these tests
 // do not install, so a manifest it would reject is caught here first. `forge lint` is still the
 // authority, and docs/jira.md runs it before every deploy.
 
+// The app's folder. The tests run compiled, from a folder below it, so it is found by looking up
+// for the manifest and not by counting folders.
+function appFolder(): string {
+  let folder = __dirname;
+  while (!fs.existsSync(path.join(folder, 'manifest.yml'))) {
+    const above = path.dirname(folder);
+    assert.notEqual(above, folder, 'manifest.yml was not found above the tests');
+    folder = above;
+  }
+  return folder;
+}
+
 const lines = fs
-  .readFileSync(path.join(__dirname, '..', 'manifest.yml'), 'utf8')
+  .readFileSync(path.join(appFolder(), 'manifest.yml'), 'utf8')
   .split('\n')
   .filter((line) => line.trim() !== '' && !line.trim().startsWith('#'));
 
-const indent = (line) => line.length - line.trimStart().length;
+const indent = (line: string) => line.length - line.trimStart().length;
 
 // The lines nested under the first line that reads `<name>:` at the given indent.
-function block(name, depth) {
+function block(name: string, depth: number): string[] {
   const start = lines.findIndex((line) => indent(line) === depth && line.trim() === `${name}:`);
   assert.notEqual(start, -1, `manifest.yml has no ${name}: at indent ${depth}`);
   const rest = lines.slice(start + 1);
@@ -25,10 +37,18 @@ function block(name, depth) {
   return end === -1 ? rest : rest.slice(0, end);
 }
 
+// The first value each line of a block gives for a pattern with one group.
+function values(within: string[], pattern: RegExp): string[] {
+  return within.flatMap((line) => {
+    const found = pattern.exec(line);
+    return found ? [found[1]] : [];
+  });
+}
+
 // Every module in the manifest, as { type, key }.
-function modules() {
-  const found = [];
-  let type = null;
+function modules(): { type: string | null; key: string }[] {
+  const found: { type: string | null; key: string }[] = [];
+  let type: string | null = null;
   for (const line of block('modules', 0)) {
     if (indent(line) === 2) type = line.trim().replace(/:$/, '');
     const key = /^ {4}- key: (\S+)$/.exec(line);
@@ -46,9 +66,17 @@ describe('the manifest', () => {
 
   it('points the web trigger at a function the manifest defines', () => {
     const functions = modules().filter((module) => module.type === 'function').map((module) => module.key);
-    const wanted = block('modules', 0).map((line) => /^ {6}function: (\S+)$/.exec(line)).filter(Boolean).map((found) => found[1]);
+    const wanted = values(block('modules', 0), /^ {6}function: (\S+)$/);
     assert.equal(wanted.length, 1);
     assert.ok(functions.includes(wanted[0]), `the web trigger calls ${wanted[0]}, and the functions are ${functions.join(', ')}`);
+  });
+
+  it('points the function at a source file and an export the app has', () => {
+    const handlers = values(block('modules', 0), /^ {6}handler: (\S+)$/);
+    assert.deepEqual(handlers, ['index.trigger']);
+    const [file, name] = handlers[0].split('.');
+    assert.ok(fs.existsSync(path.join(appFolder(), 'src', `${file}.ts`)), `src/${file}.ts does not exist`);
+    assert.equal(typeof (entry as Record<string, unknown>)[name], 'function', `src/${file}.ts exports no function named ${name}`);
   });
 
   it('keeps the web trigger key the guide passes to forge webtrigger create', () => {

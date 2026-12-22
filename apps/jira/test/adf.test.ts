@@ -1,11 +1,28 @@
-'use strict';
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
 
-const assert = require('node:assert/strict');
-const { describe, it } = require('node:test');
+import * as adf from '../src/adf';
+import type { Ticket } from '../src/contract';
 
-const { description, comment, pointer, continuation, TEXT_BUDGET } = require('../src/adf');
+const { TEXT_BUDGET } = adf;
 
-const TICKET = {
+// A document as a test reads it: a plain tree it can walk to any node of. Every part is typed as
+// present, and the assertions say what is.
+interface Tree {
+  type: string;
+  version: number;
+  text: string;
+  marks: unknown;
+  content: Tree[];
+}
+
+// What the app writes, read as a tree.
+const description = (ticket: Ticket) => adf.description(ticket) as unknown as Tree;
+const comment = (note: string) => adf.comment(note) as unknown as Tree;
+const pointer = (words: string, key: string, address: string) => adf.pointer(words, key, address) as unknown as Tree;
+const continuation = (from: adf.Continuation) => adf.continuation(from) as unknown as Tree;
+
+const TICKET: Ticket = {
   title: 'Incident 7001',
   severity: 'High',
   summary: 'A sign-in from an unfamiliar location.\nSeen twice.\n\nSecond paragraph.',
@@ -15,13 +32,14 @@ const TICKET = {
 };
 
 // Every piece of text in a document, in order.
-function texts(node) {
+function texts(given: unknown): string[] {
+  const node = given as Tree;
   if (node.type === 'text') return [node.text];
   return (node.content ?? []).flatMap(texts);
 }
 
 // Every node, so a test can ask whether any breaks a rule.
-function nodes(node) {
+function nodes(node: Tree): Tree[] {
   return [node, ...(node.content ?? []).flatMap(nodes)];
 }
 
@@ -57,13 +75,13 @@ describe('the description', () => {
   it('shows a fact name in bold and links the incident', () => {
     const document = description(TICKET);
     assert.deepEqual(document.content[2].content[0].content[0].content[0].marks, [{ type: 'strong' }]);
-    const link = document.content.at(-1).content[1];
+    const link = document.content.at(-1)!.content[1];
     assert.deepEqual(link.marks, [{ type: 'link', attrs: { href: TICKET.sourceUrl } }]);
   });
 
   it('shows an address a browser should not follow as text, not as a link', () => {
     for (const sourceUrl of ['javascript:alert(1)', 'data:text/html,x', 'not an address', 'file:///etc/passwd']) {
-      const link = description({ ...TICKET, sourceUrl }).content.at(-1).content[1];
+      const link = description({ ...TICKET, sourceUrl }).content.at(-1)!.content[1];
       assert.equal(link.text, sourceUrl);
       assert.equal('marks' in link, false, sourceUrl);
     }
@@ -117,7 +135,7 @@ describe('a comment', () => {
 
   it('is never empty', () => {
     assert.deepEqual(texts(comment('')), ['No detail was given.']);
-    assert.deepEqual(texts(comment(undefined)), ['No detail was given.']);
+    assert.deepEqual(texts(comment(undefined as unknown as string)), ['No detail was given.']);
   });
 });
 
@@ -136,13 +154,14 @@ describe('a comment that points at another issue', () => {
 });
 
 describe('the description of an issue that carries another on', () => {
-  const text = (value, marks) => (marks ? { type: 'text', text: value, marks } : { type: 'text', text: value });
-  const paragraph = (...content) => ({ type: 'paragraph', content });
-  const item = (...content) => ({ type: 'listItem', content });
-  const doc = (...content) => ({ type: 'doc', version: 1, content });
-  const from = (said) => continuation({ key: 'SOC-7', address: 'https://example.atlassian.net/browse/SOC-7', why: ', which Jira would not reopen.', refused: 'The workflow offers no way back.', said });
+  // A document as Jira gives one back, which may hold anything.
+  const text = (value: string, marks?: unknown[]) => (marks ? { type: 'text', text: value, marks } : { type: 'text', text: value });
+  const paragraph = (...content: unknown[]) => ({ type: 'paragraph', content });
+  const item = (...content: unknown[]) => ({ type: 'listItem', content });
+  const doc = (...content: unknown[]) => ({ type: 'doc', version: 1, content });
+  const from = (said: unknown) => continuation({ key: 'SOC-7', address: 'https://example.atlassian.net/browse/SOC-7', why: ', which Jira would not reopen.', refused: 'The workflow offers no way back.', said });
   // What was copied, after the two paragraphs every such description opens with.
-  const copied = (said) => from(said).content.slice(2);
+  const copied = (said: unknown) => from(said).content.slice(2);
 
   it('opens with the closed issue as a link and why it was not reopened, then what that issue said', () => {
     const document = from(doc(paragraph(text('A sign-in from an unfamiliar location.'))));
@@ -170,7 +189,7 @@ describe('the description of an issue that carries another on', () => {
   });
 
   it('keeps the paragraphs and lists inside a table, a panel, a quote and an expand, and the text of a code block', () => {
-    const cell = (...content) => ({ type: 'tableCell', attrs: {}, content });
+    const cell = (...content: unknown[]) => ({ type: 'tableCell', attrs: {}, content });
     const said = doc(
       { type: 'table', attrs: { layout: 'default' }, content: [{ type: 'tableRow', content: [cell(paragraph(text('Host'))), cell(paragraph(text('srv-01')))] }] },
       { type: 'panel', attrs: { panelType: 'info' }, content: [paragraph(text('In a panel.'))] },
@@ -249,7 +268,7 @@ describe('the description of an issue that carries another on', () => {
   });
 
   it('stops at a depth no document of Jira has, and does not run long on one built to be deep or wide', () => {
-    let deep = paragraph(text('At the bottom'));
+    let deep: unknown = paragraph(text('At the bottom'));
     for (let level = 0; level < 5000; level += 1) deep = { type: 'panel', content: [deep] };
     const wide = doc(...Array.from({ length: 20000 }, () => paragraph(text('x'))));
     const started = process.hrtime.bigint();

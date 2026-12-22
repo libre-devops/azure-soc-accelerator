@@ -1,35 +1,48 @@
-'use strict';
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
 
-const assert = require('node:assert/strict');
-const { describe, it } = require('node:test');
+import { forgeClient } from '../src/client';
+import type { ForgeApi, RouteTag } from '../src/client';
+import { Refusal } from '../src/errors';
 
-const { forgeClient } = require('../src/client');
+// What the stand-in for Jira answers one call with: a status and a body, or the failure of the call
+// itself.
+type Answered = { status: number; body?: unknown } | Error;
+
+// One call as the client made it. Every part is typed as present: the assertions say what is.
+interface Asked {
+  path: string;
+  options: { method: string; headers: Record<string, string>; body: string };
+}
 
 // Stand-ins for the two things the client takes from @forge/api. This route escapes what is put
 // into a path, as Forge's does, and the api answers from a queue and records what it was asked.
-function setup(...answers) {
-  const asked = [];
-  const route = (strings, ...values) => strings.reduce((path, part, index) => path + part + (index < values.length ? encodeURIComponent(values[index]) : ''), '');
-  const api = {
+function setup(...answers: Answered[]) {
+  const asked: Asked[] = [];
+  const route: RouteTag<string> = (strings, ...values) => strings.reduce((path, part, index) => path + part + (index < values.length ? encodeURIComponent(values[index]) : ''), '');
+  const api: ForgeApi<string> = {
     asApp: () => ({
       requestJira: async (path, options) => {
-        asked.push({ path, options });
+        asked.push({ path, options: options as Asked['options'] });
         const answer = answers.shift();
+        if (answer === undefined) throw new Error('the test queued no answer for this call');
         if (answer instanceof Error) throw answer;
-        return { status: answer.status, text: async () => (answer.body === undefined ? '' : typeof answer.body === 'string' ? answer.body : JSON.stringify(answer.body)) };
+        const { status, body } = answer;
+        return { status, text: async () => (body === undefined ? '' : typeof body === 'string' ? body : JSON.stringify(body)) };
       },
     }),
   };
   return { asked, jira: forgeClient(api, route) };
 }
 
-const refused = (pattern) => (error) => error.name === 'Refusal' && error.status === 502 && error.code === 'JiraFailed' && pattern.test(error.message);
+const refused = (pattern: RegExp) => (error: unknown) =>
+  error instanceof Refusal && error.name === 'Refusal' && error.status === 502 && error.code === 'JiraFailed' && pattern.test(error.message);
 
 describe('the Jira client', () => {
   it('searches with a POST, so nothing in the search is part of an address', async () => {
     const { asked, jira } = setup({ status: 200, body: { issues: [{ id: '1' }], isLast: true } });
     const found = await jira.search({ jql: 'project = "SOC"', fields: ['status'], maxResults: 1 });
-    assert.equal(found.issues[0].id, '1');
+    assert.equal(found?.issues?.[0].id, '1');
     assert.equal(asked[0].path, '/rest/api/3/search/jql');
     assert.equal(asked[0].options.method, 'POST');
     assert.deepEqual(JSON.parse(asked[0].options.body), { jql: 'project = "SOC"', fields: ['status'], maxResults: 1 });
@@ -88,11 +101,12 @@ describe('the Jira client', () => {
 
   it('keeps the status and the reason apart from the sentence, for a caller that tells a refusal from an outage', async () => {
     const { jira } = setup({ status: 400, body: { errorMessages: [], errors: { resolution: 'Resolution is required.' } } }, new Error('socket hang up'));
-    await assert.rejects(jira.transition('10042', {}), (error) => {
+    await assert.rejects(jira.transition('10042', {}), (error: unknown) => {
+      assert.ok(error instanceof Refusal);
       assert.deepEqual(error.jira, { status: 400, reason: 'resolution: Resolution is required.', fields: ['resolution'] });
       return true;
     });
-    await assert.rejects(jira.transition('10042', {}), (error) => error.jira === undefined, 'a call that never reached Jira has no status');
+    await assert.rejects(jira.transition('10042', {}), (error: unknown) => error instanceof Refusal && error.jira === undefined, 'a call that never reached Jira has no status');
   });
 
   it('says Jira could not be reached when the call itself fails', async () => {
@@ -102,6 +116,6 @@ describe('the Jira client', () => {
 
   it('keeps what Jira said short', async () => {
     const { jira } = setup({ status: 400, body: { errorMessages: ['x'.repeat(5000)] } });
-    await assert.rejects(jira.createIssue({}), (error) => error.message.length < 400);
+    await assert.rejects(jira.createIssue({}), (error: unknown) => error instanceof Error && error.message.length < 400);
   });
 });

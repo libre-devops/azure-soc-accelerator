@@ -1,17 +1,18 @@
-'use strict';
+import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
+import { before, describe, it } from 'node:test';
 
-const assert = require('node:assert/strict');
-const crypto = require('node:crypto');
-const { describe, it, before } = require('node:test');
-
-const { KeyStore, verifyToken, KEY_LIFETIME_MS, KEY_READ_GAP_MS } = require('../src/auth');
-const { readConfig } = require('../src/config');
-const { TENANT, AUDIENCE, CALLER, NOW, SECONDS, ENVIRONMENT, keyPair, published, token, keyEndpoint } = require('./helpers');
+import { KeyStore, verifyToken, KEY_LIFETIME_MS, KEY_READ_GAP_MS } from '../src/auth';
+import { readConfig } from '../src/config';
+import type { Config } from '../src/config';
+import { Refusal } from '../src/errors';
+import { TENANT, AUDIENCE, CALLER, NOW, SECONDS, ENVIRONMENT, keyPair, published, token, keyEndpoint } from './helpers';
+import type { KeyPair } from './helpers';
 
 describe('checking a token', () => {
-  let entra;
-  let other;
-  let config;
+  let entra: KeyPair;
+  let other: KeyPair;
+  let config: Config;
 
   before(() => {
     entra = keyPair();
@@ -20,15 +21,16 @@ describe('checking a token', () => {
   });
 
   // A fresh key store and clock for each check, so no test leans on another's reads.
-  function setup(keys = [published(entra.publicKey, 'key-1')]) {
+  function setup(keys: unknown[] = [published(entra.publicKey, 'key-1')]) {
     const clock = { now: NOW };
     const endpoint = keyEndpoint(keys);
     const keyStore = new KeyStore({ tenantId: TENANT, fetch: endpoint.fetch, now: () => clock.now });
-    const check = (presented) => verifyToken(presented, { ...config, keyStore, now: () => clock.now });
+    const check = (presented: string) => verifyToken(presented, { ...config, keyStore, now: () => clock.now });
     return { clock, endpoint, keyStore, check };
   }
 
-  const refused = (status, code) => (error) => error.name === 'Refusal' && error.status === status && error.code === code;
+  const refused = (status: number, code: string) => (error: unknown) =>
+    error instanceof Refusal && error.name === 'Refusal' && error.status === status && error.code === code;
 
   it('accepts a token the tenant issued to an allowed identity for this app', async () => {
     const { check, endpoint } = setup();
@@ -68,7 +70,7 @@ describe('checking a token', () => {
     const head = Buffer.from(JSON.stringify({ typ: 'JWT', alg: 'HS256', kid: 'key-1' })).toString('base64url');
     const [, body] = token(entra.privateKey).split('.');
     const secret = entra.publicKey.export({ type: 'spki', format: 'pem' });
-    const signature = crypto.createHmac('sha256', secret).update(`${head}.${body}`).digest('base64url');
+    const signature = createHmac('sha256', secret).update(`${head}.${body}`).digest('base64url');
     await assert.rejects(check(`${head}.${body}.${signature}`), refused(401, 'InvalidToken'));
   });
 

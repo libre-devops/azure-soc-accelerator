@@ -1,27 +1,67 @@
-'use strict';
-
 // The four operations of the ticket contract, in Jira's terms. `jira` is the small client in
-// client.js, so everything here runs in a test with a stand-in and no Jira.
+// client.ts, so everything here runs in a test with a stand-in and no Jira.
 //
 // Two things Jira may decline are answers here and not faults, because nothing the caller could do
 // differently would change them. A close the workflow will not make leaves the issue open and says
 // why (refused). A closed issue the workflow will not reopen is carried on in a new issue, which
 // names the one it continues (continues).
 
-const adf = require('./adf');
-const { Refusal } = require('./errors');
+import * as adf from './adf';
+import type { Document } from './adf';
+import type { Issue, JiraClient, Status, Transition } from './client';
+import type { Config } from './config';
+import type { Ask, JiraSettings } from './contract';
+import { Refusal } from './errors';
+import type { JiraRefusal } from './errors';
 
 // The issue property that carries the correlation id. The manifest asks Jira to index it, which is
 // what makes the search below find it.
-const PROPERTY = 'socIncident';
+export const PROPERTY = 'socIncident';
 const SUMMARY_LIMIT = 255;
 
-function stateOf(status) {
+// Where a line about a request goes: the console when the app runs, a list in a test.
+export interface Log {
+  info(line: string): void;
+  warn(line: string): void;
+  error(line: string): void;
+}
+
+export type State = 'open' | 'closed';
+
+// The answer every ticket Logic App gives, whatever the ticket system.
+export interface Answer {
+  ticketSystem: 'jira';
+  ticketId: string;
+  ticketNumber: string;
+  ticketUrl: string;
+  state: State;
+  created: boolean;
+  // Why Jira would not close the issue, when it would not.
+  refused?: string;
+  // Set when a closed issue was reopened.
+  reopened?: true;
+  // The key of the closed issue this one carries on.
+  continues?: string;
+}
+
+// The fields of an issue the app creates.
+interface NewIssueFields {
+  project: { key: string };
+  issuetype: { name: string };
+  summary: string;
+  description: Document;
+  priority?: { name: string } | { id: string };
+  labels?: string[];
+}
+
+// A refusal that carries what Jira said.
+type RefusedByJira = Refusal & { jira: JiraRefusal };
+
+function stateOf(status: Status | undefined): State {
   return status?.statusCategory?.key === 'done' ? 'closed' : 'open';
 }
 
-// The answer every ticket Logic App gives, whatever the ticket system.
-function answer(siteUrl, issue, state, created) {
+function answer(siteUrl: string, issue: Issue, state: State, created: boolean): Answer {
   return {
     ticketSystem: 'jira',
     ticketId: String(issue.id),
@@ -33,7 +73,7 @@ function answer(siteUrl, issue, state, created) {
 }
 
 // A summary is one line of at most 255 characters.
-function summary(title) {
+function summary(title: string): string {
   const line = title.replace(/\s+/g, ' ').trim();
   return (line || 'Microsoft Sentinel incident').slice(0, SUMMARY_LIMIT);
 }
@@ -47,24 +87,25 @@ const CARRIED_LIMIT = 50;
 // moment, so an issue made seconds ago may not be found yet: the Logic App never asks again at once
 // for anything that may create an issue, and by the time an incident is tried again the search has
 // caught up.
-async function carrying(jira, ask) {
+async function carrying(jira: JiraClient, ask: Ask): Promise<Issue[]> {
   const jql = `project = "${ask.jira.project}" AND issue.property['${PROPERTY}'].correlationId = "${ask.correlationId}" ORDER BY created ASC`;
   const found = await jira.search({ jql, fields: ['status'], maxResults: CARRIED_LIMIT });
-  return Array.isArray(found?.issues) ? found.issues : [];
+  const issues = found?.issues;
+  return Array.isArray(issues) ? issues : [];
 }
 
-function isOpen(issue) {
+function isOpen(issue: Issue | null | undefined): boolean {
   return stateOf(issue?.fields?.status) !== 'closed';
 }
 
 // Asking twice for the same incident gives the same issue: the oldest that is still open, or with
 // none open the oldest, which the caller is told is closed.
-async function open(jira, ask, siteUrl, log) {
+async function open(jira: JiraClient, ask: Ask, siteUrl: string, log: Log): Promise<Answer> {
   const carried = await carrying(jira, ask);
   const existing = carried.find(isOpen) ?? carried[0] ?? null;
   if (existing) return answer(siteUrl, existing, stateOf(existing.fields?.status), false);
 
-  const fields = {
+  const fields: NewIssueFields = {
     project: { key: ask.jira.project },
     issuetype: { name: ask.jira.issueType },
     summary: summary(ask.ticket.title),
@@ -78,7 +119,7 @@ async function open(jira, ask, siteUrl, log) {
   // The correlation id is set in the same request that creates the issue, so there is never an
   // issue of ours without it.
   const properties = [{ key: PROPERTY, value: { correlationId: ask.correlationId } }];
-  let created;
+  let created: Issue;
   try {
     created = await jira.createIssue({ fields, properties });
   } catch (error) {
@@ -97,7 +138,7 @@ async function open(jira, ask, siteUrl, log) {
 }
 
 // Whether Jira refused a new issue because of the priority it was asked to give it, and nothing else.
-function priorityRefused(error, fields) {
+function priorityRefused(error: unknown, fields: NewIssueFields): error is RefusedByJira {
   if (!(error instanceof Refusal) || error.jira?.status !== 400 || !('priority' in fields)) return false;
   const named = Array.isArray(error.jira.fields) ? error.jira.fields : [];
   return named.length === 1 && named[0] === 'priority';
@@ -105,7 +146,7 @@ function priorityRefused(error, fields) {
 
 // The issue a note, a close or a reopen is for, and only if it is one this app opened for this
 // incident: an issue that does not carry the correlation id is never touched, whatever id is sent.
-async function owned(jira, ask, config) {
+async function owned(jira: JiraClient, ask: Ask, config: Config): Promise<Issue> {
   const issue = await jira.issue(ask.ticketId, { fields: ['status', 'project'], properties: [PROPERTY] });
   if (issue === null) throw new Refusal(404, 'TicketNotFound', `Jira has no issue ${ask.ticketId}, or this app may not see it.`);
   if (issue.properties?.[PROPERTY]?.correlationId !== ask.correlationId) {
@@ -114,7 +155,7 @@ async function owned(jira, ask, config) {
   // An issue can be moved to another project after it is opened. It is still ours, unless the app
   // has been told which projects it works in and this is not one of them.
   const project = issue.fields?.project?.key;
-  if (config.allowedProjects.length > 0 && !config.allowedProjects.includes(project)) {
+  if (config.allowedProjects.length > 0 && (project === undefined || !config.allowedProjects.includes(project))) {
     throw new Refusal(403, 'ProjectNotAllowed', `The issue ${issue.key} is in a project this app has not been told to work in.`);
   }
   return issue;
@@ -122,12 +163,17 @@ async function owned(jira, ask, config) {
 
 // What Jira answers when it will not make a move and asking again cannot help until someone changes
 // something: a validator or a field the transition's screen requires said no (400), the app may not
-// make the move (403), or the workflow is set up in a way that stops it (422). A 409 from Jira is
-// another change to the issue at the same moment and a 404 an issue that has gone, so those stay
+// make the move (403), or the Jira workflow is set up in a way that stops it (422). A 409 from Jira
+// is another change to the issue at the same moment and a 404 an issue that has gone, so those stay
 // failures, which the caller asks again.
 const MOVE_REFUSED = [400, 403, 422];
 
-function sameName(one, other) {
+function moveRefused(error: unknown): error is RefusedByJira {
+  const status = error instanceof Refusal ? error.jira?.status : undefined;
+  return status !== undefined && MOVE_REFUSED.includes(status);
+}
+
+function sameName(one: unknown, other: unknown): boolean {
   return String(one ?? '').trim().toLowerCase() === String(other ?? '').trim().toLowerCase();
 }
 
@@ -137,12 +183,12 @@ function sameName(one, other) {
 // moved. When the workflow offers no such transition from where the issue stands, or Jira will not
 // carry the transition out, it gives back a sentence saying why, and each caller below decides what
 // that means. Anything else that goes wrong is thrown, as a failure is everywhere.
-async function move(jira, issue, wanted, settings) {
+async function move(jira: JiraClient, issue: Issue, wanted: 'close' | 'reopen', settings: JiraSettings): Promise<string | null> {
   const offered = (await jira.transitions(issue.id)).filter((transition) => transition?.isAvailable !== false);
   const named = wanted === 'close' ? settings.closeStatus : settings.reopenStatus;
   const categories = wanted === 'close' ? ['done'] : ['indeterminate', 'new'];
 
-  let chosen = null;
+  let chosen: Transition | null = null;
   if (named) {
     chosen = offered.find((transition) => sameName(transition.to?.name, named)) ?? null;
   } else {
@@ -157,12 +203,12 @@ async function move(jira, issue, wanted, settings) {
     return `The workflow has no transition from where ${issue.key} stands to ${target}. It offers: ${names}.`;
   }
 
-  const change = { transition: { id: chosen.id } };
+  const change: { transition: { id: string }; fields?: { resolution: { name: string } } } = { transition: { id: chosen.id } };
   if (wanted === 'close' && settings.closeResolution) change.fields = { resolution: { name: settings.closeResolution } };
   try {
     await jira.transition(issue.id, change);
   } catch (error) {
-    if (error instanceof Refusal && MOVE_REFUSED.includes(error.jira?.status)) {
+    if (moveRefused(error)) {
       return `Jira refused to ${wanted} ${issue.key} (${error.jira.status}): ${error.jira.reason}`;
     }
     throw error;
@@ -174,7 +220,7 @@ async function move(jira, issue, wanted, settings) {
 // knows the incident is still open says so (carryOnIfClosed), and an issue someone closed in Jira
 // meanwhile is then brought back with the note, because an open incident is never left with no open
 // issue.
-async function note(jira, ask, config, siteUrl, log) {
+async function note(jira: JiraClient, ask: Ask, config: Config, siteUrl: string, log: Log): Promise<Answer> {
   const issue = await owned(jira, ask, config);
   if (!isOpen(issue) && ask.carryOnIfClosed) return bringBack(jira, ask, issue, siteUrl, log);
   await jira.comment(issue.id, adf.comment(ask.note || 'The incident changed.'));
@@ -187,7 +233,7 @@ async function note(jira, ask, config, siteUrl, log) {
 // issue is still open, and the answer says so and says why (refused), in words the caller can put
 // in front of the people who work the issue. Asking again later is safe, and goes through once
 // nothing holds the issue open.
-async function close(jira, ask, config, siteUrl) {
+async function close(jira: JiraClient, ask: Ask, config: Config, siteUrl: string): Promise<Answer> {
   const issue = await owned(jira, ask, config);
   if (isOpen(issue)) {
     const refused = await move(jira, issue, 'close', ask.jira);
@@ -197,7 +243,7 @@ async function close(jira, ask, config, siteUrl) {
   return answer(siteUrl, issue, 'closed', false);
 }
 
-async function reopen(jira, ask, config, siteUrl, log) {
+async function reopen(jira: JiraClient, ask: Ask, config: Config, siteUrl: string, log: Log): Promise<Answer> {
   const issue = await owned(jira, ask, config);
   if (isOpen(issue)) return answer(siteUrl, issue, 'open', false);
   return bringBack(jira, ask, issue, siteUrl, log);
@@ -207,7 +253,7 @@ async function reopen(jira, ask, config, siteUrl, log) {
 // reopen), or because the incident was open all along and someone closed the issue in Jira (a note
 // that asked to be carried on). The issue is moved first and told why second, as a close is. Where
 // the workflow will not move it, the incident is carried on in a new issue.
-async function bringBack(jira, ask, issue, siteUrl, log) {
+async function bringBack(jira: JiraClient, ask: Ask, issue: Issue, siteUrl: string, log: Log): Promise<Answer> {
   const stillOpen = ask.operation === 'note';
   const refused = await move(jira, issue, 'reopen', ask.jira);
   if (refused) return carryOn(jira, ask, issue, siteUrl, { stillOpen, refused, log });
@@ -219,11 +265,19 @@ async function bringBack(jira, ask, issue, siteUrl, log) {
   return { ...answer(siteUrl, issue, 'open', false), reopened: true };
 }
 
+// Why an incident is carried on in a new issue.
+interface Carried {
+  // The incident was open all along, and the issue was closed in Jira.
+  stillOpen: boolean;
+  // Why Jira would not reopen the closed issue, in a sentence.
+  refused: string;
+}
+
 // The fields of the issue that carries an incident on. Like any new issue it goes to the project
 // and the issue type the deployment names and takes its labels, then takes the closed issue's
 // summary and priority, and a description that names the closed issue and repeats what it said.
-function continuationFields(ask, issue, closed, siteUrl, { stillOpen, refused }, copy) {
-  const fields = {
+function continuationFields(ask: Ask, issue: Issue, closed: Issue | null, siteUrl: string, { stillOpen, refused }: Carried, copy: boolean): NewIssueFields {
+  const fields: NewIssueFields = {
     project: { key: ask.jira.project },
     issuetype: { name: ask.jira.issueType },
     summary: summary(String(closed?.fields?.summary ?? '')),
@@ -254,12 +308,12 @@ function continuationFields(ask, issue, closed, siteUrl, { stillOpen, refused },
 // The closed issue is told where the incident went, and that is the one step here that may fail
 // without failing the request: a workflow can refuse a comment on a closed issue, and the new issue
 // names the closed one whatever happens to the comment.
-async function carryOn(jira, ask, issue, siteUrl, { stillOpen, refused, log }) {
+async function carryOn(jira: JiraClient, ask: Ask, issue: Issue, siteUrl: string, { stillOpen, refused, log }: Carried & { log: Log }): Promise<Answer> {
   const others = (await carrying(jira, ask)).filter((other) => String(other.id) !== String(issue.id) && isOpen(other));
-  let next = others[0] ?? null;
+  let next: Issue | null = others[0] ?? null;
   const created = next === null;
 
-  if (created) {
+  if (next === null) {
     const closed = await jira.issue(issue.id, { fields: ['summary', 'description', 'priority'], properties: [PROPERTY] });
     const properties = [{ key: PROPERTY, value: { correlationId: ask.correlationId } }];
     try {
@@ -290,7 +344,7 @@ async function carryOn(jira, ask, issue, siteUrl, { stillOpen, refused, log }) {
 }
 
 // The site's address with no slash on the end, taken off by position and not with a pattern.
-function withoutTrailingSlashes(value) {
+function withoutTrailingSlashes(value: string): string {
   let end = value.length;
   while (end > 0 && value[end - 1] === '/') end -= 1;
   return value.slice(0, end);
@@ -298,12 +352,10 @@ function withoutTrailingSlashes(value) {
 
 // Carries out one checked request. `log` takes a line about a step that failed without failing the
 // request.
-async function run(jira, ask, config, log = console) {
+export async function run(jira: JiraClient, ask: Ask, config: Config, log: Log = console): Promise<Answer> {
   const siteUrl = withoutTrailingSlashes(String(await jira.siteUrl()));
   if (ask.operation === 'open') return open(jira, ask, siteUrl, log);
   if (ask.operation === 'note') return note(jira, ask, config, siteUrl, log);
   if (ask.operation === 'close') return close(jira, ask, config, siteUrl);
   return reopen(jira, ask, config, siteUrl, log);
 }
-
-module.exports = { run, PROPERTY };

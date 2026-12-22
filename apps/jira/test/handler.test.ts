@@ -1,12 +1,13 @@
-'use strict';
+import assert from 'node:assert/strict';
+import { before, describe, it } from 'node:test';
 
-const assert = require('node:assert/strict');
-const { describe, it, before } = require('node:test');
-
-const { KeyStore } = require('../src/auth');
-const { Refusal } = require('../src/errors');
-const { handle } = require('../src/handler');
-const { TENANT, CALLER, NOW, SITE, ENVIRONMENT, keyPair, published, token, keyEndpoint, fakeJira, quietLog } = require('./helpers');
+import { KeyStore } from '../src/auth';
+import type { Environment } from '../src/config';
+import { Refusal } from '../src/errors';
+import { handle } from '../src/handler';
+import type { TriggerRequest } from '../src/handler';
+import { TENANT, CALLER, NOW, SITE, ENVIRONMENT, keyPair, published, token, keyEndpoint, fakeJira, quietLog } from './helpers';
+import type { FakeJira, KeyPair, Loose } from './helpers';
 
 const CID = '11111111-2222-3333-4444-555555555555';
 const SETTINGS = { project: 'SOC', issueType: 'Task', priorityMap: { High: 'High', Informational: 'Lowest' }, labels: ['sentinel-incident'] };
@@ -29,7 +30,7 @@ const WORKFLOW = [
   { id: '41', name: "Won't do", to: { name: "Won't Do", statusCategory: { key: 'done' } } },
 ];
 
-function issue(status, properties = { socIncident: { correlationId: CID } }, project = 'SOC') {
+function issue(status: Loose, properties: unknown = { socIncident: { correlationId: CID } }, project = 'SOC') {
   return { id: '10042', key: `${project}-7`, fields: { status, project: { key: project } }, properties };
 }
 
@@ -48,20 +49,20 @@ const SAID = {
     { type: 'bulletList', content: [{ type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Incident number: ', marks: [{ type: 'strong' }] }, { type: 'text', text: '7001' }] }] }] },
   ],
 };
-function closedIssue(more = {}) {
+function closedIssue(more: Record<string, unknown> = {}) {
   const closed = issue(DONE);
   return { ...closed, fields: { ...closed.fields, summary: 'Incident 7001: Unfamiliar sign-in properties for "alex"', priority: { id: '2', name: 'High' }, description: SAID, ...more } };
 }
 
 // Every piece of text in a document, in order.
-function texts(node) {
+function texts(node: Loose): string[] {
   if (node.type === 'text') return [node.text];
   return (node.content ?? []).flatMap(texts);
 }
 
 describe('answering a request', () => {
-  let entra;
-  let good;
+  let entra: KeyPair;
+  let good: string;
 
   before(() => {
     entra = keyPair();
@@ -69,7 +70,15 @@ describe('answering a request', () => {
   });
 
   // One request, start to finish, against a stand-in Jira.
-  async function send(body, { jira = fakeJira(), environment = ENVIRONMENT, headers, method = 'POST' } = {}) {
+  // What a request is sent with, when it is not the usual.
+  interface Sending {
+    jira?: FakeJira;
+    environment?: Environment;
+    headers?: TriggerRequest['headers'];
+    method?: string;
+  }
+
+  async function send(body: unknown, { jira = fakeJira(), environment = ENVIRONMENT, headers, method = 'POST' }: Sending = {}) {
     const endpoint = keyEndpoint([published(entra.publicKey, 'key-1')]);
     const store = new KeyStore({ tenantId: TENANT, fetch: endpoint.fetch, now: () => NOW });
     const log = quietLog();
@@ -80,7 +89,7 @@ describe('answering a request', () => {
     return { status: response.statusCode, headers: response.headers, body: JSON.parse(response.body), jira, endpoint, log };
   }
 
-  const ask = (operation, more = {}) => ({ operation, correlationId: CID, jira: SETTINGS, ...more });
+  const ask = (operation: string, more: Record<string, unknown> = {}) => ({ operation, correlationId: CID, jira: SETTINGS, ...more });
 
   describe('before Jira is touched', () => {
     it('answers only POST', async () => {
@@ -204,14 +213,14 @@ describe('answering a request', () => {
     });
 
     // What the client throws when Jira refuses a create, with the fields Jira named.
-    const createRefused = (status, errors) => {
+    const createRefused = (status: number, errors: Record<string, string>) => {
       const reason = Object.entries(errors).map(([field, message]) => `${field}: ${message}`).join(' ') || 'no reason was given';
       return Object.assign(new Refusal(502, 'JiraFailed', `Jira answered ${status} to create the issue: ${reason}`), { jira: { status, reason, fields: Object.keys(errors) } });
     };
     const NOT_ON_SCREEN = { priority: "Field 'priority' cannot be set. It is not on the appropriate screen, or unknown." };
 
     it('raises the issue without a priority when Jira will not set one, as a team-managed project will not', async () => {
-      const refuse = { createIssue: (asked) => (asked.fields.priority ? createRefused(400, NOT_ON_SCREEN) : null) };
+      const refuse = { createIssue: (asked: Loose) => (asked.fields.priority ? createRefused(400, NOT_ON_SCREEN) : null) };
       const { status, body, jira, log } = await send(ask('open', { ticket: TICKET }), { jira: fakeJira({ refuse }) });
       assert.deepEqual([status, body.ticketNumber, body.state, body.created], [200, 'SOC-7', 'open', true]);
 
@@ -225,7 +234,7 @@ describe('answering a request', () => {
     });
 
     it('does the same for a priority the site has no name for', async () => {
-      const refuse = { createIssue: (asked) => (asked.fields.priority ? createRefused(400, { priority: 'The priority selected is invalid.' }) : null) };
+      const refuse = { createIssue: (asked: Loose) => (asked.fields.priority ? createRefused(400, { priority: 'The priority selected is invalid.' }) : null) };
       const { status, jira } = await send(ask('open', { ticket: TICKET }), { jira: fakeJira({ refuse }) });
       assert.deepEqual([status, jira.named('createIssue').length], [200, 2]);
     });
@@ -247,7 +256,7 @@ describe('answering a request', () => {
     });
 
     it('fails when Jira refuses the issue without a priority as well', async () => {
-      const refuse = { createIssue: (asked) => createRefused(400, asked.fields.priority ? NOT_ON_SCREEN : { issuetype: 'The issue type selected is invalid.' }) };
+      const refuse = { createIssue: (asked: Loose) => createRefused(400, asked.fields.priority ? NOT_ON_SCREEN : { issuetype: 'The issue type selected is invalid.' }) };
       const { status, body, jira } = await send(ask('open', { ticket: TICKET }), { jira: fakeJira({ refuse }) });
       assert.deepEqual([status, body.error.code, jira.named('createIssue').length], [502, 'JiraFailed', 2]);
       assert.match(body.error.message, /issue type selected is invalid/);
@@ -274,7 +283,7 @@ describe('answering a request', () => {
       assert.deepEqual(jira.named('issue')[0].slice(1), ['10042', { fields: ['status', 'project'], properties: ['socIncident'] }]);
       const [, id, comment] = jira.named('comment')[0];
       assert.equal(id, '10042');
-      assert.deepEqual(comment.content.map((node) => node.type), ['paragraph', 'bulletList']);
+      assert.deepEqual(comment.content.map((node: Loose) => node.type), ['paragraph', 'bulletList']);
     });
 
     it('leaves an issue alone that does not carry this correlation id', async () => {
@@ -318,7 +327,7 @@ describe('answering a request', () => {
       assert.deepEqual(jira.named('transition')[0][2], { transition: { id: '21' } });
       const [, id, comment] = jira.named('comment')[0];
       assert.equal(id, '10042');
-      assert.deepEqual(comment.content.map((node) => node.type), ['paragraph', 'paragraph', 'bulletList']);
+      assert.deepEqual(comment.content.map((node: Loose) => node.type), ['paragraph', 'paragraph', 'bulletList']);
       assert.deepEqual(texts(comment), ['The incident is still open in Microsoft Sentinel, so this issue was reopened.', 'The incident changed.', 'Alerts: 2 to 3']);
     });
 
@@ -415,10 +424,11 @@ describe('answering a request', () => {
     });
 
     // What the client throws when Jira answers a call with a status that is not a success.
-    const jiraSaid = (status, reason) => Object.assign(new Refusal(502, 'JiraFailed', `Jira answered ${status} to move the issue: ${reason}`), { jira: { status, reason } });
+    const jiraSaid = (status: number, reason: string) => Object.assign(new Refusal(502, 'JiraFailed', `Jira answered ${status} to move the issue: ${reason}`), { jira: { status, reason } });
 
     it('answers that the issue is still open, in the words Jira used, when a rule of the workflow stops the move', async () => {
-      for (const [status, reason] of [[400, 'resolution: Resolution is required.'], [403, 'You do not have permission to transition this issue.'], [422, 'The workflow is misconfigured.']]) {
+      const refusals: [number, string][] = [[400, 'resolution: Resolution is required.'], [403, 'You do not have permission to transition this issue.'], [422, 'The workflow is misconfigured.']];
+      for (const [status, reason] of refusals) {
         const refuse = { transition: jiraSaid(status, reason) };
         const { status: answered, body, jira } = await send(ask('close', { ticketId: '10042' }), { jira: fakeJira({ issues: [issue(IN_PROGRESS)], transitions: WORKFLOW, refuse }) });
         assert.deepEqual([answered, body.state, body.refused], [200, 'open', `Jira refused to close SOC-7 (${status}): ${reason}`]);
@@ -461,7 +471,7 @@ describe('answering a request', () => {
     });
 
     // What the client throws when Jira answers a call with a status that is not a success.
-    const jiraSaid = (status, reason, what = 'move the issue') => Object.assign(new Refusal(502, 'JiraFailed', `Jira answered ${status} to ${what}: ${reason}`), { jira: { status, reason } });
+    const jiraSaid = (status: number, reason: string, what = 'move the issue') => Object.assign(new Refusal(502, 'JiraFailed', `Jira answered ${status} to ${what}: ${reason}`), { jira: { status, reason } });
 
     it('carries the incident on in a new issue when a rule of the workflow stops the move', async () => {
       for (const status of [400, 403, 422]) {
@@ -508,7 +518,7 @@ describe('answering a request', () => {
     });
 
     it('makes the new issue without what it copied when Jira refuses the copy', async () => {
-      const refuse = { createIssue: (asked) => (asked.fields.priority ? jiraSaid(400, "priority: The priority selected is invalid.", 'create the issue') : null) };
+      const refuse = { createIssue: (asked: Loose) => (asked.fields.priority ? jiraSaid(400, "priority: The priority selected is invalid.", 'create the issue') : null) };
       const jira = fakeJira({ issues: [closedIssue()], transitions: ONE_WAY, refuse, created: NEXT });
       const { status, body, log } = await send(ask('reopen', { ticketId: '10042', note: 'The incident was reopened.' }), { jira });
       assert.deepEqual([status, body.ticketNumber, body.created, body.continues], [200, 'SOC-9', true, 'SOC-7']);
@@ -537,7 +547,7 @@ describe('answering a request', () => {
     });
 
     it('still answers with the new issue when the closed one cannot be told where the incident went', async () => {
-      const refuse = { comment: (id) => (id === '10042' ? jiraSaid(403, 'You do not have permission to comment on this issue.', 'add the comment') : null) };
+      const refuse = { comment: (id: string) => (id === '10042' ? jiraSaid(403, 'You do not have permission to comment on this issue.', 'add the comment') : null) };
       const jira = fakeJira({ issues: [closedIssue()], transitions: ONE_WAY, refuse, created: NEXT });
       const { status, body, log } = await send(ask('reopen', { ticketId: '10042', note: 'The incident was reopened.' }), { jira });
       assert.deepEqual([status, body.ticketNumber, body.continues], [200, 'SOC-9', 'SOC-7']);
@@ -546,7 +556,7 @@ describe('answering a request', () => {
     });
 
     it('fails when the note cannot be added to the new issue, so the caller asks again and the note is not lost', async () => {
-      const refuse = { comment: (id) => (id === '10050' ? jiraSaid(503, 'no reason was given', 'add the comment') : null) };
+      const refuse = { comment: (id: string) => (id === '10050' ? jiraSaid(503, 'no reason was given', 'add the comment') : null) };
       const { status, body } = await send(ask('reopen', { ticketId: '10042', note: 'x' }), { jira: fakeJira({ issues: [closedIssue()], transitions: ONE_WAY, refuse, created: NEXT }) });
       assert.deepEqual([status, body.error.code], [502, 'JiraFailed']);
     });

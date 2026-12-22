@@ -1133,7 +1133,7 @@ checked is what is deployed.
 ```sh
 just gate        # render every definition, check each one, then run the scenarios
 just test        # plan every stack and module with every provider mocked
-just test-app    # the Jira app's own tests
+just test-app    # compile the Jira app and run its tests
 ```
 
 - `scripts/render_definitions.py` renders each definition with placeholder values and passes it to

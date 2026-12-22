@@ -166,8 +166,9 @@ Sentinel connection and the automation rules. Each SOAR stack is a short call to
 the same with either system. The SOAR stacks use the same resource names, so an environment can
 have only one of them at a time.
 
-`apps/jira` is the one component that is not Terraform. It is a small Forge app that runs on a Jira
-Cloud site and lets the Jira ticket Logic App sign in with its managed identity.
+`apps/jira` is the one component that is not Terraform. It is a small Forge app, written in
+TypeScript, that runs on a Jira Cloud site and lets the Jira ticket Logic App sign in with its
+managed identity.
 
 Each stack is a Terraform root configuration with its own state. The numbered stacks are applied
 in numerical order, followed by the SOAR stack. A stack looks up another stack's resources by name,
@@ -356,7 +357,7 @@ just check     # checks every stack and module is formatted, initialises without
 | `just gate` | Renders the definitions, checks each with `ldo-go logicapp check --strict --schema`, then runs the scenario tests |
 | `just test` | Runs `terraform test` in every stack and module that has tests |
 | `just test-scripts` | Runs the scripts' own tests against a local mock, and tests the rename on a copy of the repository |
-| `just test-app` | Runs the Jira app's tests against mocks of Microsoft Entra ID's signing keys and of Jira |
+| `just test-app` | Installs the Jira app's locked packages, compiles its TypeScript, and runs its tests against mocks of Microsoft Entra ID's signing keys and of Jira |
 | `just pwsh-analyze` | Runs PSScriptAnalyzer over the PowerShell scripts |
 | `just secrets` | Scans the working tree for secrets with gitleaks |
 | `just dashes` | Fails on an en dash or em dash in any file. The house style uses a comma, a colon or brackets instead |
@@ -716,7 +717,7 @@ passes only under the current names is caught before anyone renames the estate.
 | Links | a relative link in the Markdown to a file that does not exist, or an anchor that matches no heading | `just links`; CI, with the script tests |
 | A renamed estate | a test, a render or a check that passes only under the estate's current names, and would fail after a rename | `just rebrand-check`; CI, with the tests |
 | PowerShell | a PSScriptAnalyzer error or warning in the deploy script | `just pwsh-analyze`, CI |
-| App tests | a token the Jira app should reject but accepts, or an operation that does the wrong thing in Jira | `just test-app`, CI |
+| App tests | a type error in the Jira app, a token the app should reject but accepts, or an operation that does the wrong thing in Jira | `just test-app`, CI |
 | Unified RBAC model | a role that breaks one of the twelve rules, a permission catalogue that does not match the model, an out-of-date role matrix, or a fault in the tool, with Microsoft Graph mocked | `just urbac-lint`, `just urbac-test`, CI |
 | Dependencies | an npm package the Jira app depends on, or a Python package the unified RBAC tool depends on, with a known vulnerability | `just scan`, CI |
 | Secrets | a key, token or password in the working tree, or in any commit | `just secrets`, CI |

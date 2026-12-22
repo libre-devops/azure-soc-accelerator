@@ -1,11 +1,20 @@
-'use strict';
-
-const { Refusal } = require('./errors');
+import { Refusal } from './errors';
 
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const PROJECT_KEY = /^[A-Z][A-Z0-9_]{1,19}$/;
+export const PROJECT_KEY = /^[A-Z][A-Z0-9_]{1,19}$/;
 
-function list(value) {
+// The app's environment variables, as Forge gives them.
+export type Environment = Record<string, string | undefined>;
+
+// The app's settings, once read and checked.
+export interface Config {
+  tenantId: string;
+  audiences: string[];
+  allowedObjectIds: string[];
+  allowedProjects: string[];
+}
+
+function list(value: unknown): string[] {
   return String(value ?? '')
     .split(',')
     .map((item) => item.trim())
@@ -23,13 +32,13 @@ function list(value) {
 //                             commas. A valid token from any other identity is refused.
 //   JIRA_ALLOWED_PROJECTS     Optional. Project keys separated by commas. When set, the app works
 //                             in those projects and no others.
-function readConfig(environment) {
-  const problems = [];
+export function readConfig(environment: Environment): Config {
+  const problems: string[] = [];
 
   const tenantId = String(environment.ENTRA_TENANT_ID ?? '').trim().toLowerCase();
   if (!GUID.test(tenantId)) problems.push('ENTRA_TENANT_ID must be the tenant id (a GUID)');
 
-  const audiences = new Set();
+  const audiences = new Set<string>();
   for (const given of list(environment.ENTRA_AUDIENCE)) {
     const audience = given.toLowerCase();
     audiences.add(audience);
@@ -60,5 +69,3 @@ function readConfig(environment) {
   }
   return { tenantId, audiences: [...audiences], allowedObjectIds, allowedProjects };
 }
-
-module.exports = { readConfig, PROJECT_KEY };

@@ -101,9 +101,10 @@ forge login
 forge register soc-tickets
 ```
 
-`npm ci` installs the app's only dependency, `@forge/api`. `forge register` asks which Developer
-Space the app belongs to and asks you to accept the Atlassian Developer Terms. It then registers
-the app and writes its id into `manifest.yml`, replacing the placeholder. The id is not a secret.
+`npm ci` installs `@forge/api`, which is the only package the app runs with, and the development
+packages a deploy needs to type-check the app. `forge register` asks which Developer Space the app
+belongs to and asks you to accept the Atlassian Developer Terms. It then registers the app and
+writes its id into `manifest.yml`, replacing the placeholder. The id is not a secret.
 
 Set the tenant and the audience the app accepts, then deploy it:
 
@@ -378,7 +379,7 @@ One failure does not reach the app:
   issue stays open.
 - A national cloud signs tokens from a different host. The app reads its keys from
   `login.microsoftonline.com`. For another cloud, add its host to the manifest's list of addresses
-  the app can reach and to `src/auth.js`.
+  the app can reach and to `src/auth.ts`.
 
 ## Hardening
 
@@ -450,13 +451,19 @@ None of these steps changes the issues, which stay, with their correlation ids.
 
 ## Developing the app
 
-The app's tests run on your own machine, with no Forge account and no network calls:
+The app is TypeScript. Its tests run on your own machine, with no Forge account and no network
+calls once its packages are installed:
 
 ```sh
 cd apps/jira
+npm ci
 npm test
 ```
 
-After a change, run `forge lint` and `forge deploy -e production` to release it. A change to the
-app's scopes or the addresses it can reach creates a new major version, which a site picks up with
-`forge install --upgrade`.
+`npm test` compiles the app and its tests with `tsc`, then runs the tests. A type error fails it.
+[apps/jira/README.md](../apps/jira/README.md#typescript) describes how the app is compiled.
+
+After a change, run `forge lint` and `forge deploy -e production` to release it. `forge deploy`
+compiles and type-checks the app again with the Forge CLI's own TypeScript, so a type error stops
+the deploy. A change to the app's scopes or the addresses it can reach creates a new major version,
+which a site picks up with `forge install --upgrade`.

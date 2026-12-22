@@ -14,29 +14,52 @@ it to the SOAR stack.
 | File | What it contains |
 | --- | --- |
 | `manifest.yml` | The web trigger, the function behind it, the index on the correlation id, the scopes and the single external address the app is allowed to reach. |
-| `src/index.js` | The web trigger's function. It connects the files below to the Forge runtime and contains no logic. |
-| `src/handler.js` | Handles one request from the first byte to the response: the method, the settings, the token, the body, then the operation. |
-| `src/config.js` | The settings, read from the app's environment variables. |
-| `src/auth.js` | The token check, and the tenant's signing keys the token is checked against. |
-| `src/contract.js` | Reads and validates the request body. |
-| `src/tickets.js` | The four operations, in Jira's terms, and what happens to a closed issue that an incident still needs. |
-| `src/client.js` | The Jira REST calls, made as the app. |
-| `src/adf.js` | Builds a description or a comment in Atlassian Document Format, and copies a closed issue's description into the issue that continues it. |
-| `src/errors.js` | An error response: the status to return, a code and a sentence. |
+| `src/index.ts` | The web trigger's function. It connects the files below to the Forge runtime and contains no logic. |
+| `src/handler.ts` | Handles one request from the first byte to the response: the method, the settings, the token, the body, then the operation. |
+| `src/config.ts` | The settings, read from the app's environment variables. |
+| `src/auth.ts` | The token check, and the tenant's signing keys the token is checked against. |
+| `src/contract.ts` | Reads and validates the request body. |
+| `src/tickets.ts` | The four operations, in Jira's terms, and what happens to a closed issue that an incident still needs. |
+| `src/client.ts` | The Jira REST calls, made as the app. |
+| `src/adf.ts` | Builds a description or a comment in Atlassian Document Format, and copies a closed issue's description into the issue that continues it. |
+| `src/errors.ts` | An error response: the status to return, a code and a sentence. |
 | `test/` | The tests, with mocks for Microsoft Entra ID's keys and for Jira. |
+| `tsconfig.json` | The TypeScript compiler's settings, for the tests and for the Forge CLI. |
 
-All the logic is outside `src/index.js` and depends on neither Forge nor Jira, so the tests can run
+All the logic is outside `src/index.ts` and depends on neither Forge nor Jira, so the tests can run
 it directly.
+
+## TypeScript
+
+The app is TypeScript, compiled with `strict` on. Nothing compiled is committed. Two things compile
+it, and both read `tsconfig.json`:
+
+| When | Compiler | Output |
+| --- | --- | --- |
+| `npm test` | `tsc`, from this folder's `node_modules` | JavaScript in `.build/`, which the tests run from. Git ignores `.build/`. |
+| `forge deploy` | The Forge CLI's bundler, with the CLI's own copy of TypeScript | One bundle, which the CLI uploads. |
+
+A type error fails both, so it stops a deploy.
+
+| Constraint | Reason |
+| --- | --- |
+| `package.json` pins TypeScript 5.9 | Forge CLI 16.2.0 bundles with TypeScript 5.9.2. A newer compiler in the tests could accept code that the deploy rejects. |
+| An import of one of the app's own files has no file extension (`from './auth'`) | The Forge CLI's bundler resolves imports that way, and an app cannot change the bundler's configuration. |
+| `forge deploy` needs the packages `npm ci` installs, development ones included | The bundler type-checks the app against the Node.js type definitions (`@types/node`). |
 
 ## Tests
 
 ```sh
+npm ci
 npm test
 ```
 
-The tests need only Node.js 22 or later. They need no Forge account, no install and no network. They
-generate their own key pair, sign their own tokens, and mock both the endpoint that serves the
-tenant's keys and Jira.
+`npm test` compiles the app and its tests, then runs the tests with the Node.js test runner.
+`npm run typecheck` checks the types and writes nothing.
+
+The tests need Node.js 22 or later and the packages `npm ci` installs. They need no Forge account
+and no network. They generate their own key pair, sign their own tokens, and mock both the endpoint
+that serves the tenant's keys and Jira.
 
 ## Request
 

@@ -1,12 +1,12 @@
-'use strict';
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
 
-const assert = require('node:assert/strict');
-const { describe, it } = require('node:test');
+import { readConfig } from '../src/config';
+import { Refusal } from '../src/errors';
+import { TENANT, AUDIENCE, CALLER, ENVIRONMENT } from './helpers';
 
-const { readConfig } = require('../src/config');
-const { TENANT, AUDIENCE, CALLER, ENVIRONMENT } = require('./helpers');
-
-const notConfigured = (pattern) => (error) => error.name === 'Refusal' && error.status === 503 && error.code === 'NotConfigured' && pattern.test(error.detail);
+const notConfigured = (pattern: RegExp) => (error: unknown) =>
+  error instanceof Refusal && error.name === 'Refusal' && error.status === 503 && error.code === 'NotConfigured' && pattern.test(String(error.detail));
 
 describe('the settings', () => {
   it('reads the tenant, the audience in both forms, and who may call', () => {
@@ -43,6 +43,6 @@ describe('the settings', () => {
   });
 
   it('never tells the caller what is wrong', () => {
-    assert.throws(() => readConfig({}), (error) => error.message === 'The app is not configured to answer yet.');
+    assert.throws(() => readConfig({}), (error: unknown) => error instanceof Error && error.message === 'The app is not configured to answer yet.');
   });
 });
