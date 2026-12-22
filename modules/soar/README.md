@@ -1186,7 +1186,9 @@ raise an alert in each product, and what to check.
   requires a resolution, and `JIRA_ALLOWED_PROJECTS` rejecting a request for another project.
 - Microsoft's own products, which the rehearsal rules substitute for with alerts that Sentinel
   reports as its own:
-  - the product names on real incidents, and therefore whether each route matches its product;
+  - the product names on real incidents, and therefore whether each route matches its product.
+    Microsoft Defender for Endpoint's has been seen, and its route matched
+    ([results](../../docs/defender-testing.md#results));
   - a data loss prevention or insider risk alert joining an incident that has an ordinary ticket,
     the product name it has then, and its detail being kept off that ticket;
   - a data loss prevention alert being named after the policy and rule that matched, and an insider

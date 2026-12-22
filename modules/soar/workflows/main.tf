@@ -221,7 +221,7 @@ locals {
     for k in keys(var.responders) : k => {
       enrich_actions     = trimspace(file("${path.module}/templates/enrich/${local.enrich[k]}.json"))
       ticket_workflow_id = local.callees.tickets[local.responder_systems[k]]
-      told_actions       = templatefile(local.told_fragment, { run_after = "Filter_-_Sections_with_lines" })
+      told_actions       = templatefile(local.told_fragment, { run_after = "Select_-_Sections_without_repeats" })
       told_limit         = local.told_limit
 
       ticket_comment_prefix = local.ticket_comment_prefix

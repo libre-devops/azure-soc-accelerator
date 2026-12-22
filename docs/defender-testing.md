@@ -5,8 +5,9 @@ Microsoft Sentinel reports as its own. They cannot show what an alert from Micro
 Microsoft Purview contains, or which product name it has. This page lists how to raise a harmless
 alert in each product, how long Microsoft says each step takes, and what to check afterwards.
 
-The steps and times come from Microsoft's documentation, linked in each table. None of them has been
-run in this repository's own environment yet.
+The steps and times come from Microsoft's documentation, linked in each table. The Microsoft Defender
+for Endpoint test has been run in this repository's own environment: see [Results](#results). The
+others have not.
 [Not yet tested in Azure](../modules/soar/README.md#not-yet-tested-in-azure) lists what the results
 would settle.
 
@@ -58,7 +59,12 @@ longest to take effect come first.
    ([connect Microsoft 365](https://learn.microsoft.com/en-us/defender-cloud-apps/protect-office-365)).
    Microsoft's page on turning on Defender XDR says the integration needs that first sign-in.
 8. Change the settings listed under [Defaults that stop a test](#defaults-that-stop-a-test).
-9. Onboard the Windows device.
+9. Onboard the Windows device. On the portal's onboarding page (Settings, Endpoints, Onboarding),
+   choose "Windows 10 and 11" under step 1 to get the Group Policy package. The entry "Windows"
+   opens the Defender deployment tool, which has no such package. The
+   [`libre_devops.mde_detection_test`](https://github.com/libre-devops/ansible-role-mde-detection-test)
+   Ansible role has a playbook that runs the package's script on a device and waits until the device
+   reports as onboarded, and the role itself runs the detection test.
 10. Raise the alerts in [A harmless alert from each product](#a-harmless-alert-from-each-product).
 
 ## Lead times
@@ -154,6 +160,38 @@ most of these.
 | `skipped` with a product listed in `skipped.products` | An incident with only that product gets no ticket. One that also has, or later gains, an alert from another product gets its ticket. |
 | A reported message with the "Auto-Resolve" rule left on | Whether the incident arrives closed. If it does, the next row applies. |
 | An incident that is already closed when it arrives | No ticket is raised. Its rows end in `skipped`, with the detail "The incident was closed before a ticket was raised". This has run with an incident created closed through the API. |
+
+## Results
+
+### Microsoft Defender for Endpoint, 22 December 2026
+
+Run on the get-started tier (`soar-servicenow-oidc`), with one Windows 11 device that was onboarded
+and tested over WinRM by the `libre_devops.mde_detection_test` role.
+
+| Step | Result |
+| --- | --- |
+| Onboard the device with the Group Policy script | The device reported as onboarded 39 seconds after the playbook started. |
+| Run the detection test | Defender raised one incident 79 seconds later. Its product name was "Microsoft Defender Advanced Threat Protection", which the `endpoint` route lists. |
+| Incident to ticket | `dispatcher`, `responder-endpoint` and `ticket-servicenow` ran. The ticket was open 20 seconds after the incident was created. |
+| Alerts | Five. One was Microsoft's test alert (informational). Defender raised the other four (three medium, one high) about how the test was run: PowerShell over WinRM, and a process started through WMI. |
+| The incident changed after the ticket opened | Within three minutes Defender took it from 3 alerts to 5, from Medium to High, and renamed it. `sync` added one note with the severity change, the two alerts and the new entities. |
+| `watch` | Its checks about 8 and 18 minutes after the ticket opened found nothing new and added no note. |
+
+The test alert arrived with four others, so this run does not show whether an informational alert
+raises an incident by itself.
+
+The run showed four things about real entities that the offline tests had not modelled. Each is
+fixed, and has a scenario in `tests/definitions/scenarios.py`:
+
+| What Defender sent | What the ticket does now |
+| --- | --- |
+| The same entity once for every alert it appears in | A product section lists each line once. |
+| Processes with a process id and no command line, beside the same process with its command line | They are not listed, and not counted as new entities. |
+| A command line of 4,101 characters (an encoded PowerShell command) | A process line, and any entity line in a note, is cut at 500 characters and gives the full length. |
+| Command lines that hold web addresses | The Processes section writes `http` as `hxxp`, as notes already did. |
+
+The ticket keeps the title and the severity it was opened with. The note records the severity
+change. It does not record the new title.
 
 ## Insider risk incidents
 

@@ -314,6 +314,22 @@
                     ]
                   }
                 },
+                "Select_-_Sections_without_repeats": {
+                  "type": "Select",
+                  "description": "The same sections, with each line of a product section once. Microsoft Defender sends an entity once for every alert it appears in, so the same file or process would otherwise be listed several times. A union of a list with itself keeps the first of each line, in order. The Alerts section is left as it is: two alerts that read alike are still two alerts.",
+                  "inputs": {
+                    "from": "@body('Filter_-_Sections_with_lines')",
+                    "select": {
+                      "heading": "@item()?['heading']",
+                      "lines": "@if(equals(item()?['heading'], 'Alerts'), item()?['lines'], union(item()?['lines'], item()?['lines']))"
+                    }
+                  },
+                  "runAfter": {
+                    "Filter_-_Sections_with_lines": [
+                      "Succeeded"
+                    ]
+                  }
+                },
 ${told_actions},
                 "Compose_-_Ticket": {
                   "type": "Compose",
@@ -362,7 +378,7 @@ ${told_actions},
                         "value": "@{triggerBody()?['correlationId']}"
                       }
                     ],
-                    "sections": "@body('Filter_-_Sections_with_lines')"
+                    "sections": "@body('Select_-_Sections_without_repeats')"
                   },
                   "runAfter": {
                     "Select_-_Entity_keys": [

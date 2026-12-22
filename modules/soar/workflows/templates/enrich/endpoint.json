@@ -101,10 +101,10 @@
   },
   "Filter_-_Processes": {
     "type": "Query",
-    "description": "The incident's processes.",
+    "description": "The incident's processes that came with a command line. Microsoft Defender also sends a process with its process id as its only name, beside the same process with its command line, and a number tells a responder nothing.",
     "inputs": {
       "from": "@coalesce(triggerBody()?['incident']?['properties']?['relatedEntities'], json('[]'))",
-      "where": "@equals(toLower(coalesce(item()?['kind'], '')), 'process')"
+      "where": "@and(equals(toLower(coalesce(item()?['kind'], '')), 'process'), not(empty(coalesce(item()?['properties']?['commandLine'], ''))))"
     },
     "runAfter": {
       "Select_-_File_hash_lines": [
@@ -114,10 +114,10 @@
   },
   "Select_-_Process_lines": {
     "type": "Select",
-    "description": "One line per process: its command line.",
+    "description": "One line per process: its command line, with http made hxxp so that an address in it cannot be followed by a click. A command line longer than 500 characters, such as an encoded one, is cut there and says how long it was.",
     "inputs": {
       "from": "@body('Filter_-_Processes')",
-      "select": "@coalesce(item()?['properties']?['commandLine'], item()?['properties']?['friendlyName'], 'unnamed process')"
+      "select": "@if(greater(length(replace(item()?['properties']?['commandLine'], 'http', 'hxxp')), 500), concat(take(replace(item()?['properties']?['commandLine'], 'http', 'hxxp'), 500), ' ... (', string(length(replace(item()?['properties']?['commandLine'], 'http', 'hxxp'))), ' characters)'), replace(item()?['properties']?['commandLine'], 'http', 'hxxp'))"
     },
     "runAfter": {
       "Filter_-_Processes": [
