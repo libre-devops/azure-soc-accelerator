@@ -139,7 +139,7 @@ with the diagram embedded, which GitHub shows and draw.io still opens.
 | --- | --- |
 | [Overview](docs/diagrams/export/soar-servicenow-oidc-Overview.svg) | What the stack builds in the SOAR resource group and the workspace, what it uses from `01-platform`, and where the SIRs go. |
 | [Incident to ticket](docs/diagrams/export/soar-servicenow-oidc-Incident-to-ticket.svg) | One incident to a SIR, call by call, and what the dispatcher decides. |
-| [Responders](docs/diagrams/export/soar-servicenow-oidc-Responders.svg) | Which responder takes which product, in what order, and what each adds to the SIR. |
-| [Sync and sweep](docs/diagrams/export/soar-servicenow-oidc-Sync-and-sweep.svg) | How a change to the incident reaches the SIR, what `sync` tells ServiceNow, and how the sweep finds what was missed. |
+| [Responders](docs/diagrams/export/soar-servicenow-oidc-Responders.svg) | Which responder takes which product, in what order, what each adds to the SIR, and which incidents `skipped` takes, raising none. |
+| [Sync and sweep](docs/diagrams/export/soar-servicenow-oidc-Sync-and-sweep.svg) | How a change to the incident reaches the SIR, what `sync` tells ServiceNow, and how the two timers send an incident through again: the sweep for what was missed, `watch` for a new SIR. |
 | [Ticket sign-in](docs/diagrams/export/soar-servicenow-oidc-Ticket-sign-in.svg) | How `ticket-servicenow` signs in with no secret, what ServiceNow trusts, what fences the identity, and who sets up each part. |
 | [Permissions](docs/diagrams/export/soar-servicenow-oidc-Permissions.svg) | Every role assignment the stack makes: who holds it, and at which scope. |

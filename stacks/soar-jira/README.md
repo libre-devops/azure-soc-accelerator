@@ -140,7 +140,7 @@ with the diagram embedded, which GitHub shows and draw.io still opens.
 | --- | --- |
 | [Overview](docs/diagrams/export/soar-jira-Overview.svg) | What the stack builds in the SOAR resource group and the workspace, what it uses from `01-platform`, and where the issues go. |
 | [Incident to ticket](docs/diagrams/export/soar-jira-Incident-to-ticket.svg) | One incident to a Jira issue, call by call, and what the dispatcher decides. |
-| [Responders](docs/diagrams/export/soar-jira-Responders.svg) | Which responder takes which product, in what order, and what each adds to the issue. |
-| [Sync and sweep](docs/diagrams/export/soar-jira-Sync-and-sweep.svg) | How a change to the incident reaches the issue, what `sync` tells Jira, and how the sweep finds what was missed. |
+| [Responders](docs/diagrams/export/soar-jira-Responders.svg) | Which responder takes which product, in what order, what each adds to the issue, and which incidents `skipped` takes, raising none. |
+| [Sync and sweep](docs/diagrams/export/soar-jira-Sync-and-sweep.svg) | How a change to the incident reaches the issue, what `sync` tells Jira, and how the two timers send an incident through again: the sweep for what was missed, `watch` for a new issue. |
 | [Ticket sign-in](docs/diagrams/export/soar-jira-Ticket-sign-in.svg) | How `ticket-jira` signs in to the Forge app with no secret, what the app checks, what fences the identity, and who sets up each part. |
 | [Permissions](docs/diagrams/export/soar-jira-Permissions.svg) | Every role assignment the stack makes: who holds it, and at which scope. |
