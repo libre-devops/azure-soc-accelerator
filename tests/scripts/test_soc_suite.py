@@ -123,6 +123,8 @@ class FakeSoar(FakeAzure):
         return dict(PERSON)
 
     def arm_list(self, path, api_version, what, parameters=None):
+        if path.endswith("/runs"):
+            return super().arm_list(path, api_version, what, parameters)
         return copy.deepcopy(self.rules) if path.endswith("/alertRules") else []
 
     def arm(self, method, path, api_version, what, body=None, parameters=None):
@@ -135,7 +137,7 @@ class FakeSoar(FakeAzure):
             return {"value": [{"name": "When_called"}]}
         if method == "POST" and path.endswith(f"/workflows/{PREFIX}intake/triggers/When_called/listCallbackUrl"):
             return {"value": "signed:intake"}
-        if method == "GET" and path.endswith(f"/workflows/{PREFIX}intake/runs") and "$top" in (parameters or {}):
+        if method == "GET" and path.endswith(f"/workflows/{PREFIX}intake/runs") and "$filter" not in (parameters or {}):
             return {"value": list(reversed(self.runs.get("intake", [])))}
         if method == "GET" and path.endswith("/triggers"):
             return {"value": [{"name": "Recurrence"}]}

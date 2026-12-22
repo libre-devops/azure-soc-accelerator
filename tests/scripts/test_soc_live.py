@@ -76,6 +76,13 @@ class FakeAzure:
         self.comments.append({"createdTimeUtc": time, "message": message})
         self.touch()
 
+    def arm_list(self, path, api_version, what, parameters=None):
+        """A list read to its last page. The runs of a correlation id are read this way, and nothing
+        else is here: Azure cuts a Logic App's runs into pages before it applies the filter, so the
+        first page alone can miss a run."""
+        assert path.endswith("/runs") and parameters["$top"] == soc_live.RUN_PAGE, (path, parameters)
+        return self.arm("GET", path, api_version, what, parameters=parameters)["value"]
+
     def arm(self, method, path, api_version, what, body=None, parameters=None):
         # Every answer is a copy, as Azure's are: what the script holds goes stale when Azure moves on.
         if method == "GET" and path.endswith("/workspaces/log-ldo-uks-dev-001"):
@@ -499,7 +506,7 @@ class FakeAlertAzure(FakeAzure):
             return {}
         if method == "GET" and path.endswith("/providers/Microsoft.Logic/workflows"):
             return {"value": [{"name": PREFIX + name} for name in (*WORKFLOWS, "intake")]}
-        if method == "GET" and path.endswith("/runs") and "$top" in (parameters or {}):
+        if method == "GET" and path.endswith("/runs") and "$filter" not in (parameters or {}):
             return {"value": list(reversed(self.runs.get("intake", [])))}
         if method == "GET" and path.endswith("/runs"):
             tracking = parameters["$filter"].split("'")[1]
@@ -722,6 +729,42 @@ class CorrelationTests(unittest.TestCase):
         for value in ("", None, "x^ORactive=true", "x' or 1 == 1 or '", 'x" OR project = OTHER', "-x", "a b", "a" * 101, "x\nactive=true"):
             with self.subTest(value), self.assertRaises(soc_live.Failed):
                 soc_live.check_correlation(value)
+
+
+class RunPagesTests(unittest.TestCase):
+    """Azure cuts a Logic App's runs into pages before it applies the filter: a page can be empty
+    with more to follow, and a run that is not among the newest is on a later page."""
+
+    class Paged(soc_live.Azure):
+        def __init__(self, pages, prefix):
+            super().__init__(run=None)
+            self.pages = pages
+            self.prefix = prefix
+            self.asked = []
+
+        def subscription(self):
+            return SUBSCRIPTION
+
+        def call(self, method, url, resource, body, what, read=None):
+            self.asked.append(url)
+            if url.endswith("/providers/Microsoft.Logic/workflows?api-version=" + soc_live.LOGIC_API):
+                return {"value": [{"name": f"{self.prefix}dispatcher"}]}
+            position = int(url.rsplit("page=", 1)[1]) if "page=" in url else 0
+            runs = self.pages[position]
+            more = {"nextLink": f"{soc_live.ARM}/next?page={position + 1}"} if position + 1 < len(self.pages) else {}
+            return {"value": runs, **more}
+
+    def test_a_run_on_a_later_page_is_found_and_an_empty_page_does_not_end_the_reading(self):
+        # The estate's own prefix, whatever a renamed copy calls it.
+        estate = soc_live.Estate("dev", {"short": "ldo", "loc": "uks"})
+        azure = self.Paged([[], [run("d1", "Succeeded")], [], [run("d2", "Succeeded", start="2026-12-20T19:05:00Z")]], estate.logic_prefix)
+        sentinel = soc_live.Sentinel(azure, estate)
+        found = sentinel.runs("55555555-5555-5555-5555-555555555555")
+        self.assertEqual([(one["id"], one["workflow"]) for one in found], [("d1", "dispatcher"), ("d2", "dispatcher")])
+        first = next(url for url in azure.asked if "/runs?" in url)
+        self.assertIn("$top=250", first)
+        self.assertIn("ClientTrackingId", first)
+        self.assertEqual(len([url for url in azure.asked if "page=" in url]), 3)
 
 
 class OverlapTests(unittest.TestCase):

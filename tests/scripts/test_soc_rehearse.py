@@ -93,6 +93,8 @@ class FakeRehearsalAzure(FakeAzure):
         self.listed = []
 
     def arm_list(self, path, api_version, what, parameters=None):
+        if path.endswith("/runs"):
+            return super().arm_list(path, api_version, what, parameters)
         self.listed.append((path, parameters))
         if path.endswith("/alertRules"):
             return [copy.deepcopy(found) for found in self.rules.values()]

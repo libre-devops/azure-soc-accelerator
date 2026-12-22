@@ -118,6 +118,8 @@ RULE_READ_ONLY = ("lastModifiedUtc",)
 # (HTTP 400, "'EntityMappings' length should be between '1' and '5'"), and two of the rehearsal
 # rules map seven. Terraform's provider writes them through a preview version for the same reason.
 RULE_API = "2025-07-01-preview"
+# The most runs Azure gives in one page of a Logic App's run history.
+RUN_PAGE = 250
 # What starts a rehearsal rule's description (rehearsal.tf), and keeps Microsoft Defender from
 # merging its alerts with another rule's: with it, only the rule's own grouping places an alert.
 UNCORRELATED = "#DONT_CORR#"
@@ -550,9 +552,12 @@ class Sentinel:
         check_tracking(tracking_id)
 
         def runs_of(name):
-            found = self.azure.arm(
-                "GET", f"{self.workflows_path}/{name}/runs", LOGIC_API, f"list the runs of {name}",
-                parameters={"$filter": f"ClientTrackingId eq '{tracking_id}'"},
+            # Azure cuts a Logic App's runs into pages before it applies the filter, so a page can
+            # come back empty with more to follow, and a run that is not among the newest is on a
+            # later page: every page is read, at the largest size, which keeps them few.
+            found = self.azure.arm_list(
+                f"{self.workflows_path}/{name}/runs", LOGIC_API, f"list the runs of {name}",
+                parameters={"$filter": f"ClientTrackingId eq '{tracking_id}'", "$top": RUN_PAGE},
             )
             return [
                 {
@@ -563,7 +568,7 @@ class Sentinel:
                     "status": run["properties"].get("status", ""),
                     "error": ((run["properties"].get("error") or {}).get("message") or ""),
                 }
-                for run in found.get("value", [])
+                for run in found
             ]
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
