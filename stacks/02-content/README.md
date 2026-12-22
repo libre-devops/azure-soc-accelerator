@@ -125,6 +125,10 @@ rule whose query returns one made-up row, mapped to the kinds of entity one resp
 Microsoft Sentinel itself raises an incident with an alert and entities on it, in a tenant that has
 none of the products.
 
+How a rehearsal runs, up to where the SOAR stack's automation rules take the tagged incident:
+
+![Libre DevOps - Sentinel Content Rehearsal Diagram](docs/diagrams/export/02-content-Rehearsal-to-incident.svg)
+
 ```hcl
 rehearsal_rules = ["endpoint", "identity", "purview"]
 ```
@@ -219,5 +223,6 @@ with the diagram embedded, which GitHub shows and draw.io still opens.
 
 | Page | What it shows |
 | --- | --- |
-| [Sentinel content](docs/diagrams/export/02-content-Sentinel-content.svg) | What the stack adds to the workspace `01-platform` made: the watchlist, the analytics rule, the three Content Hub solutions, the four baseline workbooks, the five data connectors (all off by default) and the activity log's diagnostic setting. |
+| [Sentinel content](docs/diagrams/export/02-content-Sentinel-content.svg) | What the stack adds to the workspace `01-platform` made: the watchlist, the analytics rule, the three Content Hub solutions, the four baseline workbooks, the five data connectors (all off by default), the rehearsal rules and their automation rules (none unless named) and the activity log's diagnostic setting. |
 | [Role assignment to incident](docs/diagrams/export/02-content-Role-assignment-to-incident.svg) | How the example rule turns a role assignment by a caller not on the watchlist into an incident: what it reads, when it fires, and how it groups alerts. It stops where the SOAR stack's automation rules take over. |
+| [Rehearsal to incident](docs/diagrams/export/02-content-Rehearsal-to-incident.svg) | How a rehearsal runs: `just rehearse` turns the rule on, the rule limits itself by counting its own alerts, every alert joins one incident, and the automation rule tags it `rehearsal` and `route:<responder>`. It stops where the SOAR stack's automation rules take over. |
