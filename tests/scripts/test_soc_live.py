@@ -640,6 +640,23 @@ class AlertTests(unittest.TestCase):
             sentinel.runs("alert-x' or 1 eq 1 or '")
 
 
+class OverlapTests(unittest.TestCase):
+    def test_runs_that_were_running_together(self):
+        # Azure gives a time to seven places.
+        runs = [
+            {"start": "2026-12-22T03:09:40.1930000Z", "end": "2026-12-22T03:09:52.5000000Z"},
+            {"start": "2026-12-22T03:09:41.1930000Z", "end": "2026-12-22T03:10:03.0000000Z"},
+            {"start": "2026-12-22T03:14:00Z", "end": "2026-12-22T03:14:05Z"},
+        ]
+        self.assertAlmostEqual(soc_live.overlap(runs), 11.307, places=3)
+
+    def test_runs_one_after_the_other_and_runs_with_no_end(self):
+        apart = [{"start": "2026-12-22T03:09:40Z", "end": "2026-12-22T03:09:50Z"}, {"start": "2026-12-22T03:09:51Z", "end": "2026-12-22T03:09:59Z"}]
+        self.assertEqual(soc_live.overlap(apart), 0)
+        self.assertEqual(soc_live.overlap([apart[0], {"start": "2026-12-22T03:09:41Z", "end": ""}, {"start": "2026-12-22T03:09:41Z"}]), 0)
+        self.assertEqual(soc_live.overlap([]), 0)
+
+
 class ReadTests(unittest.TestCase):
     def test_a_ticket_comment_is_read(self):
         found = soc_live.ticket_from([{"time": "", "message": "Looked at it."}, {"time": "", "message": TICKET.format(name="x")}])

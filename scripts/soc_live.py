@@ -528,6 +528,7 @@ class Sentinel:
                     "id": run["name"],
                     "workflow": name[len(self.estate.logic_prefix):],
                     "start": run["properties"].get("startTime", ""),
+                    "end": run["properties"].get("endTime", ""),
                     "status": run["properties"].get("status", ""),
                     "error": ((run["properties"].get("error") or {}).get("message") or ""),
                 }
@@ -846,6 +847,22 @@ def alert_e2e(sentinel, arguments, out=print, sleep=None):
 def describe(run):
     text = f"The {run['workflow']} run that started at {clock(run['start'])} ended {run['status']}"
     return f"{text} ({run['error']})" if run["error"] else text
+
+
+def overlap(runs):
+    """The longest time, in seconds, any two of these runs were both running, or 0 when none were.
+    A run that gives no start or no end is left out."""
+    spans = []
+    for run in runs:
+        try:
+            spans.append((datetime.datetime.fromisoformat(run["start"]), datetime.datetime.fromisoformat(run["end"])))
+        except (KeyError, TypeError, ValueError):
+            continue
+    shared = [
+        (min(first[1], second[1]) - max(first[0], second[0])).total_seconds()
+        for index, first in enumerate(spans) for second in spans[index + 1:]
+    ]
+    return max([0.0, *shared])
 
 
 def clock(value):

@@ -672,6 +672,46 @@ def again(bench, case):
     return f"running the dispatcher again on incident {incident['properties'].get('incidentNumber')} raised no second ticket"
 
 
+def at_once(bench, case):
+    """One change to an incident, and the dispatcher run on it twice at the same moment, as a person's
+    "Run playbook" and a timer's run can land together. sync takes a lease on the incident's ledger
+    row, so one run waits for the other and finds the ticket already told."""
+    sentinel = bench.sentinel
+    incident, ticket = raised(bench, case, "two runs at once")
+    number, name = ticket["number"], incident["properties"].get("incidentNumber")
+    before = {run["id"] for run in sentinel.runs(incident["name"])}
+    sentinel.update_incident(incident, {"severity": "High"}, "change the severity of")
+    for _ in range(2):
+        sentinel.run_dispatcher(incident)
+    case.say(f"Changed incident {name}'s severity, Low to High, and ran the dispatcher on it twice at once. Waiting for both to finish...")
+
+    def both():
+        runs = [run for run in sentinel.runs(incident["name"]) if run["id"] not in before]
+        if soc_live.broken(runs):
+            raise Failed(f"{soc_live.describe(soc_live.broken(runs)[0])}, when the dispatcher was run twice at once.")
+        syncs = [run for run in runs if run["workflow"] == "sync"]
+        return syncs if len(syncs) >= 2 and all(run["status"] in soc_live.FINAL for run in runs) else None
+
+    syncs = bench.wait(both, "both runs of the dispatcher, and the sync run each starts, to finish")
+
+    def outcomes():
+        # Each sync run records what it did, told the ticket or found nothing to tell, so the count
+        # is taken once every run that finished has its row.
+        rows = soc_live.recorded(sentinel, incident, ("opened",)) or []
+        said = [row for row in rows if row.get("Stage") in ("noted", "skipped")]
+        return said if len(said) >= len(syncs) else None
+
+    case.say(f"Waiting for the rows in SocIncidents_CL that say what each of the {len(syncs)} sync runs did...")
+    said = bench.wait(outcomes, f"a row for what each of the {len(syncs)} sync runs did")
+    told = len([row for row in said if row.get("Stage") == "noted"])
+    expect(told == 1, f"SocIncidents_CL has {told} noted rows for the incident: one change is told once, however many runs carry it.")
+    noted_once(bench, number, "Severity: Low to High", "two runs at once for one change tell the ticket once")
+    shared = soc_live.overlap(syncs)
+    finished(bench, case)
+    lease = f"two sync runs were running together for {shared:.0f} seconds" if shared >= 1 else "the sync runs did not run at the same moment this time, so the lease was not put to the test"
+    return f"ticket {number} was told once of a change that two runs at once carried ({lease})"
+
+
 def alert(bench, case):
     try:
         number = soc_live.alert_e2e(bench.sentinel, argparse.Namespace(timeout_minutes=bench.minutes), case.say, bench.sleep)
@@ -718,6 +758,7 @@ def scenarios(workflows, rules):
         "held-close": held_close,
         "deleted": deleted,
         "again": again,
+        "at-once": at_once,
         "alert": alert,
     })
     for responder in sorted(rules):

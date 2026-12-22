@@ -100,12 +100,15 @@ class FakeSoar(FakeAzure):
         self.sweeps = 0
         self.dispatcher_by_hand = 0
         self.count = 0
+        self.moment = None
 
     # ---- what the script asks of Azure
 
     def wait(self, seconds):
         self.clock += seconds
         due, self.pending = self.pending, []
+        # What was asked for since the last wait was asked for at one moment.
+        self.moment = self.count + 1
         for happen in due:
             happen()
 
@@ -184,10 +187,12 @@ class FakeSoar(FakeAzure):
 
     # ---- the SOAR
 
-    def ran(self, *workflows, status="Succeeded"):
+    def ran(self, *workflows, status="Succeeded", minute=None):
+        """Each run takes thirty seconds, a minute after the one before it unless a minute is given."""
         for workflow in workflows:
             self.count += 1
-            self.runs.setdefault(workflow, []).append({"name": f"run{self.count}", "properties": {"startTime": f"2026-12-22T01:{self.count:02d}:00Z", "status": status}})
+            at = f"2026-12-22T01:{minute or self.count:02d}"
+            self.runs.setdefault(workflow, []).append({"name": f"run{self.count}", "properties": {"startTime": f"{at}:00.1230000Z", "endTime": f"{at}:30.1230000Z", "status": status}})
 
     def row(self, stage, **more):
         self.rows.append({"Stage": stage, "Responder": more.pop("responder", "sync"), "Detail": "", "Confidential": self.confidential(), **more})
@@ -276,7 +281,12 @@ class FakeSoar(FakeAzure):
         if self.broken == "the dispatcher run again raises a second ticket":
             self.desk.new("Sentinel incident 7: again", "Again.", self.incident["name"])
             self.row("opened", responder="default")
-        self.ran("dispatcher", "sync")
+        # Runs asked for at one moment start at one moment, unless they are made to queue.
+        self.ran("dispatcher", "sync", minute=None if self.broken == "runs at once come one after the other" else self.moment)
+        if self.broken == "each run at once tells the ticket":
+            ticket = self.desk.tickets[self.carrying]
+            ticket["notes"].append(ticket["notes"][-1])
+            self.row("noted")
         if self.broken != "the dispatcher run again records nothing":
             self.row("skipped", Detail="Nothing changed that the ticket shows")
 
@@ -511,6 +521,21 @@ class ScenarioTests(unittest.TestCase):
     def test_again_fails_when_a_second_ticket_is_raised(self):
         self.fails("again", "the dispatcher run again raises a second ticket", "2 tickets carry the incident's correlation id after the dispatcher ran again: SIR0010001, SIR0010002.")
 
+    def test_at_once(self):
+        fake, _ = self.passes("at-once", "ticket SIR0010001 was told once of a change that two runs at once carried (two sync runs were running together for 30 seconds)")
+        self.assertEqual(fake.dispatcher_by_hand, 2)
+        self.assertEqual(len(fake.desk.tickets["SIR0010001"]["notes"]), 1)
+
+    def test_at_once_says_when_the_runs_did_not_run_together(self):
+        self.passes("at-once", "ticket SIR0010001 was told once of a change that two runs at once carried (the sync runs did not run at the same moment this time, so the lease was not put to the test)",
+                    broken="runs at once come one after the other")
+
+    def test_at_once_fails_when_each_run_tells_the_ticket(self):
+        self.fails("at-once", "each run at once tells the ticket", "SocIncidents_CL has 3 noted rows for the incident: one change is told once, however many runs carry it.")
+
+    def test_at_once_fails_when_a_run_records_nothing(self):
+        self.fails("at-once", "the dispatcher run again records nothing", "Gave up after 30 minutes waiting for a row for what each of the 3 sync runs did.")
+
     def test_nothing_is_read_in_a_ticket_system_the_soar_does_not_use(self):
         fake = FakeSoar()
         fake.desk.host = "other.service-now.com"
@@ -572,7 +597,7 @@ class ChoosingTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(
             out.split("\n"),
-            ["open-close", "no-description", "confidential", "route-identity", "severity", "owner", "reopen", "closed-by-hand", "held-close", "deleted", "again", "alert", "rehearsal-endpoint"],
+            ["open-close", "no-description", "confidential", "route-identity", "severity", "owner", "reopen", "closed-by-hand", "held-close", "deleted", "again", "at-once", "alert", "rehearsal-endpoint"],
         )
 
     def test_skip_leaves_scenarios_out_and_a_family_is_named_by_its_start(self):

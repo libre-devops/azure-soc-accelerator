@@ -435,11 +435,12 @@ held:
 | `held-close` | A close the ticket system refuses is held and told to the ticket once, and goes through when the sweep asks again |
 | `deleted` | The ticket of a deleted incident is told once, by the sweep |
 | `again` | The dispatcher run a second time on an incident raises no second ticket |
+| `at-once` | A change that two runs carry at the same moment is told to the ticket once: one run waits for the other, and says how long the two ran together |
 | `alert` | An Azure Monitor alert raises a ticket through intake, and its resolving is noted, as `just alert-e2e` |
 | `rehearsal-<key>` | Each rehearsal rule the workspace has, as `just rehearse` |
 
 ```sh
-just suite                            # everything: about 40 minutes, and about 25 real tickets
+just suite                            # everything: about 40 minutes, and about 26 real tickets
 just suite --list                     # the scenarios this environment has
 just suite --only severity reopen     # some of them
 just suite --skip rehearsal alert     # all but some: route and rehearsal name every one of theirs
