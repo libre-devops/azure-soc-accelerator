@@ -40,6 +40,27 @@ class AzureLimitTests(unittest.TestCase):
         [finding] = render_definitions.azure_limits(definition(request(description="x" * 1025)))
         self.assertIn("1025 characters, and Azure takes at most 1024 (TriggerDescriptionTooLong)", finding)
 
+    def test_an_action_description_of_1024_characters_is_taken_and_1025_refused(self):
+        step = {"type": "Compose", "description": "x" * 1024, "inputs": "x"}
+        self.assertEqual(render_definitions.azure_limits(definition(request(), {"Compose_-_Request": step})), [])
+        [finding] = render_definitions.azure_limits(definition(request(), {"Compose_-_Request": {**step, "description": "x" * 1025}}))
+        self.assertEqual(finding, "action Compose_-_Request: its description is 1025 characters, and Azure takes at most 1024 (ActionDescriptionTooLong)")
+
+    def test_an_action_description_is_measured_at_every_depth(self):
+        long = {"type": "Compose", "description": "x" * 1025, "inputs": "x"}
+        short = {"type": "Compose", "description": "Says why.", "inputs": "x"}
+        places = {
+            "a scope": {"Scope_-_Work": {"type": "Scope", "description": "The work.", "actions": {"Compose_-_Deep": long}}},
+            "a loop": {"Until_-_Done": {"type": "Until", "description": "Tries.", "actions": {"Compose_-_Deep": long}}},
+            "an else": {"Condition_-_Which": {"type": "If", "description": "Chooses.", "actions": {"Compose_-_Kept": short}, "else": {"actions": {"Compose_-_Deep": long}}}},
+            "a case": {"Switch_-_Which": {"type": "Switch", "description": "Chooses.", "cases": {"one": {"case": "one", "actions": {"Compose_-_Deep": long}}}, "default": {"actions": {}}}},
+            "a default": {"Switch_-_Which": {"type": "Switch", "description": "Chooses.", "cases": {}, "default": {"actions": {"Scope_-_Rest": {"type": "Scope", "description": "The rest.", "actions": {"Compose_-_Deep": long}}}}}},
+        }
+        for where, actions in places.items():
+            with self.subTest(where):
+                [finding] = render_definitions.azure_limits(definition(request(), actions))
+                self.assertIn("action Compose_-_Deep: its description is 1025 characters", finding)
+
     def test_a_pattern_anywhere_in_a_validated_request_schema_is_refused(self):
         [finding] = render_definitions.azure_limits(definition(request(ID_WITH_PATTERN)))
         self.assertIn("its schema uses pattern", finding)

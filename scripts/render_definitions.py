@@ -23,6 +23,7 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 TRIGGER_DESCRIPTION_LIMIT = 1024
+ACTION_DESCRIPTION_LIMIT = 1024
 # Where a JSON Schema holds other schemas: under a map of them, a list of them, or one alone.
 SCHEMA_MAPS = ("properties", "patternProperties", "definitions", "$defs", "dependentSchemas")
 SCHEMA_LISTS = ("anyOf", "allOf", "oneOf", "prefixItems")
@@ -100,28 +101,39 @@ def keywords(schema):
     return found
 
 
+def every_action(actions):
+    """Every action by name, at every depth: inside a scope or a loop, an else, a switch's cases and its default."""
+    for name, action in (actions or {}).items():
+        yield name, action
+        yield from every_action(action.get("actions"))
+        yield from every_action((action.get("else") or {}).get("actions"))
+        for case in (action.get("cases") or {}).values():
+            yield from every_action(case.get("actions"))
+        yield from every_action((action.get("default") or {}).get("actions"))
+
+
 def action_types(actions):
     """The type of every action, at every depth."""
-    found = set()
-    for action in (actions or {}).values():
-        found.add(action.get("type"))
-        found |= action_types(action.get("actions"))
-        found |= action_types((action.get("else") or {}).get("actions"))
-        for case in (action.get("cases") or {}).values():
-            found |= action_types(case.get("actions"))
-        found |= action_types((action.get("default") or {}).get("actions"))
-    return found
+    return {action.get("type") for _name, action in every_action(actions)}
 
 
 def azure_limits(definition):
     """What Azure refuses in a definition that ldo-go's offline check passes: one line for each.
 
-    A trigger's description may be at most 1,024 characters (TriggerDescriptionTooLong). A Request
-    trigger's schema may not use pattern or patternProperties when Azure validates bodies against
-    it, which it does when the trigger sets EnableSchemaValidation or any action is an
-    OpenApiConnection (TriggerInputSchemaNotSupported). Both are candidates for ldo-go itself.
+    A trigger's description may be at most 1,024 characters (TriggerDescriptionTooLong), and so may
+    an action's, at any depth (ActionDescriptionTooLong). A Request trigger's schema may not use
+    pattern or patternProperties when Azure validates bodies against it, which it does when the
+    trigger sets EnableSchemaValidation or any action is an OpenApiConnection
+    (TriggerInputSchemaNotSupported). All three are candidates for ldo-go itself.
     """
     found = []
+    for name, action in every_action(definition.get("actions")):
+        description = action.get("description") or ""
+        if len(description) > ACTION_DESCRIPTION_LIMIT:
+            found.append(
+                f"action {name}: its description is {len(description)} characters, and Azure takes at most "
+                f"{ACTION_DESCRIPTION_LIMIT} (ActionDescriptionTooLong)"
+            )
     validates = "OpenApiConnection" in action_types(definition.get("actions"))
     for name, trigger in (definition.get("triggers") or {}).items():
         description = trigger.get("description") or ""

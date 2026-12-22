@@ -333,7 +333,11 @@ validate endpoint, with the values the plan gives it, and nothing is applied if 
 one or cannot be asked. Azure enforces limits the offline checks cannot see, such as how long a
 trigger's description may be. A Logic App that calls one the same plan creates waits for the next
 plan, because Azure cannot check a call to a Logic App that does not exist yet
-(`scripts/validate_plan_workflows.py`). The state account's firewall is opened to your address for
+(`scripts/validate_plan_workflows.py`). The first apply of a new environment is checked by none of
+this: the resource group the Logic Apps go in does not exist until that apply, so Azure has nowhere
+to validate them. There the offline gate is the only fence, which is why `just gate` holds every
+definition to each limit an apply has been refused for (a description of a trigger or of an action
+is at most 1,024 characters, for one). The state account's firewall is opened to your address for
 the run and shut again afterwards, whatever happens; a new rule takes up to a minute to apply, so
 the first init waits for it. State is read and written with your Microsoft Entra ID sign-in, never a
 storage key, so the state account can keep shared keys off; you need Storage Blob Data Contributor
