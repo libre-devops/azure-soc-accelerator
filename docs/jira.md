@@ -47,6 +47,10 @@ seen, at most once a minute.
   company-managed projects both work.
 - An Atlassian account that can create a Forge app, and an API token for it, which `forge login`
   asks for.
+- A Forge Developer Space for the app. Create one in the Atlassian developer console, or with
+  `forge developer-spaces create <name>`. Creating it makes you its admin and its billing admin, and
+  accepts the Atlassian Developer Terms. Forge bills only for usage above its free allowance, and
+  the app deploys without payment details on the space.
 - Node.js and the Forge CLI (`npm install --global @forge/cli`). The CLI needs Node.js 22.23.4 or
   later on 22, 24.22.1 or later on 24, or 26.12.1 or later.
 - The Azure CLI, signed in as someone who can create an app registration, and the tools the stacks
@@ -97,9 +101,9 @@ forge login
 forge register soc-tickets
 ```
 
-`npm ci` installs the app's only dependency, `@forge/api`. `forge register` registers the app under
-your account and writes its id into `manifest.yml`, replacing the placeholder. The id is not a
-secret.
+`npm ci` installs the app's only dependency, `@forge/api`. `forge register` asks which Developer
+Space the app belongs to and asks you to accept the Atlassian Developer Terms. It then registers
+the app and writes its id into `manifest.yml`, replacing the placeholder. The id is not a secret.
 
 Set the tenant and the audience the app accepts, then deploy it:
 
@@ -122,8 +126,14 @@ forge webtrigger create -f ticket -s example.atlassian.net -p Jira -e production
 `forge install` shows the app's scopes and asks you to confirm them. `forge webtrigger create`
 prints the URL, and `forge webtrigger list` shows it again. Keep it for the next step.
 
-In a pipeline, the CLI signs in with `FORGE_EMAIL` and `FORGE_API_TOKEN`, and `forge deploy` and
-`forge install` accept `--non-interactive` (with `--confirm-scopes` on the install).
+In a pipeline, the CLI signs in with `FORGE_EMAIL` and `FORGE_API_TOKEN`, and every command
+accepts `--non-interactive`. Three commands then need their answers as options:
+
+| Command | Option |
+| --- | --- |
+| Any command, once | `forge settings set usage-analytics false` (or `true`) first. Until it is set, a non-interactive command fails with `MISSING_INPUT`. |
+| `forge register` | `--developer-space-id <id>`, with the id from `forge developer-spaces list`, and `--accept-terms`. |
+| `forge install` | `--confirm-scopes`. |
 
 The app now returns 503 `NotConfigured` to every caller, because no allowed caller is configured.
 Step 4 does that.

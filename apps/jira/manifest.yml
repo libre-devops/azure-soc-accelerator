@@ -8,12 +8,12 @@
 modules:
   webtrigger:
     - key: ticket
-      function: ticket
+      function: ticket-handler
       urlFormat: v2
       response:
         type: dynamic
   function:
-    - key: ticket
+    - key: ticket-handler
       handler: index.trigger
   # Asks Jira to index the correlation id the app stores on each issue it opens. That is what lets
   # the app find the issue again, and lets a person search for one:
@@ -37,7 +37,7 @@ permissions:
       backend:
         # The tenant's public signing keys, which every token is checked against. A national cloud
         # signs tokens somewhere else and needs its own host here.
-        - login.microsoftonline.com
+        - address: login.microsoftonline.com
 app:
   # `forge register` writes your own app id here.
   id: ari:cloud:ecosystem::app/00000000-0000-0000-0000-000000000000
