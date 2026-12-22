@@ -260,7 +260,9 @@ The rules and `just rehearse` work around two Microsoft Sentinel behaviours:
 ## Out of scope
 
 - User and entity behaviour analytics, anomalies and the other Microsoft Sentinel settings. No
-  libre-devops module exposes them yet.
+  libre-devops module exposes them yet. Turn UEBA on in the Defender portal after deploying:
+  [UEBA and the behaviours layer](../../docs/defender.md#ueba-and-the-behaviours-layer) has the
+  steps.
 - Microsoft Entra ID sign-in and audit logs. These need a tenant diagnostic setting, not a Sentinel
   connector.
 - Anything that needs Microsoft Defender XDR, such as custom detection rules. These are planned as a

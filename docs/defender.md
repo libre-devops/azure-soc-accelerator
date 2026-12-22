@@ -42,6 +42,58 @@ Microsoft's documentation:
 and
 [connect Microsoft Sentinel to the Defender portal](https://learn.microsoft.com/en-us/unified-secops/microsoft-sentinel-onboard).
 
+## UEBA and the behaviours layer
+
+Turn on user and entity behaviour analytics (UEBA) in every deployment. Turn on the behaviours layer
+as well when the workspace receives one of the data sources it supports. Both give analysts and
+rules more to correlate on. Neither is on after a deployment: they are settings in the Defender
+portal, and no libre-devops module exposes them yet.
+
+| | UEBA | Behaviours layer |
+| --- | --- | --- |
+| What it does | Builds a behavioural profile for each user, host, IP address and application, and detects activity that departs from it. | Summarises raw logs into behaviour records that say who did what to whom. |
+| Why turn it on | An analyst can pull every anomaly for the users in an incident from the incident graph. Microsoft's advice is to use it in "workbooks, incident workflows, and hunting queries". | Microsoft: behaviours "can be attached to an incident or queried on demand", and "enable new correlation possibilities". |
+| Data sources | Sign-in logs, audit logs, Azure Activity and security events. In the Defender portal also managed identity and service principal sign-in logs, device logon events, AWS CloudTrail, Amazon GuardDuty, Okta, GCP audit logs, and `CommonSecurityLog` from Check Point, Fortinet and Zscaler. | `CommonSecurityLog` from CyberArk Vault, Palo Alto Threats and Fortinet, AWS CloudTrail and GCP audit logs. At least one must already send logs to the workspace's analytics tier. |
+| Tables | `BehaviorAnalytics`, `IdentityInfo`, `UserPeerAnalytics`, `Anomalies` | `SentinelBehaviorInfo`, `SentinelBehaviorEntities` |
+| Cost | No licence and no charge for the feature. The tables are billed as ordinary ingestion. | Each behaviour record is billed as ordinary ingestion. |
+| Who can turn it on | Security Administrator in Microsoft Entra ID, with Microsoft Sentinel Contributor on the workspace and Log Analytics Contributor on its resource group. The workspace must have no resource lock. | Security Administrator in Microsoft Entra ID, with Microsoft Sentinel Contributor on the workspace. |
+
+To turn on UEBA, in the Defender portal:
+
+1. Open System, Settings, Microsoft Sentinel, and select the UEBA tab.
+2. Turn on "Turn on UEBA feature".
+3. Select the directory services: Microsoft Entra ID, and Active Directory if the tenant has
+   Microsoft Defender for Identity with its sensor on a domain controller.
+4. Select "Connect all data sources", or select the ones you want, then select "Connect".
+5. Open Settings, Microsoft Sentinel, SIEM workspaces, select the workspace, select Anomalies and
+   check that "Detect Anomalies" is on. In a workspace deployed from this repository the setting
+   was already on.
+
+To turn on the behaviours layer, open Settings, Microsoft Sentinel, UEBA, select "New! Behaviors
+layer", turn on "Enable Behaviors layer", select the data sources and select "Connect". Microsoft
+says to wait 15 to 30 minutes before expecting behaviour records.
+
+What a deployment of this repository gives each of them:
+
+| Data source | Sent to the workspace by this repository | Used by |
+| --- | --- | --- |
+| Azure Activity | Yes, by `02-content` (`enable_activity_log`, on by default) | UEBA |
+| Microsoft Entra ID sign-in and audit logs | No. They need a diagnostic setting on the tenant, which no stack creates. | UEBA |
+| Security events | No. The repository deploys no Windows servers. | UEBA |
+| Firewall, AWS and GCP logs | No | UEBA and the behaviours layer |
+
+So after a deployment UEBA has Azure Activity to work with, and the behaviours layer has nothing
+until one of its data sources is connected. To give UEBA sign-in and audit logs, add a diagnostic
+setting on the tenant that sends them to the workspace.
+
+UEBA and the behaviours layer write to tables. The Logic Apps in this repository act on incidents,
+so turning either on changes nothing in the SOAR.
+
+Microsoft's documentation:
+[enable UEBA](https://learn.microsoft.com/en-us/azure/sentinel/enable-entity-behavior-analytics),
+[advanced threat detection with UEBA](https://learn.microsoft.com/en-us/azure/sentinel/identify-threats-with-entity-behavior-analytics)
+and [the UEBA behaviours layer](https://learn.microsoft.com/en-us/azure/sentinel/entity-behaviors-layer).
+
 ## Role assignments
 
 | Service principal | Application id | Role | Scope | Why |
@@ -116,14 +168,16 @@ by Microsoft Defender XDR, which gives it a separate number and can merge it wit
 
 ## Not yet tested
 
-The SOAR has run in a workspace that is in the Defender portal, with both roles granted. Two points
-are still open:
+The SOAR has run in a workspace that is in the Defender portal, with both roles granted. Three
+points are still open:
 
 - Whether Logic App Contributor on its own clears the Defender portal's missing permissions warning
   on a resource group of Consumption Logic Apps.
 - Where the Defender portal's calls to a playbook come from. This matters for the enterprise tier,
   whose Logic Apps accept calls only from sources their network allows. The get-started tier's
   dispatcher accepts calls from any address and relies on its signed address for access control.
+- Whether turning on UEBA creates anything outside the workspace's resource group, such as a
+  diagnostic setting on the tenant, and what `just destroy` leaves behind when UEBA is on.
 
 Microsoft's documentation:
 [Microsoft Sentinel in the Defender portal](https://learn.microsoft.com/en-us/azure/sentinel/overview?tabs=defender-portal#microsoft-sentinel-in-the-azure-portal-retirement-timeline),

@@ -52,12 +52,14 @@ longest to take effect come first.
    Defender for Cloud Apps and insider risk management both need it.
 4. Deploy this repository and run `just e2e`.
 5. Check that the workspace is the tenant's [primary workspace](defender.md#primary-workspace).
-6. Sign in to Microsoft Defender for Cloud Apps once, then connect Microsoft 365 to it
+6. Turn on [UEBA](defender.md#ueba-and-the-behaviours-layer). No test on this page needs it, but
+   every deployment should have it on.
+7. Sign in to Microsoft Defender for Cloud Apps once, then connect Microsoft 365 to it
    ([connect Microsoft 365](https://learn.microsoft.com/en-us/defender-cloud-apps/protect-office-365)).
    Microsoft's page on turning on Defender XDR says the integration needs that first sign-in.
-7. Change the settings listed under [Defaults that stop a test](#defaults-that-stop-a-test).
-8. Onboard the Windows device.
-9. Raise the alerts in [A harmless alert from each product](#a-harmless-alert-from-each-product).
+8. Change the settings listed under [Defaults that stop a test](#defaults-that-stop-a-test).
+9. Onboard the Windows device.
+10. Raise the alerts in [A harmless alert from each product](#a-harmless-alert-from-each-product).
 
 ## Lead times
 
