@@ -191,13 +191,32 @@ in the Defender portal. `just rehearse` checks that the incident contains no oth
 and reports it if it does. Only the rehearsal rules have the tag, because a detection's alerts
 belong in the incident Defender builds.
 
+### A workspace newly connected to the Defender portal
+
+A tenant that uses the Microsoft Defender portal connects a new workspace to it some minutes after
+the workspace is created. In one deployment this took about ten minutes. Until then Microsoft
+Sentinel creates the incidents. Afterwards Defender creates them, and it does not add an alert to an
+incident that Sentinel created. A rule whose first alert came before the connection therefore gets a
+second incident for its next alert, and the first incident never receives another alert.
+
+`just rehearse` handles this. When the rule's first incident was created by Sentinel and a later one
+by Defender, it closes the first, which closes its ticket, and continues with the second. The result
+reports both incidents. An incident's `providerName` shows which service created it:
+
+| `providerName` | Created by |
+| --- | --- |
+| `Azure Sentinel` | Microsoft Sentinel |
+| `Microsoft XDR` | Microsoft Defender |
+
 ### Why it is safe to keep
 
 - Every rule is created disabled, and every apply disables it again. Only `just rehearse` enables a
   rule, and it disables the rule again however the rehearsal ends.
 - Each rule limits itself. Its query counts the alerts the rule has raised in the last two hours and
   returns no rows once there are four, so a rule left enabled cannot flood the ticket system. The
-  rule runs every five minutes and its alerts join one open incident for five hours, so a rule left
+  count is one run behind, because Microsoft Sentinel runs a scheduled rule on data that ends five
+  minutes before the run. A rule left enabled therefore raises five alerts and then stops. The rule
+  runs every five minutes and its alerts join one open incident for five hours, so a rule left
   enabled raises at most one new ticket every five hours, not one per run.
 - Every value is made up. Names are under `example.com`, the IP address is from a range reserved for
   documentation, the Azure resource is in a subscription of all zeros, and the file hash is the hash
@@ -225,9 +244,10 @@ portal. It showed that:
   Microsoft's documentation does not state.
 - An alert that joins through the rule's grouping triggers the SOAR's rule for a changed incident,
   and the ticket is updated with it.
-
-Not yet observed: a rule left enabled reaching its limit and raising nothing more. The count the
-limit reads from `SecurityAlert` is what the rule expects.
+- A rule left enabled raises five alerts, five minutes apart, and then stops.
+- A rule's first alert, raised before a new workspace was connected to the Defender portal, became
+  an incident created by Microsoft Sentinel. The rule's later alerts went into a second incident,
+  created by Defender.
 
 The rules and `just rehearse` work around two Microsoft Sentinel behaviours:
 

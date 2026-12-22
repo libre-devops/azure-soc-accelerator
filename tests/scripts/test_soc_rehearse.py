@@ -11,6 +11,7 @@ Run: python3 -m unittest discover -s tests/scripts
 
 import argparse
 import contextlib
+import contextlib
 import copy
 import datetime
 import io
@@ -185,6 +186,128 @@ def story(responder="endpoint", took=None, second_alert=True, rows=None):
     return [raised, opened, joined, looked, told, closed] if second_alert else [raised, opened, closed]
 
 
+SECOND = "66666666-6666-6666-6666-666666666666"
+
+
+class FakeTakenOverAzure(FakeRehearsalAzure):
+    """Azure as a rehearsal sees it when its rule's first alert came before the workspace was in the
+    Defender portal: two incidents, each with its own runs and comments. The one the script is on is
+    held as the parent holds its one incident, and the first is set aside once Defender opens the
+    second."""
+
+    def __init__(self, **options):
+        super().__init__(**options)
+        self.aside = None
+
+    def take_over(self, second):
+        self.aside = (self.incident, self.runs, self.comments)
+        self.incident, self.runs, self.comments = second, {}, []
+
+    @contextlib.contextmanager
+    def first(self):
+        """The first incident in the place of the second, for one call."""
+        current = (self.incident, self.runs, self.comments)
+        self.incident, self.runs, self.comments = self.aside
+        try:
+            yield
+        finally:
+            self.aside = (self.incident, self.runs, self.comments)
+            self.incident, self.runs, self.comments = current
+
+    def arm_list(self, path, api_version, what, parameters=None):
+        found = super().arm_list(path, api_version, what, parameters)
+        if self.aside and path.endswith("/incidents"):
+            with self.first():
+                found = super().arm_list(path, api_version, what, parameters) + found
+        return found
+
+    def arm(self, method, path, api_version, what, body=None, parameters=None):
+        # A call names its incident in the path, or in the filter when it asks for the incident's runs.
+        if self.aside and self.aside[0]["name"] in f"{path} {parameters}":
+            with self.first():
+                return super().arm(method, path, api_version, what, body=body, parameters=parameters)
+        return super().arm(method, path, api_version, what, body=body, parameters=parameters)
+
+
+def taken_over_story(responder="endpoint"):
+    """A rehearsal whose first alert Microsoft Sentinel made into an incident, and whose next alert
+    Microsoft Defender opened a second incident for: one step each time the script waits, or closes
+    an incident."""
+
+    def raised(fake):
+        fake.incident = rehearsal_incident(responder)
+
+    def opened(fake):
+        fake.runs = {"dispatcher": [run("d1", "Succeeded")], f"responder-{responder}": [run("r1", "Succeeded")], "ticket-servicenow": [run("t1", "Succeeded")]}
+        fake.comment(TICKET.format(name=fake.incident["name"]))
+
+    def took_over(fake):
+        second = rehearsal_incident(responder, number=8, providerName="Microsoft XDR")
+        second["name"] = SECOND
+        second["properties"]["createdTimeUtc"] = "2999-01-01T00:05:00Z"
+        fake.take_over(second)
+
+    def first_closed(fake):
+        # The first incident's close, which the script makes while the fake has it in place.
+        fake.runs["dispatcher"].append(run("d2", "Succeeded"))
+        fake.runs["sync"] = [run("s2", "Succeeded")]
+        fake.runs["ticket-servicenow"].append(run("t2", "Succeeded"))
+
+    def second_opened(fake):
+        fake.runs = {"dispatcher": [run("d5", "Succeeded")], f"responder-{responder}": [run("r5", "Succeeded")], "ticket-servicenow": [run("t5", "Succeeded")]}
+        fake.comment(TICKET.format(name=SECOND).replace("SIR0010001", "SIR0010002"))
+
+    def joined(fake):
+        fake.incident["properties"]["additionalData"] = {"alertsCount": 2}
+
+    def told(fake):
+        fake.runs["dispatcher"].append(run("d6", "Succeeded"))
+        fake.runs["sync"] = [run("s6", "Succeeded")]
+        fake.runs["ticket-servicenow"].append(run("t6", "Succeeded"))
+
+    def closed(fake):
+        fake.runs["dispatcher"].append(run("d7", "Succeeded"))
+        fake.runs["sync"].append(run("s7", "Succeeded"))
+        fake.runs["ticket-servicenow"].append(run("t7", "Succeeded"))
+        fake.rows = [{"Stage": stage, "Responder": responder, "Detail": ""} for stage in ("received", "dispatched", "opened", "noted", "closed")]
+
+    return [raised, opened, took_over, first_closed, second_opened, joined, told, closed]
+
+
+class TakenOverTests(unittest.TestCase):
+    """Which incident, if any, Microsoft Defender opened in place of adding to the rehearsal's."""
+
+    class Listing:
+        def __init__(self, found):
+            self.found, self.asked = found, []
+
+        def incidents_of_rule(self, rule_id, since, open_only=False):
+            self.asked.append((rule_id, since))
+            return self.found
+
+    def made(self, name, provider):
+        return {"name": name, "properties": {"providerName": provider}}
+
+    def test_an_incident_defender_made_is_never_looked_past(self):
+        listing = self.Listing([self.made("b", "Microsoft XDR")])
+        self.assertIsNone(soc_live.taken_over(listing, self.made("a", "Microsoft XDR"), rule(), "2026-12-22T11:00:00"))
+        self.assertEqual(listing.asked, [])
+
+    def test_a_later_incident_defender_made_takes_over_from_one_sentinel_made(self):
+        first, second = self.made("a", "Azure Sentinel"), self.made("b", "Microsoft XDR")
+        listing = self.Listing([first, second])
+        self.assertIs(soc_live.taken_over(listing, first, rule(), "2026-12-22T11:00:00"), second)
+        self.assertEqual(listing.asked, [(RULE_ID, "2026-12-22T11:00:00")])
+
+    def test_another_incident_sentinel_made_does_not(self):
+        first = self.made("a", "Azure Sentinel")
+        self.assertIsNone(soc_live.taken_over(self.Listing([first, self.made("b", "Azure Sentinel")]), first, rule(), "2026-12-22T11:00:00"))
+
+    def test_the_incident_itself_is_not_its_own_successor(self):
+        first = self.made("a", "Azure Sentinel")
+        self.assertIsNone(soc_live.taken_over(self.Listing([first]), first, rule(), "2026-12-22T11:00:00"))
+
+
 class RehearseTests(unittest.TestCase):
     def test_a_rehearsal_runs_from_its_rule_to_a_closed_ticket(self):
         fake = FakeRehearsalAzure(story=story())
@@ -201,6 +324,37 @@ class RehearseTests(unittest.TestCase):
         self.assertIn("every value in this incident was made up", fake.puts[-1]["properties"]["classificationComment"])
         # The rule is off before the incident is closed, so no alert can raise another.
         self.assertLess(out.index("Turned the rule off again."), out.index("Closed incident 7"))
+
+    def test_a_first_incident_sentinel_made_is_set_aside_for_the_one_defender_opened(self):
+        fake = FakeTakenOverAzure(story=taken_over_story())
+        code, out, err = main(fake, "rehearse", "endpoint")
+        self.assertEqual(code, 0, err + out)
+        self.assertIn("Microsoft Sentinel made incident 7, and Microsoft Defender opened incident 8 for the rule's next alert.", out)
+        self.assertIn("Closing incident 7 and carrying on with incident 8.", out)
+        self.assertIn(
+            "PASS: incident 8 went to responder-endpoint, opened ticket SIR0010002, was told of a second alert and closed it; "
+            "incident 7, which Microsoft Sentinel made before the workspace was in the Defender portal, was closed with its ticket.",
+            out,
+        )
+        # Both are closed, the first as soon as it is known that nothing will join it.
+        first, second = fake.aside[0], fake.incident
+        self.assertEqual((first["properties"]["status"], second["properties"]["status"]), ("Closed", "Closed"))
+        self.assertIn("Microsoft Defender opened another incident", first["properties"]["classificationComment"])
+        self.assertLess(out.index("Closed incident 7"), out.index("Incident 8: Rehearsal (endpoint)"))
+        self.assertEqual(fake.switches, [True, False])
+        self.assertEqual(fake.story, [])
+
+    def test_the_second_incident_is_held_to_the_same_checks_as_the_first(self):
+        # Defender's incident went to another responder: the rehearsal fails on it, with the first closed.
+        steps = taken_over_story()
+        steps[4] = lambda fake: (fake.runs.update({"dispatcher": [run("d5", "Succeeded")], "responder-default": [run("r5", "Succeeded")], "ticket-servicenow": [run("t5", "Succeeded")]}), fake.comment(TICKET.format(name=SECOND)))
+        fake = FakeTakenOverAzure(story=steps)
+        code, out, err = main(fake, "rehearse", "endpoint")
+        self.assertEqual(code, 1, out)
+        self.assertIn("Incident 8 went to responder-default, not responder-endpoint", err + out)
+        self.assertIn("Incident 8 is left open", err + out)
+        self.assertEqual(fake.switches, [True, False])
+
 
     def test_the_rules_alerts_are_counted_by_the_name_the_rule_gives_them(self):
         fake = FakeRehearsalAzure(story=story())

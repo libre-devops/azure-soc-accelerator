@@ -109,7 +109,8 @@ TEST_DESCRIPTION = (
 )
 
 # What stacks/02-content names a responder's rehearsal rule and that rule's alerts (rehearsal.tf),
-# and the limit each rule's query puts on itself (rules/rehearsal): four alerts in two hours.
+# and the limit each rule's query puts on itself (rules/rehearsal): no more once it counts four of
+# its alerts in two hours.
 REHEARSAL_RULE = "Rehearsal: the {responder} responder"
 # What Sentinel sets on an analytics rule itself, and refuses to be sent back.
 RULE_READ_ONLY = ("lastModifiedUtc",)
@@ -123,6 +124,8 @@ RUN_PAGE = 250
 # What starts a rehearsal rule's description (rehearsal.tf), and keeps Microsoft Defender from
 # merging its alerts with another rule's: with it, only the rule's own grouping places an alert.
 UNCORRELATED = "#DONT_CORR#"
+# providerName on an incident Microsoft Defender made. One Microsoft Sentinel made itself names Sentinel.
+DEFENDER_MADE = "Microsoft XDR"
 REHEARSAL_ALERT = "Rehearsal ({responder})"
 REHEARSAL_LABEL = "rehearsal"
 REHEARSAL_LIMIT = 4
@@ -1116,6 +1119,35 @@ def check_alone(sentinel, incident, rule, responder):
     )
 
 
+def taken_over(sentinel, incident, rule, since):
+    """The incident Microsoft Defender opened for the rule's next alert, when Microsoft Sentinel made
+    this one; else None. A new workspace is connected to the Defender portal some minutes after it is
+    created. An alert raised before then becomes an incident Sentinel makes. Defender makes every
+    incident after that and adds nothing to one it did not make, so the rule's next alert opens a
+    second incident and the first never gets its second alert."""
+    if incident["properties"].get("providerName") == DEFENDER_MADE:
+        return None
+    later = [
+        found for found in sentinel.incidents_of_rule(rule["id"], since)
+        if found["name"] != incident["name"] and found["properties"].get("providerName") == DEFENDER_MADE
+    ]
+    return later[0] if later else None
+
+
+def arrived(sentinel, incident, rule, responder, minutes, out=print, sleep=None):
+    """Follows a rehearsal's incident to its ticket and checks it went to its responder, alone and
+    tagged. Returns the ticket."""
+    number = incident["properties"].get("incidentNumber")
+    out(f"Incident {number}: {incident['properties'].get('title')}")
+    ticket = follow_open(sentinel, incident, minutes, out, sleep)
+    check_alone(sentinel, incident, rule, responder)
+    check_route(sentinel, incident, responder)
+    if REHEARSAL_LABEL not in labels_of(sentinel.read_incident(incident)):
+        raise Failed(f"Incident {number} went to responder-{responder} but does not carry the tag {REHEARSAL_LABEL}, which the same automation rule adds.")
+    out(f"It went to responder-{responder}.")
+    return ticket
+
+
 def rehearse(sentinel, responder, arguments, out=print, sleep=None, rules=None, now=None):
     """One responder's rehearsal. Returns what happened, in a line."""
     rules = sentinel.rehearsal_rules() if rules is None else rules
@@ -1133,7 +1165,7 @@ def rehearse(sentinel, responder, arguments, out=print, sleep=None, rules=None, 
     if room is not None:
         raise Failed(
             f"The {responder} rehearsal rule has raised too many alerts in the last {REHEARSAL_HOURS} hours for another rehearsal: "
-            f"it stops at {REHEARSAL_LIMIT}, so that a rule left on cannot flood the ticket system, and a rehearsal needs two. "
+            f"it raises no more once it counts {REHEARSAL_LIMIT}, so that a rule left on cannot flood the ticket system, and a rehearsal needs two. "
             f"It has room again at {room.strftime('%H:%M')} UTC."
         )
     earlier = sentinel.incidents_of_rule(rule["id"], utc(seconds_ago=REHEARSAL_GROUPING_HOURS * 3600), open_only=True)
@@ -1149,24 +1181,39 @@ def rehearse(sentinel, responder, arguments, out=print, sleep=None, rules=None, 
     sentinel.switch_rule(rule, True)
     out(f"Turned on the rule \"{rule['properties']['displayName']}\". Waiting for its incident: a rule's first alert can take ten minutes...")
     incident = None
+    set_aside = ""
     try:
         incident = wait_for(
             lambda: (sentinel.incidents_of_rule(rule["id"], since) or [None])[0], minutes,
             f"the {responder} rehearsal rule to raise an incident", sleep=sleep,
         )
         number = incident["properties"].get("incidentNumber")
-        out(f"Incident {number}: {incident['properties'].get('title')}")
-        ticket = follow_open(sentinel, incident, minutes, out, sleep)
-        check_alone(sentinel, incident, rule, responder)
-        check_route(sentinel, incident, responder)
-        if REHEARSAL_LABEL not in labels_of(sentinel.read_incident(incident)):
-            raise Failed(f"Incident {number} went to responder-{responder} but does not carry the tag {REHEARSAL_LABEL}, which the same automation rule adds.")
-        out(f"It went to responder-{responder}.")
+        ticket = arrived(sentinel, incident, rule, responder, minutes, out, sleep)
         joined = ""
         if not arguments.one_alert:
             before = {run["id"] for run in sentinel.runs(incident["name"])}
             out("Waiting for the rule's next alert to join the incident (the rule runs every five minutes)...")
-            wait_for(lambda: alerts_on(sentinel, incident, 2), minutes, f"a second alert to join incident {number}", sleep=sleep)
+            first = incident
+            incident = wait_for(
+                lambda: first if alerts_on(sentinel, first, 2) else taken_over(sentinel, first, rule, since),
+                minutes, f"a second alert to join incident {number}", sleep=sleep,
+            )
+            if incident["name"] != first["name"]:
+                number = incident["properties"].get("incidentNumber")
+                first_number = first["properties"].get("incidentNumber")
+                out(
+                    f"Microsoft Sentinel made incident {first_number}, and Microsoft Defender opened incident {number} for the rule's next alert. "
+                    "The workspace was connected to the Defender portal between the two, and Defender adds nothing to an incident it did not make. "
+                    f"Closing incident {first_number} and carrying on with incident {number}."
+                )
+                aside = argparse.Namespace(classification="BenignPositive", reason=None, comment="Closed by the rehearsal: Microsoft Defender opened another incident for the rule's next alert.")
+                follow_close(sentinel, first, do_close(sentinel, first, aside, out), minutes, out, sleep)
+                set_aside = f"; incident {first_number}, which Microsoft Sentinel made before the workspace was in the Defender portal, was closed with its ticket"
+                ticket = arrived(sentinel, incident, rule, responder, minutes, out, sleep)
+                before = {run["id"] for run in sentinel.runs(incident["name"])}
+                have = alerts_on(sentinel, incident, 0) or 0
+                out(f"Waiting for the rule's next alert to join incident {number}...")
+                wait_for(lambda: alerts_on(sentinel, incident, have + 1), minutes, f"another alert to join incident {number}", sleep=sleep)
             check_alone(sentinel, incident, rule, responder)
             out("A second alert joined. Waiting for the ticket to be told of it...")
             wait_for(lambda: told(sentinel, incident, before, "of the second alert"), minutes, f"ticket {ticket['number']} to be told of the second alert", sleep=sleep)
@@ -1179,7 +1226,7 @@ def rehearse(sentinel, responder, arguments, out=print, sleep=None, rules=None, 
         raise Failed(f"The rehearsal went as it should, but its rule could not be turned off.{still_on}")
     if arguments.keep_open:
         out(f"Incident {number} and ticket {ticket['number']} are left open, as asked. Close the incident before the next rehearsal.")
-        return f"incident {number} went to responder-{responder} and opened ticket {ticket['number']}{joined}; both are left open"
+        return f"incident {number} went to responder-{responder} and opened ticket {ticket['number']}{joined}; both are left open{set_aside}"
     close = argparse.Namespace(classification="BenignPositive", reason=None, comment="Closed by the rehearsal: every value in this incident was made up.")
     before = do_close(sentinel, incident, close, out)
     follow_close(sentinel, incident, before, minutes, out, sleep)
@@ -1189,7 +1236,7 @@ def rehearse(sentinel, responder, arguments, out=print, sleep=None, rules=None, 
     wrong = sorted({row.get("Responder") for row in rows if row.get("Stage") == "opened" and row.get("Responder") != responder})
     if wrong:
         raise Failed(f"Incident {number}'s opened row names the responder {wrong[0]}, not {responder}.")
-    return f"incident {number} went to responder-{responder}, opened ticket {ticket['number']}{joined} and closed it"
+    return f"incident {number} went to responder-{responder}, opened ticket {ticket['number']}{joined} and closed it{set_aside}"
 
 
 def switch_off(sentinel, rule, out=print):

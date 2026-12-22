@@ -5,8 +5,10 @@
 // documentation. Nothing here reads a table of the product's.
 //
 // The rule is created turned off. `just rehearse default` turns it on, follows its incident to a
-// ticket, and turns it off again. It also limits itself: once it has raised four alerts in two
-// hours it raises no more, so one left on by mistake cannot flood the ticket system.
+// ticket, and turns it off again. It also limits itself: once it counts four of its alerts in two
+// hours it raises no more, so one left on by mistake cannot flood the ticket system. The count is
+// one run behind, because Sentinel runs a rule on data that ends five minutes before the run, so
+// a rule left on raises five alerts and then stops.
 let raised = toscalar(
     union isfuzzy=true
         (SecurityAlert
