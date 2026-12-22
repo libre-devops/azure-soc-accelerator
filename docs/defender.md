@@ -11,6 +11,37 @@ The [SOAR module's README](../modules/soar/README.md#defender-portal-and-cases)
 covers how incidents behave once a workspace is in the Defender portal: late updates, missing
 descriptions, merged incidents, new ids at onboarding, and what never becomes a ticket.
 
+## Primary workspace
+
+A tenant has one primary workspace in the Defender portal. Every other connected workspace is
+secondary. Microsoft sends Defender XDR incidents and alerts to the primary workspace only, so a
+SOAR deployed to a secondary workspace receives none of them. Its automation rules still run for
+the incidents that workspace's own analytics rules raise.
+
+| Question | What Microsoft's documentation says |
+| --- | --- |
+| Which workspace is primary | The only workspace, if the tenant has one when Microsoft Sentinel is onboarded to the Defender portal. Otherwise the one selected at onboarding. |
+| Where to check or change it | In the Defender portal: System, Settings, Microsoft Sentinel, Workspaces. Select the workspace, then "Set as primary". |
+| Who can change it | Security Administrator in Microsoft Entra ID, with either Owner of the subscription, or User Access Administrator and Microsoft Sentinel Contributor. |
+| What a change does | The Defender XDR connector is connected to the new primary workspace and disconnected from the old one. |
+| Which role a new workspace gets when the tenant already has a connected workspace | Not stated. Check after the first apply. |
+
+Check this before testing with alerts from a Defender product. A workspace that is not the primary
+shows no error: the incidents do not arrive.
+
+Microsoft's documentation does not say what happens when the primary workspace is deleted. A
+moderator's answer on Microsoft Q&A,
+[Unable to connect Microsoft Sentinel workspace to Defender portal as Primary workspace](https://learn.microsoft.com/en-in/answers/questions/5894185/unable-to-connect-microsoft-sentinel-workspace-to),
+reports that the Defender portal can keep a reference to a workspace that was deleted or recreated,
+that the reference stops a new workspace from connecting, and that no documented command clears it.
+This repository's environment has not tested what `just destroy` leaves behind when the workspace
+is the primary.
+
+Microsoft's documentation:
+[multiple workspaces in the Defender portal](https://learn.microsoft.com/en-us/azure/sentinel/workspaces-defender-portal)
+and
+[connect Microsoft Sentinel to the Defender portal](https://learn.microsoft.com/en-us/unified-secops/microsoft-sentinel-onboard).
+
 ## Role assignments
 
 | Service principal | Application id | Role | Scope | Why |
