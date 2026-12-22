@@ -125,3 +125,6 @@ just workspace=prd destroy urbac-prerequisites
 This removes the identity, its federated credential, its Graph permissions and any state roles. The
 unified RBAC roles the stack created remain until the stack is destroyed. Once the identity is gone,
 they can be changed only by a person in the portal.
+
+The destroy takes about eight minutes with the state roles, against about three for the apply. Most
+of that time is Azure removing the custom role.

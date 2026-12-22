@@ -10,8 +10,9 @@ The stack is independent. It has no dependency on the other stacks and they have
 `all` does not include it. Plan, apply and destroy it by name. From GitHub, only `urbac.yml` runs
 it.
 
-It has not yet been applied to a real tenant. Everything below has been planned against mocked
-providers and tested offline. The first real run is the procedure in
+The stack has not yet been applied to a real tenant. Everything below has been planned against
+mocked providers and tested offline. Its [prerequisites](prerequisites/README.md) have been applied
+to a tenant and destroyed again. The first real run is the procedure in
 [First run in a tenant](#first-run-in-a-tenant).
 
 ![Libre DevOps - Defender Unified RBAC Diagram](docs/diagrams/export/urbac-Overview.svg)
