@@ -3131,6 +3131,125 @@ PROBE = {
 }
 
 
+# What a deployment's Logic Apps were really called with -------------------------------------------
+#
+# The payloads in tests/definitions/payloads were saved from the run history of a deployment whose
+# workspace is in the Microsoft Defender portal: what Microsoft Sentinel sent the dispatcher for an
+# incident a scheduled rule raised, what the dispatcher handed a responder and sync, and what an
+# action group sent intake for an alert that fired. Every id, name and address of that deployment
+# is replaced; the shapes and every other value are as they came.
+#
+# The stand-ins above were written from Microsoft's documents, and real payloads differed from
+# them more than once: the Defender portal's link is documented and never sent, and a mail
+# message's unknown sender is an empty string, not a missing one. These scenarios hold the real
+# shapes in place, so a change that only suits the stand-ins fails here.
+PAYLOADS = pathlib.Path(__file__).resolve().parent / "payloads"
+
+
+def sent(name):
+    return json.loads((PAYLOADS / f"{name}.json").read_text(encoding="utf-8"))
+
+
+def in_defender(number):
+    return f"https://security.microsoft.com/incident2/{number}/overview?tid={TENANT}"
+
+
+def rehearsal_alert(responder, about):
+    return f"Rehearsal ({responder}): a made-up alert about {about} (Azure Sentinel, Low, 2026-12-22T03:02:23Z)"
+
+
+scenario("as sent: an incident a rule raised, tagged for a responder by the rule before this one, is claimed and routed by its tag", "dispatcher", sent("dispatcher-created"),
+    {"HTTP_-_Read_ledger_row": rows(), "HTTP_-_Claim_incident": ok(204), "HTTP_-_Confirm_claim": OURS, "Workflow_-_Responder_xdr": ok(202, {}), "HTTP_-_Record_dispatch": ok(204)}, "Succeeded", [
+    ("decision", lambda run: same(run.gave("Compose_-_Decision_code"), "open")),
+    ("the payload carries the tag an earlier automation rule added", lambda run: same(run.gave("Compose_-_Responder"), "xdr")),
+    ("the Defender incident number is kept on the ledger", lambda run: same(run.body("HTTP_-_Claim_incident")["ProviderIncidentId"], "296")),
+])
+
+scenario("as sent: the email responder's ticket, for a message whose sender Sentinel sent as an empty string", "responder-email", sent("responder-email"), RAISED, "Succeeded", [
+    ("title", lambda run: same(run.gave("Compose_-_Ticket")["title"], "Incident 297: Rehearsal (email): a made-up alert about rehearsal.user@example.com")),
+    ("the link is built, since the payload has none", lambda run: same(run.gave("Compose_-_Ticket")["sourceUrl"], in_defender(297))),
+    ("sections", lambda run: same(sections(run), [
+        ("Mail messages", ["From an unknown sender to rehearsal.user@example.com | Rehearsal message: made up, nothing was sent"]),
+        ("Mailboxes", ["rehearsal.user@example.com"]),
+        ("URLs (made safe)", ["hxxps://rehearsal[.]example[.]com/sign-in"]),
+        ("Alerts", [rehearsal_alert("email", "rehearsal.user@example.com"), f"In the Microsoft Defender portal: {in_defender(297)}"]),
+    ])),
+])
+
+scenario("as sent: the endpoint responder's ticket", "responder-endpoint", sent("responder-endpoint"), RAISED, "Succeeded", [
+    ("sections", lambda run: same(sections(run), [
+        ("Devices", ["rehearsal-host-01 | rehearsal-host-01.example.com"]),
+        ("Accounts", ["rehearsal.user | rehearsal.user@example.com | object id 00000000-0000-0000-0000-000000000001"]),
+        ("Files", ["rehearsal-sample.exe | C:\\Rehearsal"]),
+        ("File hashes", ["SHA256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"]),
+        ("Processes", ["rehearsal-sample.exe --made-up"]),
+        ("Alerts", [rehearsal_alert("endpoint", "rehearsal-host-01"), f"In the Microsoft Defender portal: {in_defender(298)}"]),
+    ])),
+])
+
+scenario("as sent: the purview responder's ticket is confidential, and every address in it is made safe", "responder-purview", sent("responder-purview"), RAISED, "Succeeded", [
+    ("title", lambda run: same(run.gave("Compose_-_Ticket")["title"], "Confidential: Incident 299: Rehearsal (purview): a made-up alert about rehearsal.user")),
+    ("row", lambda run: same(run.body("HTTP_-_Record_opened")[0]["Confidential"], True)),
+    ("headings", lambda run: same(headings(run), ["Handling", "Subject accounts", "Files", "Mail messages", "Mailboxes", "URLs (made safe)", "Devices", "Cloud applications", "Alert links", "Triage", "Alerts"])),
+    ("mail", lambda run: same((section(run, "Mail messages"), section(run, "Mailboxes")),
+        (["From an unknown sender to rehearsal[.]user[@]example[.]com | Rehearsal message: made up, nothing was sent"], ["rehearsal[.]user[@]example[.]com"]))),
+    ("the alert's own link came with it", lambda run: starts(section(run, "Alert links")[0], "Rehearsal (purview): a made-up alert about rehearsal.user: https://security.microsoft.com/alerts/sn")),
+])
+
+# The keys the xdr responder leaves on the ledger for that payload, which sync reads later.
+XDR_ALERT = "aaaaaaaa-0000-0000-0000-000000000007"
+XDR_ENTITIES = ["dnsresolution:rehearsal.example.com", "url:https://rehearsal.example.com/sign-in", "host:rehearsal-host-01.example.com", "account:rehearsal.user@example.com",
+                "filehash:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "ip:203.0.113.10", "file:c:/rehearsal|rehearsal-sample.exe"]
+XDR_LEDGER = {**LEDGER, "SyncedSeverity": "Low", "SyncedAlertCount": "1", "SyncedAlertIds": json.dumps([XDR_ALERT]), "SyncedEntityKeys": json.dumps(XDR_ENTITIES)}
+
+scenario("as sent: the xdr responder's ticket names the Defender incident, links to it, and keys each alert and entity", "responder-xdr", sent("responder-xdr"), RAISED, "Succeeded", [
+    ("the Defender part comes first", lambda run: same(sections(run)[0], ("Microsoft Defender XDR incident", ["Incident id: 296", f"Link: {in_defender(296)}"]))),
+    ("link", lambda run: same(run.gave("Compose_-_Ticket")["sourceUrl"], in_defender(296))),
+    ("the ledger keeps a key for the alert and for each of the seven entities", lambda run: same(told(run, "HTTP_-_Record_ticket_on_ledger"), ([XDR_ALERT], XDR_ENTITIES))),
+])
+
+scenario("as sent: a second alert joins by the rule's own grouping, and the dispatcher hands the incident to sync", "dispatcher", sent("dispatcher-alert-added"),
+    {"HTTP_-_Read_ledger_row": rows(row(**XDR_LEDGER, Responder="xdr")), "Workflow_-_Sync": ok(202, {}), "HTTP_-_Record_sync_dispatch": ok(204)}, "Succeeded", [
+    ("rows", lambda run: same([(r["Stage"], r["Decision"], r["Responder"], r["ProviderIncidentId"]) for r in run.body("HTTP_-_Record_sync_dispatch")],
+        [("received", "sync", "", "296"), ("dispatched", "sync", "sync", "296")])),
+    ("sync is handed the incident as it now is, with both alerts", lambda run: same(len(run.body("Workflow_-_Sync")["incident"]["properties"]["alerts"]), 2)),
+])
+
+scenario("as sent: the second alert is named once, and the entities it repeats are the ones the ticket was told of, so none is named again", "sync", sent("sync-alert-added"),
+    {"HTTP_-_Read_ledger_row": rows(row(**XDR_LEDGER)), **TOLD}, "Succeeded", [
+    ("note", lambda run: same(run.gave("Compose_-_Request")["note"].split("\n"),
+        ["The incident changed.", "- Alerts: 1 to 2", "- New alert: Rehearsal (xdr): a made-up alert about rehearsal-host-01 (Azure Sentinel, Low)"])),
+    ("row", lambda run: same((run.body("HTTP_-_Record_synced")[0]["Stage"], run.body("HTTP_-_Record_synced")[0]["Detail"]), ("noted", "Alerts: 1 to 2; New alerts: 1, new entities: 0"))),
+    ("the ledger keeps both alerts' keys, and the same seven entity keys", lambda run: same((len(told(run, "HTTP_-_Record_sync_on_ledger")[0]), sorted(told(run, "HTTP_-_Record_sync_on_ledger")[1])), (2, sorted(XDR_ENTITIES)))),
+])
+
+scenario("as sent: a close by a person is handed to sync, like any other change to an incident with a ticket", "dispatcher", sent("dispatcher-closed"),
+    {"HTTP_-_Read_ledger_row": rows(row(**{**XDR_LEDGER, "SyncedAlertCount": "2"}, Responder="xdr")), "Workflow_-_Sync": ok(202, {}), "HTTP_-_Record_sync_dispatch": ok(204)}, "Succeeded", [
+    ("rows", lambda run: same([(r["Stage"], r["Decision"], r["Status"]) for r in run.body("HTTP_-_Record_sync_dispatch")], [("received", "sync", "Closed"), ("dispatched", "sync", "Closed")])),
+])
+
+scenario("as sent: the incident is closed, and the ticket is closed with how it was classified", "sync", sent("sync-closed"),
+    {"HTTP_-_Read_ledger_row": rows(row(**{**XDR_LEDGER, "SyncedAlertCount": "2"})), **TOLD_CLOSED}, "Succeeded", [
+    ("request", lambda run: same((run.gave("Compose_-_Request")["operation"], run.gave("Compose_-_Request")["resolution"]),
+        ("close", "The incident was closed. Classification: BenignPositive. Reason: SuspiciousButExpected. Comment: Closed by the rehearsal: every value in this incident was made up."))),
+    ("row", lambda run: same(run.body("HTTP_-_Record_synced")[0]["Stage"], "closed")),
+])
+
+scenario("as sent: an alert from a rule split by Logic App raises a ticket that names the Logic App", "intake", sent("intake-alert-fired"), OPENED, "Succeeded", [
+    ("ticket", lambda run: same({key: run.body("Workflow_-_Open_alert_ticket_servicenow")["ticket"][key] for key in ("title", "severity")},
+        {"title": "Azure Monitor alert: A Logic App run failed (Workflow: logic-ldo-uks-dev-watch)", "severity": "Medium"})),
+    ("the correlation id is the alert's own id", lambda run: same(run.body("Workflow_-_Open_alert_ticket_servicenow")["correlationId"], "alert-aaaaaaaa-0000-0000-0000-000000000050")),
+    ("the dimension is a fact, after the rule's name", lambda run: same([fact["name"] for fact in run.body("Workflow_-_Open_alert_ticket_servicenow")["ticket"]["facts"]][:2], ["Alert rule", "Workflow"])),
+    ("the link is the one to the alert's own results", lambda run: holds(run.body("Workflow_-_Open_alert_ticket_servicenow")["ticket"]["sourceUrl"], "linkToFilteredSearchResultsUI")),
+])
+
+scenario("as sent: the action group's test alert raises a ticket", "intake", sent("intake-test-alert-fired"), OPENED, "Succeeded", [
+    ("ticket", lambda run: same({key: run.body("Workflow_-_Open_alert_ticket_servicenow")["ticket"][key] for key in ("title", "severity")},
+        {"title": "Azure Monitor alert: test-logAlertRule-v2 (Computer: test-computer)", "severity": "Informational"})),
+    ("the correlation id", lambda run: same(run.body("Workflow_-_Open_alert_ticket_servicenow")["correlationId"], "alert-12345678-1234-1234-1234-1234567890ab")),
+])
+
+
 def evaluate(ldo_go, work, definition, trigger, parameters, mocks):
     """Run one definition offline. Gives the steps it took and the last line it said."""
     command = [ldo_go, "logicapp", "eval", str(definition), "--now", NOW, "-o", "json"]

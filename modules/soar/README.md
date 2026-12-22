@@ -951,7 +951,13 @@ just test-app    # the Jira app's own tests
 - `tests/definitions/scenarios.py` runs each rendered definition against a made-up incident with
   every call mocked, and asserts the path taken and what was sent: a claim that is refused, a
   responder that is overtaken, a ticket system that says no, a ledger that cannot be read, an alert
-  that resolves, a destination that is not set up.
+  that resolves, a destination that is not set up. The scenarios named "as sent" run what a
+  deployment's Logic Apps were really called with, kept in `tests/definitions/payloads`: what
+  Microsoft Sentinel sent for an incident a scheduled rule raised, what the dispatcher handed a
+  responder and sync, and what an action group sent for an alert. Every id, name and address of
+  that deployment is replaced, and the shapes are as they came. A made-up incident only proves
+  what its author expected to be sent, and these have differed: before changing how a payload is
+  read, run them, and add a payload here when a deployment sends something new.
 - `tests/plan.tftest.hcl` plans the module from nothing and checks what it would create, with
   ServiceNow, with Jira and with both, and that settings which could not work are refused before
   anything is created. Each SOAR stack has tests of its own, that it finds the platform by name and

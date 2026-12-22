@@ -1,0 +1,259 @@
+{
+  "correlationId": "aaaaaaaa-0000-0000-0000-000000000004",
+  "decision": "sync",
+  "incident": {
+    "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-dev-001/providers/Microsoft.OperationalInsights/workspaces/log-ldo-uks-dev-001/providers/Microsoft.SecurityInsights/Incidents/aaaaaaaa-0000-0000-0000-000000000004",
+    "name": "aaaaaaaa-0000-0000-0000-000000000004",
+    "etag": "\"aaaaaaaa-0000-0000-0000-000000000011\"",
+    "type": "Microsoft.SecurityInsights/Incidents",
+    "properties": {
+      "title": "Rehearsal (xdr): a made-up alert about rehearsal-host-01",
+      "description": "A rehearsal of the xdr responder. Every value is made up and nothing happened: rehearsal-host-01 is not real.",
+      "severity": "Low",
+      "status": "New",
+      "owner": {
+        "objectId": null,
+        "email": null,
+        "assignedTo": null,
+        "userPrincipalName": null
+      },
+      "labels": [
+        {
+          "labelName": "rehearsal",
+          "labelType": "User"
+        },
+        {
+          "labelName": "route:xdr",
+          "labelType": "User"
+        }
+      ],
+      "firstActivityTimeUtc": "2026-12-22T00:57:06Z",
+      "lastActivityTimeUtc": "2026-12-22T03:02:06Z",
+      "lastModifiedTimeUtc": "2026-12-22T03:07:26.4858521Z",
+      "createdTimeUtc": "2026-12-22T03:02:22.6766667Z",
+      "incidentNumber": 23,
+      "additionalData": {
+        "alertsCount": 2,
+        "bookmarksCount": 0,
+        "commentsCount": 1,
+        "alertProductNames": [
+          "Azure Sentinel"
+        ],
+        "tactics": [],
+        "techniques": []
+      },
+      "relatedAnalyticRuleIds": [
+        "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-dev-001/providers/Microsoft.OperationalInsights/workspaces/log-ldo-uks-dev-001/providers/Microsoft.SecurityInsights/alertRules/aaaaaaaa-0000-0000-0000-000000000006"
+      ],
+      "incidentUrl": "https://portal.azure.com/#asset/Microsoft_Azure_Security_Insights/Incident/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-dev-001/providers/Microsoft.OperationalInsights/workspaces/log-ldo-uks-dev-001/providers/Microsoft.SecurityInsights/Incidents/aaaaaaaa-0000-0000-0000-000000000004",
+      "providerName": "Microsoft XDR",
+      "providerIncidentId": "296",
+      "alerts": [
+        {
+          "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-dev-001/providers/Microsoft.OperationalInsights/workspaces/log-ldo-uks-dev-001/providers/Microsoft.SecurityInsights/Entities/aaaaaaaa-0000-0000-0000-000000000007",
+          "name": "aaaaaaaa-0000-0000-0000-000000000007",
+          "type": "Microsoft.SecurityInsights/Entities",
+          "kind": "SecurityAlert",
+          "properties": {
+            "systemAlertId": "aaaaaaaa-0000-0000-0000-000000000007",
+            "tactics": [],
+            "alertDisplayName": "Rehearsal (xdr): a made-up alert about rehearsal-host-01",
+            "description": "A rehearsal of the xdr responder. Every value is made up and nothing happened: rehearsal-host-01 is not real.",
+            "confidenceLevel": "Unknown",
+            "severity": "Low",
+            "vendorName": "Microsoft",
+            "productName": "Azure Sentinel",
+            "productComponentName": "Scheduled Alerts",
+            "alertType": "aaaaaaaa-0000-0000-0000-000000000003_aaaaaaaa-0000-0000-0000-000000000006",
+            "processingEndTime": "2026-12-22T03:02:08.6811248Z",
+            "status": "New",
+            "endTimeUtc": "2026-12-22T02:57:06.5114323Z",
+            "startTimeUtc": "2026-12-22T00:57:06.5114323Z",
+            "timeGenerated": "2026-12-22T03:02:10.9407801Z",
+            "providerAlertId": "aaaaaaaa-0000-0000-0000-000000000008",
+            "resourceIdentifiers": [
+              {
+                "type": "LogAnalytics",
+                "workspaceId": "aaaaaaaa-0000-0000-0000-000000000003"
+              }
+            ],
+            "additionalData": {
+              "ProcessedBySentinel": "True",
+              "Alert generation status": "Full alert created",
+              "AutomationEntityCount": "7",
+              "Query Period": "02:00:00",
+              "Trigger Operator": "GreaterThan",
+              "Trigger Threshold": "0",
+              "Correlation Id": "aaaaaaaa-0000-0000-0000-000000000009",
+              "Search Query Results Overall Count": "1",
+              "Data Sources": "[\"log-ldo-uks-dev-001\"]",
+              "Query": "// The query_now parameter represents the time (in UTC) at which the scheduled analytics rule ran to produce this alert.\nset query_now = datetime(2026-12-22T02:57:06.5114323Z);\n// Rehearsal for the xdr responder: one made-up alert carrying the kinds of entity a Microsoft\n// Defender XDR incident carries across products (an account, a device, an address, a link, a\n// file, its hash and a domain), so the SOAR can be run end to end for it without the product.\n// Every value is invented: the names are under example.com, which is kept for examples, and the\n// hash is that of an empty file. Nothing here reads a table of the product's.\n//\n// The rule is created turned off. `just rehearse xdr` turns it on, follows its incident to a\n// ticket, and turns it off again. It also limits itself: once it has raised four alerts in two\n// hours it raises no more, so one left on by mistake cannot flood the ticket system.\nlet raised = toscalar(\n    union isfuzzy=true\n        (SecurityAlert\n        | where TimeGenerated > ago(2h)\n        | where AlertName startswith \"Rehearsal (xdr)\"\n        | summarize Alerts = dcount(SystemAlertId)),\n        (datatable(Alerts: long) [0])\n    | summarize max(Alerts));\ndatatable(\n    AccountName: string, UpnSuffix: string, AccountObjectId: string,\n    HostName: string, DnsDomain: string,\n    IpAddress: string,\n    Url: string,\n    FileName: string, FileDirectory: string,\n    HashAlgorithm: string, HashValue: string,\n    DomainName: string\n)\n[\n    \"rehearsal.user\", \"example.com\", \"00000000-0000-0000-0000-000000000001\",\n    \"rehearsal-host-01\", \"example.com\",\n    \"203.0.113.10\",\n    \"https://rehearsal.example.com/sign-in\",\n    \"rehearsal-sample.exe\", @\"C:\\Rehearsal\",\n    \"SHA256\", \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\n    \"rehearsal.example.com\"\n]\n| where raised < 4",
+              "Query Start Time UTC": "2026-12-22T00:57:06Z",
+              "Query End Time UTC": "2026-12-22T02:57:07Z",
+              "Analytic Rule Ids": "[\"aaaaaaaa-0000-0000-0000-000000000006\"]",
+              "Event Grouping": "SingleAlert",
+              "Analytic Rule Name": "Rehearsal: the xdr responder"
+            },
+            "friendlyName": "Rehearsal (xdr): a made-up alert about rehearsal-host-01"
+          }
+        },
+        {
+          "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-dev-001/providers/Microsoft.OperationalInsights/workspaces/log-ldo-uks-dev-001/providers/Microsoft.SecurityInsights/Entities/aaaaaaaa-0000-0000-0000-000000000012",
+          "name": "aaaaaaaa-0000-0000-0000-000000000012",
+          "type": "Microsoft.SecurityInsights/Entities",
+          "kind": "SecurityAlert",
+          "properties": {
+            "systemAlertId": "aaaaaaaa-0000-0000-0000-000000000012",
+            "tactics": [],
+            "alertDisplayName": "Rehearsal (xdr): a made-up alert about rehearsal-host-01",
+            "description": "A rehearsal of the xdr responder. Every value is made up and nothing happened: rehearsal-host-01 is not real.",
+            "confidenceLevel": "Unknown",
+            "severity": "Low",
+            "vendorName": "Microsoft",
+            "productName": "Azure Sentinel",
+            "productComponentName": "Scheduled Alerts",
+            "alertType": "aaaaaaaa-0000-0000-0000-000000000003_aaaaaaaa-0000-0000-0000-000000000006",
+            "processingEndTime": "2026-12-22T03:07:07.2163992Z",
+            "status": "New",
+            "endTimeUtc": "2026-12-22T03:02:06.5114323Z",
+            "startTimeUtc": "2026-12-22T01:02:06.5114323Z",
+            "timeGenerated": "2026-12-22T03:07:09.8847972Z",
+            "providerAlertId": "aaaaaaaa-0000-0000-0000-000000000013",
+            "resourceIdentifiers": [
+              {
+                "type": "LogAnalytics",
+                "workspaceId": "aaaaaaaa-0000-0000-0000-000000000003"
+              }
+            ],
+            "additionalData": {
+              "ProcessedBySentinel": "True",
+              "Alert generation status": "Full alert created",
+              "AutomationEntityCount": "7",
+              "Search Query Results Overall Count": "1",
+              "Data Sources": "[\"log-ldo-uks-dev-001\"]",
+              "Query": "// The query_now parameter represents the time (in UTC) at which the scheduled analytics rule ran to produce this alert.\nset query_now = datetime(2026-12-22T03:02:06.5114323Z);\n// Rehearsal for the xdr responder: one made-up alert carrying the kinds of entity a Microsoft\n// Defender XDR incident carries across products (an account, a device, an address, a link, a\n// file, its hash and a domain), so the SOAR can be run end to end for it without the product.\n// Every value is invented: the names are under example.com, which is kept for examples, and the\n// hash is that of an empty file. Nothing here reads a table of the product's.\n//\n// The rule is created turned off. `just rehearse xdr` turns it on, follows its incident to a\n// ticket, and turns it off again. It also limits itself: once it has raised four alerts in two\n// hours it raises no more, so one left on by mistake cannot flood the ticket system.\nlet raised = toscalar(\n    union isfuzzy=true\n        (SecurityAlert\n        | where TimeGenerated > ago(2h)\n        | where AlertName startswith \"Rehearsal (xdr)\"\n        | summarize Alerts = dcount(SystemAlertId)),\n        (datatable(Alerts: long) [0])\n    | summarize max(Alerts));\ndatatable(\n    AccountName: string, UpnSuffix: string, AccountObjectId: string,\n    HostName: string, DnsDomain: string,\n    IpAddress: string,\n    Url: string,\n    FileName: string, FileDirectory: string,\n    HashAlgorithm: string, HashValue: string,\n    DomainName: string\n)\n[\n    \"rehearsal.user\", \"example.com\", \"00000000-0000-0000-0000-000000000001\",\n    \"rehearsal-host-01\", \"example.com\",\n    \"203.0.113.10\",\n    \"https://rehearsal.example.com/sign-in\",\n    \"rehearsal-sample.exe\", @\"C:\\Rehearsal\",\n    \"SHA256\", \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\n    \"rehearsal.example.com\"\n]\n| where raised < 4",
+              "Query Start Time UTC": "2026-12-22T01:02:06Z",
+              "Query End Time UTC": "2026-12-22T03:02:07Z",
+              "Analytic Rule Ids": "[\"aaaaaaaa-0000-0000-0000-000000000006\"]",
+              "Event Grouping": "SingleAlert",
+              "Analytic Rule Name": "Rehearsal: the xdr responder",
+              "Query Period": "02:00:00",
+              "Trigger Operator": "GreaterThan",
+              "Trigger Threshold": "0",
+              "Correlation Id": "aaaaaaaa-0000-0000-0000-000000000014"
+            },
+            "friendlyName": "Rehearsal (xdr): a made-up alert about rehearsal-host-01"
+          }
+        }
+      ],
+      "bookmarks": [],
+      "relatedEntities": [
+        {
+          "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-dev-001/providers/Microsoft.OperationalInsights/workspaces/log-ldo-uks-dev-001/providers/Microsoft.SecurityInsights/Entities/aaaaaaaa-0000-0000-0000-000000000015",
+          "name": "aaaaaaaa-0000-0000-0000-000000000015",
+          "type": "Microsoft.SecurityInsights/Entities",
+          "kind": "Url",
+          "properties": {
+            "url": "https://rehearsal.example.com/sign-in",
+            "additionalData": {
+              "DetonationVerdict": "GOOD",
+              "DetonationFinalUrl": "https://rehearsal.example.com/sign-in"
+            },
+            "friendlyName": "https://rehearsal.example.com/sign-in"
+          }
+        },
+        {
+          "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-dev-001/providers/Microsoft.OperationalInsights/workspaces/log-ldo-uks-dev-001/providers/Microsoft.SecurityInsights/Entities/aaaaaaaa-0000-0000-0000-000000000016",
+          "name": "aaaaaaaa-0000-0000-0000-000000000016",
+          "type": "Microsoft.SecurityInsights/Entities",
+          "kind": "Account",
+          "properties": {
+            "accountName": "rehearsal.user",
+            "upnSuffix": "example.com",
+            "aadUserId": "00000000-0000-0000-0000-000000000001",
+            "isDomainJoined": true,
+            "additionalData": {
+              "UserPrincipalName": "rehearsal.user@example.com",
+              "AccountName": "rehearsal.user"
+            },
+            "friendlyName": "rehearsal.user"
+          }
+        },
+        {
+          "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-dev-001/providers/Microsoft.OperationalInsights/workspaces/log-ldo-uks-dev-001/providers/Microsoft.SecurityInsights/Entities/aaaaaaaa-0000-0000-0000-000000000017",
+          "name": "aaaaaaaa-0000-0000-0000-000000000017",
+          "type": "Microsoft.SecurityInsights/Entities",
+          "kind": "Host",
+          "properties": {
+            "dnsDomain": "example.com",
+            "hostName": "rehearsal-host-01",
+            "friendlyName": "rehearsal-host-01"
+          }
+        },
+        {
+          "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-dev-001/providers/Microsoft.OperationalInsights/workspaces/log-ldo-uks-dev-001/providers/Microsoft.SecurityInsights/Entities/aaaaaaaa-0000-0000-0000-000000000018",
+          "name": "aaaaaaaa-0000-0000-0000-000000000018",
+          "type": "Microsoft.SecurityInsights/Entities",
+          "kind": "Ip",
+          "properties": {
+            "address": "203.0.113.10",
+            "friendlyName": "203.0.113.10"
+          }
+        },
+        {
+          "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-dev-001/providers/Microsoft.OperationalInsights/workspaces/log-ldo-uks-dev-001/providers/Microsoft.SecurityInsights/Entities/aaaaaaaa-0000-0000-0000-000000000019",
+          "name": "aaaaaaaa-0000-0000-0000-000000000019",
+          "type": "Microsoft.SecurityInsights/Entities",
+          "kind": "File",
+          "properties": {
+            "directory": "C:\\Rehearsal",
+            "fileName": "rehearsal-sample.exe",
+            "friendlyName": "rehearsal-sample.exe"
+          }
+        },
+        {
+          "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-dev-001/providers/Microsoft.OperationalInsights/workspaces/log-ldo-uks-dev-001/providers/Microsoft.SecurityInsights/Entities/aaaaaaaa-0000-0000-0000-000000000020",
+          "name": "aaaaaaaa-0000-0000-0000-000000000020",
+          "type": "Microsoft.SecurityInsights/Entities",
+          "kind": "FileHash",
+          "properties": {
+            "hashValue": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "algorithm": "SHA256",
+            "friendlyName": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855(SHA256)"
+          }
+        },
+        {
+          "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-dev-001/providers/Microsoft.OperationalInsights/workspaces/log-ldo-uks-dev-001/providers/Microsoft.SecurityInsights/Entities/aaaaaaaa-0000-0000-0000-000000000021",
+          "name": "aaaaaaaa-0000-0000-0000-000000000021",
+          "type": "Microsoft.SecurityInsights/Entities",
+          "kind": "DnsResolution",
+          "properties": {
+            "domainName": "rehearsal.example.com",
+            "friendlyName": "rehearsal.example.com"
+          }
+        }
+      ],
+      "comments": [
+        {
+          "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-dev-001/providers/Microsoft.OperationalInsights/workspaces/log-ldo-uks-dev-001/providers/Microsoft.SecurityInsights/Incidents/aaaaaaaa-0000-0000-0000-000000000004/Comments/aaaaaaaa-0000-0000-0000-000000000022",
+          "name": "aaaaaaaa-0000-0000-0000-000000000022",
+          "etag": "\"aaaaaaaa-0000-0000-0000-000000000023\"",
+          "type": "Microsoft.SecurityInsights/Incidents/Comments",
+          "properties": {
+            "message": "Ticket SIR0010073 (servicenow) holds this incident: https://example.service-now.com/nav_to.do?uri=%2Fsn_si_incident.do%3Fsys_id%3D9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b. Correlation id: aaaaaaaa-0000-0000-0000-000000000004.",
+            "createdTimeUtc": "2026-12-22T03:02:38.3033526Z",
+            "lastModifiedTimeUtc": "2026-12-22T03:02:38.3033526Z",
+            "author": {
+              "objectId": null,
+              "email": null,
+              "name": "Comment created from playbook - logic-ldo-uks-dev-responder-xdr",
+              "userPrincipalName": null
+            }
+          }
+        }
+      ]
+    }
+  },
+  "incidentArmId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-dev-001/providers/Microsoft.OperationalInsights/workspaces/log-ldo-uks-dev-001/providers/Microsoft.SecurityInsights/Incidents/aaaaaaaa-0000-0000-0000-000000000004",
+  "workspaceId": "aaaaaaaa-0000-0000-0000-000000000003"
+}

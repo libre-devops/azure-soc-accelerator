@@ -1,0 +1,163 @@
+{
+  "correlationId": "aaaaaaaa-0000-0000-0000-000000000027",
+  "decision": "open",
+  "incident": {
+    "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-dev-001/providers/Microsoft.OperationalInsights/workspaces/log-ldo-uks-dev-001/providers/Microsoft.SecurityInsights/Incidents/aaaaaaaa-0000-0000-0000-000000000027",
+    "name": "aaaaaaaa-0000-0000-0000-000000000027",
+    "etag": "\"aaaaaaaa-0000-0000-0000-000000000028\"",
+    "type": "Microsoft.SecurityInsights/Incidents",
+    "properties": {
+      "title": "Rehearsal (email): a made-up alert about rehearsal.user@example.com",
+      "description": "A rehearsal of the email responder. Every value is made up and nothing happened: rehearsal.user@example.com is not real.",
+      "severity": "Low",
+      "status": "New",
+      "owner": {
+        "objectId": null,
+        "email": null,
+        "assignedTo": null,
+        "userPrincipalName": null
+      },
+      "labels": [
+        {
+          "labelName": "rehearsal",
+          "labelType": "User"
+        },
+        {
+          "labelName": "route:email",
+          "labelType": "User"
+        }
+      ],
+      "firstActivityTimeUtc": "2026-12-22T00:57:06Z",
+      "lastActivityTimeUtc": "2026-12-22T02:57:06Z",
+      "lastModifiedTimeUtc": "2026-12-22T03:02:34.875319Z",
+      "createdTimeUtc": "2026-12-22T03:02:23.48Z",
+      "incidentNumber": 26,
+      "additionalData": {
+        "alertsCount": 1,
+        "bookmarksCount": 0,
+        "commentsCount": 0,
+        "alertProductNames": [
+          "Azure Sentinel"
+        ],
+        "tactics": [],
+        "techniques": []
+      },
+      "relatedAnalyticRuleIds": [
+        "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-dev-001/providers/Microsoft.OperationalInsights/workspaces/log-ldo-uks-dev-001/providers/Microsoft.SecurityInsights/alertRules/aaaaaaaa-0000-0000-0000-000000000029"
+      ],
+      "incidentUrl": "https://portal.azure.com/#asset/Microsoft_Azure_Security_Insights/Incident/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-dev-001/providers/Microsoft.OperationalInsights/workspaces/log-ldo-uks-dev-001/providers/Microsoft.SecurityInsights/Incidents/aaaaaaaa-0000-0000-0000-000000000027",
+      "providerName": "Microsoft XDR",
+      "providerIncidentId": "297",
+      "alerts": [
+        {
+          "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-dev-001/providers/Microsoft.OperationalInsights/workspaces/log-ldo-uks-dev-001/providers/Microsoft.SecurityInsights/Entities/",
+          "type": "Microsoft.SecurityInsights/Entities",
+          "kind": "SecurityAlert",
+          "properties": {
+            "systemAlertId": "aaaaaaaa-0000-0000-0000-000000000030",
+            "tactics": [],
+            "alertDisplayName": "Rehearsal (email): a made-up alert about rehearsal.user@example.com",
+            "description": "A rehearsal of the email responder. Every value is made up and nothing happened: rehearsal.user@example.com is not real.",
+            "confidenceLevel": "Unknown",
+            "severity": "Low",
+            "vendorName": "Microsoft",
+            "productName": "Azure Sentinel",
+            "productComponentName": "Scheduled Alerts",
+            "alertType": "aaaaaaaa-0000-0000-0000-000000000003_aaaaaaaa-0000-0000-0000-000000000029",
+            "processingEndTime": "2026-12-22T03:02:23Z",
+            "status": "New",
+            "endTimeUtc": "2026-12-22T02:57:06Z",
+            "startTimeUtc": "2026-12-22T00:57:06Z",
+            "timeGenerated": "2026-12-22T03:02:23Z",
+            "providerAlertId": "aaaaaaaa-0000-0000-0000-000000000031",
+            "alertLink": "https://security.microsoft.com/alerts/snaaaaaaaa-0000-0000-0000-000000000031?tid=00000000-0000-0000-0000-000000000000",
+            "resourceIdentifiers": [
+              {
+                "type": "LogAnalytics",
+                "workspaceId": "aaaaaaaa-0000-0000-0000-000000000003"
+              }
+            ],
+            "additionalData": {
+              "IncidentId": "297",
+              "OriginSource": "Microsoft 365 defender",
+              "Category": "SuspiciousActivity",
+              "DetectionSource": "scheduledAlerts",
+              "AssignedTo": null,
+              "Determination": null,
+              "Classification": null,
+              "ThreatName": null,
+              "ThreatFamilyName": null,
+              "DetectorId": "aaaaaaaa-0000-0000-0000-000000000003_8e9b7911-b0d6-5e78-9108-437",
+              "LastUpdated": "12/22/2026 03:02:23",
+              "Trigger Operator": "GreaterThan",
+              "Trigger Threshold": "0",
+              "Correlation Id": "aaaaaaaa-0000-0000-0000-000000000032",
+              "Search Query Results Overall Count": "1",
+              "Data Sources": "[\"log-ldo-uks-dev-001\"]",
+              "Analytic Rule Ids": "[\"aaaaaaaa-0000-0000-0000-000000000029\"]",
+              "Event Grouping": "SingleAlert",
+              "Analytic Rule Name": "Rehearsal: the email responder",
+              "ProcessedBySentinel": "True",
+              "Alert generation status": "Full alert created",
+              "Query": "// The query_now parameter represents the time (in UTC) at which the scheduled analytics rule ran to produce this alert.\nset query_now = datetime(2026-12-22T02:57:06.5312858Z);\n// Rehearsal for the email responder: one made-up alert carrying the kinds of entity a Microsoft\n// Defender for Office 365 alert carries (a message, the mailbox it reached and a link in it), so\n// the SOAR can be run end to end for it without the product. Every value is invented: the names\n// are under example.com, which is kept for examples, and no message was sent. Nothing here reads\n// a table of the product's.\n//\n// The rule is created turned off. `just rehearse email` turns it on, follows its incident to a\n// ticket, and turns it off again. It also limits itself: once it has raised four alerts in two\n// hours it raises no more, so one left on by mistake cannot flood the ticket system.\nlet raised = toscalar(\n    union isfuzzy=true\n        (SecurityAlert\n        | where TimeGenerated > ago(2h)\n        | where AlertName startswith \"Rehearsal (email)\"\n        | summarize Alerts = dcount(SystemAlertId)),\n        (datatable(Alerts: long) [0])\n    | summarize max(Alerts));\ndatatable(\n    NetworkMessageId: string, Recipient: string, Subject: string,\n    MailboxAddress: string,\n    Url: string\n)\n[\n    \"00000000-0000-0000-0000-000000000002\", \"rehearsal.user@example.com\", \"Rehearsal message: made up, nothing was sent\",\n    \"rehearsal.user@example.com\",\n    \"https://rehearsal.example.com/sign-in\"\n]\n| where raised < 4",
+              "Query Period": "02:00:00",
+              "Query Start Time UTC": "2026-12-22 00:57:06Z",
+              "Query End Time UTC": "2026-12-22 02:57:07Z"
+            },
+            "friendlyName": "Rehearsal (email): a made-up alert about rehearsal.user@example.com"
+          }
+        }
+      ],
+      "bookmarks": [],
+      "relatedEntities": [
+        {
+          "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-dev-001/providers/Microsoft.OperationalInsights/workspaces/log-ldo-uks-dev-001/providers/Microsoft.SecurityInsights/Entities/",
+          "type": "Microsoft.SecurityInsights/Entities",
+          "kind": "MailMessage",
+          "properties": {
+            "fileEntityIds": [],
+            "recipient": "rehearsal.user@example.com",
+            "p1Sender": "",
+            "p1SenderDisplayName": "",
+            "p1SenderDomain": "",
+            "p2Sender": "",
+            "p2SenderDisplayName": "",
+            "p2SenderDomain": "",
+            "networkMessageId": "00000000-0000-0000-0000-000000000002",
+            "subject": "Rehearsal message: made up, nothing was sent",
+            "antispamDirection": "Unknown",
+            "deliveryAction": "Unknown",
+            "friendlyName": "00000000-0000-0000-0000-000000000002"
+          }
+        },
+        {
+          "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-dev-001/providers/Microsoft.OperationalInsights/workspaces/log-ldo-uks-dev-001/providers/Microsoft.SecurityInsights/Entities/",
+          "type": "Microsoft.SecurityInsights/Entities",
+          "kind": "Url",
+          "properties": {
+            "url": "https://rehearsal.example.com/sign-in",
+            "additionalData": {
+              "ClickCount": 0
+            },
+            "friendlyName": "https://rehearsal.example.com/sign-in"
+          }
+        },
+        {
+          "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-dev-001/providers/Microsoft.OperationalInsights/workspaces/log-ldo-uks-dev-001/providers/Microsoft.SecurityInsights/Entities/",
+          "type": "Microsoft.SecurityInsights/Entities",
+          "kind": "Mailbox",
+          "properties": {
+            "mailboxPrimaryAddress": "rehearsal.user@example.com",
+            "upn": "",
+            "friendlyName": "rehearsal.user@example.com"
+          }
+        }
+      ],
+      "comments": []
+    }
+  },
+  "incidentArmId": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-dev-001/providers/Microsoft.OperationalInsights/workspaces/log-ldo-uks-dev-001/providers/Microsoft.SecurityInsights/Incidents/aaaaaaaa-0000-0000-0000-000000000027",
+  "ledgerEtag": "W/\"datetime'2026-12-22T03%3A02%3A37.4691013Z'\"",
+  "responder": "email",
+  "workspaceId": "aaaaaaaa-0000-0000-0000-000000000003"
+}
