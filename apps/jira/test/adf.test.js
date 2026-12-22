@@ -45,7 +45,7 @@ describe('the description', () => {
       'Two',
       'Nothing here',
       'Loose',
-      'Incident: ',
+      'Source: ',
       'https://security.microsoft.com/incident2/7001/overview',
     ]);
   });

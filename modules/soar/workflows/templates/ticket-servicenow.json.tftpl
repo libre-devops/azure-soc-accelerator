@@ -598,8 +598,8 @@
                     },
                     "Compose_-_Description": {
                       "type": "Compose",
-                      "description": "The ticket's description: the summary, the facts, the sections and a link back to the incident.",
-                      "inputs": "@concat(coalesce(triggerBody()?['ticket']?['summary'], ''), decodeUriComponent('%0A'), decodeUriComponent('%0A'), join(body('Select_-_Fact_lines'), decodeUriComponent('%0A')), decodeUriComponent('%0A'), decodeUriComponent('%0A'), join(body('Select_-_Section_blocks'), concat(decodeUriComponent('%0A'), decodeUriComponent('%0A'))), decodeUriComponent('%0A'), decodeUriComponent('%0A'), 'Incident: ', coalesce(triggerBody()?['ticket']?['sourceUrl'], ''))",
+                      "description": "The ticket's description: the summary, the facts, the sections and, when the request gives one, a link to where the ticket came from. That is an incident for a responder and an alert or anything else for intake's callers, so the line is labelled Source, and it is left out when there is no link.",
+                      "inputs": "@concat(coalesce(triggerBody()?['ticket']?['summary'], ''), decodeUriComponent('%0A'), decodeUriComponent('%0A'), join(body('Select_-_Fact_lines'), decodeUriComponent('%0A')), decodeUriComponent('%0A'), decodeUriComponent('%0A'), join(body('Select_-_Section_blocks'), concat(decodeUriComponent('%0A'), decodeUriComponent('%0A'))), if(empty(coalesce(triggerBody()?['ticket']?['sourceUrl'], '')), '', concat(decodeUriComponent('%0A'), decodeUriComponent('%0A'), 'Source: ', triggerBody()?['ticket']?['sourceUrl'])))",
                       "runAfter": {
                         "Select_-_Section_blocks": [
                           "Succeeded"

@@ -106,12 +106,13 @@ function finish(writer, content) {
 }
 
 // The issue's description: the summary, the facts that have a value, each section under its
-// heading, and a link back to the incident.
+// heading, and a link to where the ticket came from: an incident, an alert, or whatever a caller
+// of intake gave.
 function description(ticket) {
   const writer = new Writer();
   // The link is written first so that it is never the part that is cut, and placed last.
   const link = ticket.sourceUrl ? linked(writer, ticket.sourceUrl) : null;
-  const label = link ? writer.text('Incident: ') : null;
+  const label = link ? writer.text('Source: ') : null;
 
   const content = blocks(writer, ticket.summary);
 

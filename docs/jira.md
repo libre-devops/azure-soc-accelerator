@@ -232,7 +232,7 @@ says so: its detail begins "The ticket already existed for this correlation id".
   or a mention, is copied as its text alone, and a copy Jira will not accept is left out, so the
   new issue is raised either way.
 - **Descriptions and comments are Atlassian Document Format.** A description holds the summary, the
-  facts that have a value, each section under its own heading, and a link back to the incident. It
+  facts that have a value, each section under its own heading, and a link to its source, the incident or the alert. It
   is cut at 30,000 characters, short of Jira's limit, with a line saying so, and the link is never
   the part that is cut.
 

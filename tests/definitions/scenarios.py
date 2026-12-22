@@ -978,8 +978,20 @@ scenario("open: no ticket carries the correlation id, so one is created", "ticke
     ("fields", lambda run: same({key: value for key, value in run.body("HTTP_-_Create_ticket").items() if key != "description"},
         {"contact_type": "integration", "short_description": ASKED["title"], "correlation_id": CID, "correlation_display": "Microsoft Sentinel", "severity": "1"})),
     ("description", lambda run: same(run.body("HTTP_-_Create_ticket")["description"],
-        "A sign-in from an unfamiliar location.\n\nIncident number: 7001\nOwner: Unassigned\n\nAlerts\n- One\n- Two\n\nAccounts\n- alex\n\nIncident: https://security.microsoft.com/incident2/7001/overview")),
+        "A sign-in from an unfamiliar location.\n\nIncident number: 7001\nOwner: Unassigned\n\nAlerts\n- One\n- Two\n\nAccounts\n- alex\n\nSource: https://security.microsoft.com/incident2/7001/overview")),
     ("answer", lambda run: same(run.body("Response_-_Created"), TICKET)),
+])
+
+scenario("open: a request that gives no link, as a caller of intake may: the description ends with its last section and no empty line for one", "ticket-servicenow",
+    ask(operation="open", ticket={key: value for key, value in ASKED.items() if key != "sourceUrl"}),
+    {"HTTP_-_Find_ticket": ok(200, {"result": []}), "HTTP_-_Create_ticket": ok(201, {"result": RECORD})}, "Succeeded", [
+    ("description", lambda run: same(run.body("HTTP_-_Create_ticket")["description"],
+        "A sign-in from an unfamiliar location.\n\nIncident number: 7001\nOwner: Unassigned\n\nAlerts\n- One\n- Two\n\nAccounts\n- alex")),
+])
+
+scenario("open: a link that is an empty string is no link", "ticket-servicenow", ask(operation="open", ticket={**ASKED, "sourceUrl": ""}),
+    {"HTTP_-_Find_ticket": ok(200, {"result": []}), "HTTP_-_Create_ticket": ok(201, {"result": RECORD})}, "Succeeded", [
+    ("description", lambda run: same(run.body("HTTP_-_Create_ticket")["description"].rsplit("\n", 1)[-1], "- alex")),
 ])
 
 scenario("open: a ticket already carries the correlation id, so none is created", "ticket-servicenow", ask(operation="open", ticket=ASKED),
