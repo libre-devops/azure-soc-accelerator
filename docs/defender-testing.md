@@ -18,7 +18,8 @@ would settle.
 | A deployment that passes `just e2e` | A fault in the SOAR should be found before a product is involved. |
 | The workspace connected to the Microsoft Defender portal as the tenant's [primary workspace](defender.md#primary-workspace), or `enable_defender_xdr_connector` in [stacks/02-content](../stacks/02-content/README.md#feature-flags) | Either one brings Defender XDR incidents into the workspace. In the Defender portal, only the primary workspace receives them. |
 | A device running Windows 10 or Windows 11 that you can onboard | Microsoft Defender for Endpoint raises alerts only for onboarded devices. |
-| A test account with its own licence, not registered for multifactor authentication | The licence gives the account a mailbox for the Defender for Office 365 test. Microsoft's Entra ID Protection simulation needs an account with no multifactor authentication registered. |
+| A licensed user with an Exchange Online mailbox | The Defender for Office 365 test reports a message from it. It can be your own account. |
+| A test account that is not registered for multifactor authentication | Microsoft's Entra ID Protection simulation needs one. |
 
 Two licensing points affect a test:
 
@@ -35,11 +36,12 @@ Two licensing points affect a test:
 In a tenant that has not used these products before, work in this order. The steps that take
 longest to take effect come first.
 
-1. Assign the licence to the account you administer with and to the test account. The Defender
-   portal shows "No subscriptions found" to an account with no Defender for Endpoint licence
-   ([onboarding error messages](https://learn.microsoft.com/en-us/defender-endpoint/troubleshoot-onboarding-error-messages)).
-   Assigning the licence also creates the test account's mailbox, which needs at least 24 hours to
-   propagate.
+1. Assign a licence to the user whose mailbox the Defender for Office 365 test will use. This can
+   be your own account, so one licence is enough. Assigning it creates the mailbox, which needs at
+   least 24 hours to propagate. Microsoft's
+   [onboarding error messages](https://learn.microsoft.com/en-us/defender-endpoint/troubleshoot-onboarding-error-messages)
+   page says the Defender portal shows "No subscriptions found" when the Microsoft Entra ID used
+   to sign in has no licence for Defender for Endpoint.
 2. Open the Defender portal and select any item, such as Incidents & alerts. Defender XDR turns on
    when an eligible administrator first visits the portal
    ([turn on Defender XDR](https://learn.microsoft.com/en-us/defender-xdr/m365d-enable)). Microsoft
