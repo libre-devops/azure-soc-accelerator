@@ -107,10 +107,17 @@ locals {
     for key in var.rehearsal_rules : "rehearsal-${key}" => {
       name         = uuidv5("url", "${local.upstream.workspace_id}/rehearsal-${key}/${time_static.rehearsal_rule[key].rfc3339}")
       display_name = "Rehearsal: the ${key} responder"
-      description  = "Raises one made-up alert shaped for the ${key} responder, so the ticket automation can be run end to end without the product. Every value in it is invented. It is kept turned off: `just rehearse ${key}` turns it on for a rehearsal and off again, and Terraform turns it off on every apply. It raises no more than four alerts in two hours."
-      enabled      = false
-      severity     = "Low"
-      query        = local.rehearsal_queries[key]
+
+      # The tag that starts the description keeps the rule out of Microsoft Defender's correlation.
+      # In a workspace that is in the Defender portal, alerts that share an entity are merged into
+      # one incident whichever rule raised them, and the rehearsals share their made-up account and
+      # device: without it, two rehearsals at once make one incident, which goes to one responder.
+      # With it the rule's own grouping, below, is all that places an alert. Microsoft reads the
+      # tag only at the very start of the description; it means nothing outside that portal.
+      description = "#DONT_CORR# Raises one made-up alert shaped for the ${key} responder, so the ticket automation can be run end to end without the product. Every value in it is invented. It is kept turned off: `just rehearse ${key}` turns it on for a rehearsal and off again, and Terraform turns it off on every apply. It raises no more than four alerts in two hours."
+      enabled     = false
+      severity    = "Low"
+      query       = local.rehearsal_queries[key]
 
       # Every five minutes, the least Sentinel allows, so a rehearsal's second alert, which shows the
       # ticket being told of an alert that joined, follows the first without a long wait. The two

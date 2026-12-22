@@ -193,6 +193,22 @@ run "every_rehearsal_fits_what_sentinel_allows_of_a_rule" {
   assert {
     condition = alltrue([
       for label, rule in module.sentinel_alert_rule.scheduled_alert_rules :
+      startswith(rule.description, "#DONT_CORR# ") if startswith(label, "rehearsal-")
+    ])
+    error_message = "A rehearsal rule's description starts with #DONT_CORR#, which keeps Microsoft Defender from merging its alerts with another rehearsal's: the tag is read only at the very start."
+  }
+
+  assert {
+    condition = alltrue([
+      for label, rule in module.sentinel_alert_rule.scheduled_alert_rules :
+      !strcontains(rule.description, "#DONT_CORR#") if !startswith(label, "rehearsal-")
+    ])
+    error_message = "Only the rehearsal rules are kept out of Microsoft Defender's correlation: a detection's alerts belong in the incident Defender builds."
+  }
+
+  assert {
+    condition = alltrue([
+      for label, rule in module.sentinel_alert_rule.scheduled_alert_rules :
       strcontains(rule.query, "example.com") && !can(regex("(?i)\\b(DeviceEvents|DeviceInfo|SigninLogs|EmailEvents|CloudAppEvents|IdentityLogonEvents)\\b", rule.query))
       if startswith(label, "rehearsal-")
     ])

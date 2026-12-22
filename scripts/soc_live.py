@@ -113,6 +113,14 @@ TEST_DESCRIPTION = (
 REHEARSAL_RULE = "Rehearsal: the {responder} responder"
 # What Sentinel sets on an analytics rule itself, and refuses to be sent back.
 RULE_READ_ONLY = ("lastModifiedUtc",)
+# The version a rule is read and written back through to turn it on or off. Sentinel takes ten
+# entity mappings in a rule, but its stable versions still hold a rule that is written to five
+# (HTTP 400, "'EntityMappings' length should be between '1' and '5'"), and two of the rehearsal
+# rules map seven. Terraform's provider writes them through a preview version for the same reason.
+RULE_API = "2025-07-01-preview"
+# What starts a rehearsal rule's description (rehearsal.tf), and keeps Microsoft Defender from
+# merging its alerts with another rule's: with it, only the rule's own grouping places an alert.
+UNCORRELATED = "#DONT_CORR#"
 REHEARSAL_ALERT = "Rehearsal ({responder})"
 REHEARSAL_LABEL = "rehearsal"
 REHEARSAL_LIMIT = 4
@@ -459,13 +467,13 @@ class Sentinel:
         path = f"{self.rules_path}/{rule['name']}"
         name = (rule.get("properties") or {}).get("displayName") or rule["name"]
         for attempt in range(1, attempts + 1):
-            latest = self.azure.arm("GET", path, SENTINEL_API, f"read the rule {name}")
+            latest = self.azure.arm("GET", path, RULE_API, f"read the rule {name}")
             kept = {key: value for key, value in latest["properties"].items() if key not in RULE_READ_ONLY}
             body = {"kind": latest["kind"], "properties": {**kept, "enabled": enabled}}
             if latest.get("etag"):
                 body["etag"] = latest["etag"]
             try:
-                return self.azure.arm("PUT", path, SENTINEL_API, f"turn {name} {'on' if enabled else 'off'}", body=body)
+                return self.azure.arm("PUT", path, RULE_API, f"turn {name} {'on' if enabled else 'off'}", body=body)
             except Failed as error:
                 if error.status != 409 or attempt == attempts:
                     raise
@@ -1002,6 +1010,27 @@ def check_route(sentinel, incident, responder, runs=None):
     )
 
 
+def check_alone(sentinel, incident, rule, responder):
+    """Stops when Microsoft Defender has merged the rehearsal's incident with another's. In a
+    workspace that is in the Defender portal, alerts that share an entity are put in one incident
+    whichever rule raised them, and the rehearsals share their made-up account and device. Such an
+    incident went to whichever responder its first alert named, so it rehearses nothing."""
+    latest = sentinel.read_incident(incident)
+    number = latest["properties"].get("incidentNumber")
+    others = [related for related in latest["properties"].get("relatedAnalyticRuleIds") or [] if related.lower() != rule["id"].lower()]
+    if "Redirected" in labels_of(latest):
+        what = f"Microsoft Defender merged incident {number} into another incident"
+    elif others:
+        what = f"Incident {number} holds the alerts of {len(others)} other rule{'s' if len(others) > 1 else ''} as well: Microsoft Defender merged them"
+    else:
+        return
+    raise Failed(
+        f"{what}, so it is not a rehearsal of responder-{responder} alone. A rehearsal rule is kept out of Defender's "
+        f"correlation by {UNCORRELATED} at the start of its description, which stacks/02-content gives it: apply that stack, "
+        "or put the tag back on the rule, and close the incident before the next rehearsal."
+    )
+
+
 def rehearse(sentinel, responder, arguments, out=print, sleep=None, rules=None, now=None):
     """One responder's rehearsal. Returns what happened, in a line."""
     rules = sentinel.rehearsal_rules() if rules is None else rules
@@ -1043,6 +1072,7 @@ def rehearse(sentinel, responder, arguments, out=print, sleep=None, rules=None, 
         number = incident["properties"].get("incidentNumber")
         out(f"Incident {number}: {incident['properties'].get('title')}")
         ticket = follow_open(sentinel, incident, minutes, out, sleep)
+        check_alone(sentinel, incident, rule, responder)
         check_route(sentinel, incident, responder)
         if REHEARSAL_LABEL not in labels_of(sentinel.read_incident(incident)):
             raise Failed(f"Incident {number} went to responder-{responder} but does not carry the tag {REHEARSAL_LABEL}, which the same automation rule adds.")
@@ -1052,6 +1082,7 @@ def rehearse(sentinel, responder, arguments, out=print, sleep=None, rules=None, 
             before = {run["id"] for run in sentinel.runs(incident["name"])}
             out("Waiting for the rule's next alert to join the incident (the rule runs every five minutes)...")
             wait_for(lambda: alerts_on(sentinel, incident, 2), minutes, f"a second alert to join incident {number}", sleep=sleep)
+            check_alone(sentinel, incident, rule, responder)
             out("A second alert joined. Waiting for the ticket to be told of it...")
             wait_for(lambda: told(sentinel, incident, before, "of the second alert"), minutes, f"ticket {ticket['number']} to be told of the second alert", sleep=sleep)
             joined = ", was told of a second alert"

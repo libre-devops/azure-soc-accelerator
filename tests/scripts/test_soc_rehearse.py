@@ -19,6 +19,7 @@ import pathlib
 import sys
 import unittest
 import urllib.error
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent / "scripts"))
@@ -29,6 +30,9 @@ from test_soc_live import PREFIX, SUBSCRIPTION, TICKET, WORKFLOWS, FakeAzure, in
 WORKSPACE = f"/subscriptions/{SUBSCRIPTION}/resourceGroups/rg-ldo-uks-dev-001/providers/Microsoft.OperationalInsights/workspaces/log-ldo-uks-dev-001"
 RULE_NAME = "99999999-9999-9999-9999-999999999999"
 RULE_ID = f"{WORKSPACE}/providers/Microsoft.SecurityInsights/alertRules/{RULE_NAME}"
+
+
+ENTITY_KINDS = ("Account", "File", "Host", "Mailbox", "MailMessage", "URL", "CloudApplication")
 
 
 def sentinel_for(fake):
@@ -46,7 +50,10 @@ def rule(responder="endpoint", name=RULE_NAME, enabled=False):
         "kind": "Scheduled",
         "properties": {
             "displayName": f"Rehearsal: the {responder} responder",
+            "description": "#DONT_CORR# Raises one made-up alert.",
             "enabled": enabled,
+            # Seven, as the purview and xdr rehearsal rules have: more than a stable version takes.
+            "entityMappings": [{"entityType": kind, "fieldMappings": [{"identifier": "Name", "columnName": "HostName"}]} for kind in ENTITY_KINDS],
             "query": "datatable(HostName: string) ['rehearsal-host-01']",
             "queryFrequency": "PT5M",
             "queryPeriod": "PT2H",
@@ -112,6 +119,13 @@ class FakeRehearsalAzure(FakeAzure):
                 if "lastModifiedUtc" in body["properties"]:
                     raise soc_live.Failed(
                         f"Could not {what}: HTTP 400. Read-only property 'lastModifiedUtc' cannot be assigned. Path 'properties.lastModifiedUtc'",
+                        status=400,
+                    )
+                # And to a rule with more entity mappings than its stable versions take.
+                if len(body["properties"]["entityMappings"]) > 5 and not api_version.endswith("-preview"):
+                    raise soc_live.Failed(
+                        f"Could not {what}: HTTP 400. Invalid data model. [: Invalid length of '{len(body['properties']['entityMappings'])}' "
+                        "for 'EntityMappings'. 'EntityMappings' length should be between '1' and '5']",
                         status=400,
                     )
                 # The whole rule is sent back, or the PUT would strip it.
@@ -313,6 +327,55 @@ class RehearseTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("though it carries the tag now", err)
         self.assertIn("rehearsal_automation_rule_order in 02-content lower than automation_rule_order", err)
+
+    def test_a_rule_with_more_mappings_than_a_stable_version_takes_is_still_switched(self):
+        # Sentinel's limit is ten, and its stable versions refuse six: found on the purview and xdr rules.
+        fake = FakeRehearsalAzure(story=story())
+        self.assertEqual(main(fake, "rehearse", "endpoint")[0], 0)
+        self.assertEqual(fake.switches, [True, False])
+        with mock.patch.object(soc_live, "RULE_API", soc_live.SENTINEL_API):
+            code, _, err = main(FakeRehearsalAzure(story=story()), "rehearse", "endpoint")
+        self.assertEqual(code, 1)
+        self.assertIn("'EntityMappings' length should be between '1' and '5'", err)
+
+    def test_an_incident_defender_merged_other_rules_into_is_not_a_rehearsal(self):
+        # Five rehearsals at once made one incident, which went to the first one's responder.
+        other = f"{WORKSPACE}/providers/Microsoft.SecurityInsights/alertRules/11111111-1111-1111-1111-111111111111"
+
+        def merged(fake):
+            fake.incident = rehearsal_incident()
+            fake.incident["properties"]["relatedAnalyticRuleIds"] = [RULE_ID.upper(), other, other.replace("1111-111111111111", "2222-222222222222")]
+
+        fake = FakeRehearsalAzure(story=[merged, *story()[1:]])
+        code, _, err = main(fake, "rehearse", "endpoint")
+        self.assertEqual(code, 1)
+        self.assertIn("holds the alerts of 2 other rules as well: Microsoft Defender merged them, so it is not a rehearsal of responder-endpoint alone", err)
+        self.assertIn("#DONT_CORR# at the start of its description", err)
+        self.assertEqual(fake.switches, [True, False])
+
+    def test_an_incident_merged_only_once_its_second_alert_came_is_caught_too(self):
+        other = f"{WORKSPACE}/providers/Microsoft.SecurityInsights/alertRules/11111111-1111-1111-1111-111111111111"
+        steps = story()
+
+        def joined_by_another_rule(fake):
+            steps[2](fake)
+            fake.incident["properties"]["relatedAnalyticRuleIds"].append(other)
+
+        fake = FakeRehearsalAzure(story=[*steps[:2], joined_by_another_rule, *steps[3:]])
+        code, _, err = main(fake, "rehearse", "endpoint")
+        self.assertEqual(code, 1)
+        self.assertIn("holds the alerts of 1 other rule as well", err)
+
+    def test_an_incident_defender_merged_away_says_so(self):
+        def redirected(fake):
+            fake.incident = rehearsal_incident()
+            fake.incident["properties"]["labels"].append({"labelName": "Redirected", "labelType": "AutoAssigned"})
+
+        fake = FakeRehearsalAzure(story=[redirected, *story()[1:]])
+        code, _, err = main(fake, "rehearse", "endpoint")
+        self.assertEqual(code, 1)
+        self.assertIn("Microsoft Defender merged incident", err)
+        self.assertIn("into another incident, so it is not a rehearsal of responder-endpoint alone", err)
 
     def test_a_soar_without_the_responder_says_so(self):
         fake = FakeRehearsalAzure(workflows=WORKFLOWS, story=story(took="responder-default"))

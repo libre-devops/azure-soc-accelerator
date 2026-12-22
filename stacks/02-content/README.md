@@ -166,6 +166,18 @@ The tagging rules run at `rehearsal_automation_rule_order` (10), ahead of a SOAR
 rehearsal carries no route tag: it reaches that responder the way an incident from an unlisted
 product does, by matching no route.
 
+**Why Microsoft Defender does not merge them.** In a workspace that is in the Microsoft Defender
+portal, Defender places every alert: alerts that share an entity go into one incident whichever
+rule raised them, and a rule's own grouping settings do not stop it. The rehearsals share their
+made-up account and device, so two run at once made one incident, which went to one responder (the
+incident the other had raised was closed with the tag `Redirected`, and its ticket closed as
+merged, which is the SOAR doing what it should). So each rehearsal rule's description starts with
+`#DONT_CORR#`, Microsoft's tag for leaving a rule out of correlation: its alerts are then placed by
+the rule's own grouping and nothing else. The tag is read only at the very start of the
+description, and means nothing in a workspace that is not in that portal. `just rehearse` checks
+that the incident holds no other rule's alerts, and says so when it does. Only the rehearsal rules
+carry the tag: a detection's alerts belong in the incident Defender builds.
+
 **Why it is safe to keep.**
 
 - Every rule is created turned off, and every apply turns it off again. Only `just rehearse` turns
