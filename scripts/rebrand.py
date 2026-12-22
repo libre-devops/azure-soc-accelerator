@@ -9,7 +9,8 @@ Every name is a parameter, and one left out keeps its current value. The current
 from brand.toml, so the rename can be run again later, and run back. What is renamed:
 
   short, loc       The organisation and region codes in every resource name (rg-<short>-<loc>-dev-001,
-                   sa<short><loc>dev001), and the defaults of the short and loc variables.
+                   sa<short><loc>dev001), as written and in capitals, and the defaults of the short
+                   and loc variables.
   location         The Azure region: the location variables' defaults, and every place the tests and
                    the offline renders name it.
   repository       Every link to the repository, its owner/name path, and its name on its own: the
@@ -42,12 +43,15 @@ ROOT = Path(__file__).resolve().parent.parent
 BRAND_FILE = "brand.toml"
 
 # Never rewritten: the licence keeps its notice, brand.toml is written from the names, lock files
-# hold no names, and this script and its test hold none of their own.
+# hold no names, and this script, the check that proves a rename and their tests hold none of the
+# estate's: the names in them are examples and made-up ones, which stay as they are.
 SKIP_FILES = {
     "LICENSE",
     BRAND_FILE,
     "scripts/rebrand.py",
+    "scripts/rebrand_check.py",
     "tests/scripts/test_rebrand.py",
+    "tests/scripts/test_rebrand_check.py",
 }
 SKIP_NAMES = {".terraform.lock.hcl", "package-lock.json"}
 SKIP_DIRS = {".git", ".terraform", "node_modules", "build", "__pycache__", ".venv"}
@@ -161,11 +165,18 @@ def rules(old: Brand, new: Brand) -> list[Rule]:
     add("display name", old.display_name, new.display_name)
 
     # Resource names: <type>-<short>-<loc>-<env>-<nn>, and the storage account's sa<short><loc><env><nn>.
+    # Each is renamed as it is written and in capitals too: Azure compares names without regard to
+    # case and gives some back in capitals, and a test of that writes one so. A name in any other
+    # mix of cases is left for leftovers() to report.
     if (old.short, old.loc) != (new.short, new.loc):
         add("resource names", f"{old.short}-{old.loc}-", f"{new.short}-{new.loc}-",
             regex=r"(?<![A-Za-z0-9])" + re.escape(f"{old.short}-{old.loc}-"))
+        add("resource names in capitals", f"{old.short}-{old.loc}-".upper(), f"{new.short}-{new.loc}-".upper(),
+            regex=r"(?<![A-Za-z0-9])" + re.escape(f"{old.short}-{old.loc}-".upper()))
         add("storage account names", f"sa{old.short}{old.loc}", f"sa{new.short}{new.loc}",
             regex=r"\bsa" + re.escape(f"{old.short}{old.loc}") + r"(?=[a-z0-9])")
+        add("storage account names in capitals", f"sa{old.short}{old.loc}".upper(), f"sa{new.short}{new.loc}".upper(),
+            regex=r"\bSA" + re.escape(f"{old.short}{old.loc}".upper()) + r"(?=[A-Z0-9])")
         add("defaults tables", f"`{old.short}`, `{old.loc}`, `{old.location}`",
             f"`{new.short}`, `{new.loc}`, `{new.location}`")
     for name, before, after in (("short", old.short, new.short), ("loc", old.loc, new.loc), ("location", old.location, new.location)):
@@ -178,7 +189,7 @@ def rules(old: Brand, new: Brand) -> list[Rule]:
     return out
 
 
-def files(root: Path) -> list[str]:
+def own_files(root: Path) -> list[str]:
     """The repository's own files, relative to root: what git tracks or would, else a walk."""
     try:
         listed = subprocess.run(
@@ -192,13 +203,17 @@ def files(root: Path) -> list[str]:
             for path in root.rglob("*")
             if path.is_file() and not SKIP_DIRS.intersection(path.relative_to(root).parts)
         )
+    return [name for name in names if (root / name).is_file()]
+
+
+def files(root: Path) -> list[str]:
+    """Those of the repository's own files a rename reads: text, and not one it leaves alone."""
     return [
-        name for name in names
+        name for name in own_files(root)
         if name not in SKIP_FILES
         and Path(name).name not in SKIP_NAMES
         and not SKIP_DIRS.intersection(Path(name).parts)
         and Path(name).suffix.lower() not in BINARY_SUFFIXES
-        and (root / name).is_file()
     ]
 
 
@@ -225,11 +240,12 @@ def rename(root: Path, old: Brand, new: Brand, dry_run: bool) -> dict[str, dict[
 
 
 def leftovers(root: Path, old: Brand, new: Brand) -> list[str]:
-    """Places an old resource name survived, which a rule should have caught."""
+    """Places an old resource name survived, in any mix of cases: one the rules do not rename."""
     if (old.short, old.loc) == (new.short, new.loc):
         return []
     pattern = re.compile(
-        r"(?<![A-Za-z0-9])" + re.escape(f"{old.short}-{old.loc}-") + r"|\bsa" + re.escape(f"{old.short}{old.loc}") + r"(?=[a-z0-9])"
+        r"(?<![A-Za-z0-9])" + re.escape(f"{old.short}-{old.loc}-") + r"|\bsa" + re.escape(f"{old.short}{old.loc}") + r"(?=[a-z0-9])",
+        re.IGNORECASE,
     )
     found = []
     for relative in files(root):
@@ -291,7 +307,7 @@ def main(argv: list[str] | None = None, root: Path = ROOT) -> int:
         print("An old resource name is left in these places; rename them by hand:", file=sys.stderr)
         print("\n".join(f"  {line}" for line in missed), file=sys.stderr)
         return 1
-    print(f"brand.toml now holds the new names. Check the renamed estate with `just ci`.")
+    print("brand.toml now holds the new names. Check the renamed estate with `just ci`.")
     print("The Libre DevOps logo and links in the README are left as they are; replace them by hand if you wish.")
     return 0
 

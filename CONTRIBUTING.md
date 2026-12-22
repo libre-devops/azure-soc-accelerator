@@ -27,7 +27,13 @@ The most effective way to propose a change is a pull request following the
    every stack and module, tflint, trivy, the Logic App definition check
    ([ldo-go](https://github.com/libre-devops/ldo-go-cli)), the Terraform tests, the scripts' and
    the Jira app's tests, PSScriptAnalyzer and the secret scan.
-6. Commit each stack's and module's `.terraform.lock.hcl` with any change to its providers.
+6. Keep it renameable. `just rebrand` rewrites a resource name wherever one is written out
+   (`rg-<short>-<loc>-dev-001`), and the defaults of the `short` and `loc` variables, but never a
+   code on its own. So a test that hands the codes to something and writes out the name it expects
+   back is renamed on one side only, and fails for whoever renames the estate: build the name it
+   expects from the same codes. `just rebrand-check` runs every check on a renamed copy, and CI
+   runs the tests on one.
+7. Commit each stack's and module's `.terraform.lock.hcl` with any change to its providers.
 
 ## Keep it secret free
 

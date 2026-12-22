@@ -193,6 +193,13 @@ ci: check lint scan gate test test-scripts test-app urbac-lint urbac-test pwsh-a
 rebrand *args:
     python3 scripts/rebrand.py "$@"
 
+# A test that writes a resource name out by hand passes under today's names and fails for whoever renames the estate. This copies the repository's own files to a temporary folder, renames the copy and runs `just ci` there, and changes nothing here. Names as for rebrand, the docs' example names unless given; after --, another command than `just ci`; --keep leaves the copy.
+[doc('Prove the estate passes its checks under other names, on a copy, e.g. just rebrand-check --short cso --loc euw --location westeurope')]
+[group('make it yours')]
+[positional-arguments]
+rebrand-check *args:
+    python3 scripts/rebrand_check.py "$@"
+
 # Export every page of each diagram (the repository's in docs/diagrams, and each stack's in stacks/<stack>/docs/diagrams) as an SVG GitHub shows, into the export folder beside it, with the diagram embedded so draw.io still opens it. Edit a .drawio in draw.io, then run this.
 [group('make it yours')]
 diagrams:

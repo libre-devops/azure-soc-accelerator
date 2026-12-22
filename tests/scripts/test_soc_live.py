@@ -145,10 +145,15 @@ def main(fake, *arguments):
 
 class NamesTests(unittest.TestCase):
     def test_the_names_are_the_ones_the_stacks_give(self):
-        estate = soc_live.Estate("tst", {"short": "ldo", "loc": "uks"})
+        # A made-up organisation and region, and the names built from them here: `just rebrand`
+        # rewrites a written-out resource name and leaves a code on its own alone, so a name written
+        # out beside its codes would stop matching them after a rename.
+        brand = {"short": "abc", "loc": "xyz"}
+        estate = soc_live.Estate("tst", brand)
+        stem = "-".join((brand["short"], brand["loc"], "tst"))
         self.assertEqual(
-            (estate.platform_rg, estate.workspace, estate.soar_rg, estate.logic_prefix),
-            ("rg-ldo-uks-tst-001", "log-ldo-uks-tst-001", "rg-ldo-uks-tst-002", "logic-ldo-uks-tst-"),
+            (estate.platform_rg, estate.workspace, estate.soar_rg, estate.logic_prefix, estate.health_action_group),
+            (f"rg-{stem}-001", f"log-{stem}-001", f"rg-{stem}-002", f"logic-{stem}-", f"ag-{stem}-001"),
         )
 
     def test_the_brand_is_read_from_the_repository(self):

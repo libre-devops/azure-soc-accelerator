@@ -1,10 +1,11 @@
 # The offline gates, on every pull request and on main: formatting, each stack and module
 # initialised without its backend and validated, tflint, trivy, the tests of each, the Logic App
 # definitions rendered, checked and run through their scenarios, the scripts' tests, the unified
-# RBAC role model's checks and its tool's tests and dependencies, the Jira app's tests and its
-# dependencies, and a secret scan. Nothing here signs in to Azure; deploy.yml, destroy.yml and
-# urbac.yml are the only workflows that do, and only by hand. The same checks run on your own
-# machine with `just ci`.
+# RBAC role model's checks and its tool's tests and dependencies, the tests once more on a renamed
+# estate, the Jira app's tests and its dependencies, and a secret scan. Nothing here signs in to
+# Azure; deploy.yml, destroy.yml and urbac.yml are the only workflows that do, and only by hand.
+# The same checks run on your own machine with `just ci`, and the renamed estate's with
+# `just rebrand-check`.
 name: CI
 
 on:
@@ -278,6 +279,90 @@ jobs:
       # Every package uv.lock names, the tests' and ruff's included.
       - name: Check the dependencies against known vulnerabilities (a high or critical one fails)
         run: '"$RUNNER_TEMP/trivy" fs --scanners vuln --severity HIGH,CRITICAL --exit-code 1 .'
+
+  # The estate is made to be renamed, and a test that writes a resource name out by hand passes
+  # under the names the estate has here and fails for whoever renames it. So this job renames its
+  # own checkout, as `just rebrand` would, with the names the docs use as their example, and runs
+  # every test that reads a name. `just rebrand-check` does the same on your machine, on a copy,
+  # with every check.
+  renamed:
+    name: A renamed estate (the tests, under other names)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the Terraform version
+        id: terraform
+        run: echo "version=$(tr -d '[:space:]' < .terraform-version)" >> "$GITHUB_OUTPUT"
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ steps.terraform.outputs.version }}
+          terraform_wrapper: false
+
+      - name: Install ldo-go
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/ldo-go" \
+            "https://github.com/libre-devops/ldo-go-cli/releases/download/v${LDO_GO_VERSION}/ldo-go-linux-amd64"
+          echo "${LDO_GO_SHA256}  $RUNNER_TEMP/ldo-go" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/ldo-go"
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+
+      # Every kind of name, so each rule of the rename is used. A name the rename cannot place ends
+      # it with an error, which fails the job here.
+      - name: Rename the estate
+        run: |
+          python3 scripts/rebrand.py --short cso --loc euw --location westeurope \
+            --repository https://github.com/contoso/contoso-soc \
+            --display-name "Contoso SOC" --owners "@contoso/soc-engineering"
+
+      - name: Check every stack and module is still formatted
+        run: terraform fmt -check -recursive stacks modules
+
+      # Every stack is initialised here in turn, so each provider is downloaded once and shared. The
+      # lock files are read only, as in the job above: the rename leaves them alone.
+      - name: Terraform tests in every stack and module that has some
+        run: |
+          export TF_PLUGIN_CACHE_DIR="$RUNNER_TEMP/terraform-plugins"
+          mkdir -p "$TF_PLUGIN_CACHE_DIR"
+          failed=""
+          for folder in stacks/*/ stacks/*/prerequisites/ modules/*/; do
+            compgen -G "${folder}tests/*.tftest.hcl" > /dev/null || continue
+            echo "::group::${folder%/}"
+            { terraform -chdir="$folder" init -backend=false -input=false -lockfile=readonly > /dev/null \
+              && terraform -chdir="$folder" test; } || failed="$failed ${folder%/}"
+            echo "::endgroup::"
+          done
+          if [ -n "$failed" ]; then
+            echo "::error::Failed under the new names:$failed"
+            exit 1
+          fi
+
+      - name: Render and check every definition
+        run: python3 scripts/render_definitions.py --check --ldo-go "$RUNNER_TEMP/ldo-go"
+
+      - name: Run the scenario tests
+        run: python3 tests/definitions/scenarios.py --ldo-go "$RUNNER_TEMP/ldo-go"
+
+      - name: Run the script tests
+        run: python3 -m unittest discover -s tests/scripts
+
+      # The role model names the Sentinel workspaces, so it is renamed with the rest.
+      - name: The unified RBAC tool's tests and the role model's lint
+        working-directory: stacks/urbac/tool
+        run: |
+          uv sync --locked
+          uv run --locked pytest -q
+          uv run --locked urbac-model lint
 
   style:
     name: House style (no en dashes or em dashes)

@@ -317,6 +317,7 @@ just check     # every stack and module formatted, initialised without its backe
 | `just dashes` | Fails on an en dash or em dash in any file: the house style writes a comma, a colon or brackets instead |
 | `just ci` | All of the checks: everything CI runs, and the tests |
 | `just rebrand` (or `just brand`) | Renames the estate for your organisation: see [Making it yours](#making-it-yours) |
+| `just rebrand-check` | Renames a copy of the estate in a temporary folder and runs `just ci` there, to prove it passes its checks under other names; changes nothing here |
 | `just diagrams` | Exports each page of the draw.io diagrams as an SVG, with podman (or `just container=docker diagrams`) |
 | `just clean` | Removes what Terraform and the recipes leave behind: `.terraform` folders, plan files, rendered definitions, the unified RBAC tool's environment |
 | `just update-ldo-pwsh` | Installs LibreDevOpsHelpers, or updates it to the newest |
@@ -506,6 +507,25 @@ names. Rename before the first apply: a resource's name is part of what it is in
 names on an estate that exists replace every resource in it. Replace the Libre DevOps logo at the
 top of this page by hand, if you wish.
 
+A resource name is renamed as it is written and in capitals (`RG-CSO-EUW-DEV-001`), since Azure
+compares names without regard to case and gives some back in capitals. A name in any other mix of
+cases is not guessed at: the rename lists each place and ends with an error, for you to finish by
+hand.
+
+To see whether the estate passes its checks under your names before you change anything:
+
+```sh
+just rebrand-check --short cso --loc euw --location westeurope    # rename a copy, run just ci there
+just rebrand-check -- just test                                   # the example names, another command
+```
+
+It copies the repository's own files (what git tracks, and what it would) to a temporary folder,
+renames the copy, runs `just ci` there and removes it; `--keep` leaves it for you to look at. A
+name left out takes the example above, not the estate's own, so every kind of name is renamed. The
+copy has no `.terraform` folders, so each stack is initialised afresh: allow about ten minutes,
+and less with `TF_PLUGIN_CACHE_DIR` set. CI does the same on every change, with the tests, so a
+test that only passes under today's names is caught before someone renames the estate.
+
 ## What is checked
 
 | Check | What it catches | Run it with |
@@ -518,6 +538,7 @@ top of this page by hand, if you wish.
 | Scenarios | a definition that takes the wrong path: each one is run offline against a made-up incident with every call mocked, and the path taken and what was sent are asserted | `just gate`, CI |
 | Tests | a stack or module that no longer plans from nothing, plans the wrong things, or takes a setting it should refuse, with every provider mocked | `just test`, CI |
 | Script tests | a script that sends the wrong thing, or makes something twice; a rename that misses a name, touches what it should not, or cannot be run back | `just test-scripts`, CI |
+| A renamed estate | a test, a render or a check that passes only under the names the estate has now, and would fail for whoever renames it | `just rebrand-check`; CI, with the tests |
 | PowerShell | a PSScriptAnalyzer error or warning in the deploy script | `just pwsh-analyze`, CI |
 | App tests | a token the Jira app should refuse and does not, or an operation that does the wrong thing in Jira | `just test-app`, CI |
 | Unified RBAC model | a role that breaks one of the twelve rules, a permission catalogue out of step with the model, a role matrix out of date, or a fault in the tool, with Microsoft Graph replaced by a stand-in | `just urbac-lint`, `just urbac-test`, CI |
