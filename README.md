@@ -142,6 +142,7 @@ and how to remove what `just servicenow-setup` wrote. To use Jira instead, follo
 | [docs/servicenow.md](docs/servicenow.md) | Connecting a ServiceNow instance |
 | [docs/jira.md](docs/jira.md) | Connecting a Jira Cloud site |
 | [docs/defender.md](docs/defender.md) | The Microsoft Defender portal, and the one-off step an admin runs before the first SOAR apply |
+| [docs/defender-testing.md](docs/defender-testing.md) | Raising a harmless alert in each Microsoft Defender product, and what to check afterwards |
 | [docs/intake-secure-webhook.md](docs/intake-secure-webhook.md) | Switching off intake's signed URL and having the action group sign in instead |
 
 ![Libre DevOps - SOC Accelerator Diagram](docs/diagrams/export/soc-accelerator-SOC-Accelerator.svg)

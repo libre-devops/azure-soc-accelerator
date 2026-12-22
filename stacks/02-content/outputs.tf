@@ -24,7 +24,7 @@ output "content_hub_solutions_with_connector_pages" {
 }
 
 output "data_connector_ids" {
-  description = "Map of data connector name (entra-id, microsoft-365, defender-for-cloud, defender-xdr, microsoft-threat-intelligence) to its resource id, for the connectors that are switched on."
+  description = "Map of data connector name (entra-id, microsoft-365, defender-for-cloud, defender-xdr, insider-risk, microsoft-threat-intelligence) to its resource id, for the connectors that are switched on."
   value       = module.sentinel_data_connector.data_connector_ids
 }
 

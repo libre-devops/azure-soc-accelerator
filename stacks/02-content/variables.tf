@@ -88,6 +88,12 @@ variable "enable_entra_id_connector" {
   default     = false
 }
 
+variable "enable_insider_risk_connector" {
+  description = "Connect Microsoft Purview Insider Risk Management alerts (SecurityAlert). Off by default: the tenant needs Insider Risk Management (Microsoft 365 E5, or the Compliance or Insider Risk Management add-on) with policies that raise alerts, Export alerts must be turned on in its settings, and the identity that applies the stack must be Security Administrator or Global Administrator in Microsoft Entra ID. The connector brings in alerts, not incidents: docs/defender-testing.md says what turns them into incidents."
+  type        = bool
+  default     = false
+}
+
 variable "enable_microsoft_365_connector" {
   description = "Connect the Microsoft 365 audit log for Exchange, SharePoint and Teams (OfficeActivity, free to ingest). Off by default: the identity that applies the stack must be Security Administrator or Global Administrator in Microsoft Entra ID, and the tenant needs Microsoft 365."
   type        = bool

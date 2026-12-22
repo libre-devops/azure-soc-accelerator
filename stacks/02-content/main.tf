@@ -45,6 +45,11 @@ locals {
       kind          = "microsoft_threat_protection"
       lookback_date = null
     }
+    "insider-risk" = {
+      enabled       = var.enable_insider_risk_connector
+      kind          = "office_irm"
+      lookback_date = null
+    }
     "microsoft-threat-intelligence" = {
       enabled       = var.enable_threat_intelligence_connector
       kind          = "microsoft_threat_intelligence"

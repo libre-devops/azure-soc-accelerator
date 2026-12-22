@@ -34,6 +34,33 @@ override_module {
   }
 }
 
+run "no_connector_exists_unless_its_switch_is_on" {
+  command = plan
+
+  assert {
+    condition     = length(module.sentinel_data_connector.data_connector_ids) == 0
+    error_message = "Every connector that needs a licence or a directory role is off by default, so a first apply needs neither."
+  }
+}
+
+run "the_insider_risk_switch_creates_only_that_connector" {
+  command = plan
+
+  variables {
+    enable_insider_risk_connector = true
+  }
+
+  assert {
+    condition     = toset(keys(module.sentinel_data_connector.data_connectors)) == toset(["insider-risk"])
+    error_message = "The insider risk switch creates the insider risk connector and no other."
+  }
+
+  assert {
+    condition     = module.sentinel_data_connector.data_connectors["insider-risk"].kind == "office_irm"
+    error_message = "The insider risk connector is Microsoft Sentinel's Microsoft 365 Insider Risk Management connector."
+  }
+}
+
 run "no_rehearsal_exists_unless_one_is_asked_for" {
   command = plan
 

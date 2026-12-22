@@ -476,7 +476,7 @@ Two Microsoft behaviours decide whether Microsoft Purview incidents arrive in th
 | Product | What Microsoft does | Effect | What to do |
 | --- | --- | --- | --- |
 | Microsoft Purview Data Loss Prevention | Since 12 October 2026, a built-in alert tuning rule in the Defender portal, "Set-As-Behavior - Data Loss Prevention (DLP) Alerts", records a policy match as a behaviour. | No alert is raised, so there is no incident and no ticket. | Disable the rule (System, Settings, Microsoft Defender XDR, Alert tuning). `purview` receives data loss prevention incidents from then on. |
-| Microsoft Purview Insider Risk Management | Microsoft says an insider risk incident that Defender XDR shares with Microsoft Sentinel has no alerts. | An incident with no alerts has no product name, so no route matches. It would go to the default responder as an ordinary ticket, not a confidential one. | Use Microsoft's Purview Insider Risk Management data connector for Microsoft Sentinel, whose alerts have the name `purview` matches, and turn off insider risk sharing with Defender XDR. This is untested on a tenant with the product: see [Not yet tested in Azure](#not-yet-tested-in-azure). |
+| Microsoft Purview Insider Risk Management | Microsoft says an insider risk incident that Defender XDR shares with Microsoft Sentinel has no alerts. | An incident with no alerts has no product name, so no route matches. It would go to the default responder as an ordinary ticket, not a confidential one. | Use Microsoft's Purview Insider Risk Management data connector for Microsoft Sentinel (`enable_insider_risk_connector` in [stacks/02-content](../../stacks/02-content/README.md#feature-flags)), whose alerts have the name `purview` matches, and turn off insider risk sharing with Defender XDR. The connector's alerts need an analytics rule to become incidents: see [Insider risk incidents](../../docs/defender-testing.md#insider-risk-incidents). This is untested on a tenant with the product: see [Not yet tested in Azure](#not-yet-tested-in-azure). |
 
 ### Ticket contents
 
@@ -1176,7 +1176,8 @@ therefore produced on the Jira deployment by applying the stack with a setting t
 | Named statuses | `jira_close_status` set to `Done` and `jira_reopen_status` to `To Do` | The reopen moved the issue to To Do. With the setting empty it moved to In Progress |
 
 The points below are still checked offline only, each because it needs something those deployments
-did not have:
+did not have: [Testing with real Microsoft Defender alerts](../../docs/defender-testing.md) lists how to
+raise an alert in each product, and what to check.
 
 - Two parts of the Jira path: `jira_close_resolution` on a Jira workflow whose close transition
   requires a resolution, and `JIRA_ALLOWED_PROJECTS` rejecting a request for another project.
