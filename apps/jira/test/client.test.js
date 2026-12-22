@@ -89,7 +89,7 @@ describe('the Jira client', () => {
   it('keeps the status and the reason apart from the sentence, for a caller that tells a refusal from an outage', async () => {
     const { jira } = setup({ status: 400, body: { errorMessages: [], errors: { resolution: 'Resolution is required.' } } }, new Error('socket hang up'));
     await assert.rejects(jira.transition('10042', {}), (error) => {
-      assert.deepEqual(error.jira, { status: 400, reason: 'resolution: Resolution is required.' });
+      assert.deepEqual(error.jira, { status: 400, reason: 'resolution: Resolution is required.', fields: ['resolution'] });
       return true;
     });
     await assert.rejects(jira.transition('10042', {}), (error) => error.jira === undefined, 'a call that never reached Jira has no status');

@@ -59,7 +59,7 @@ function isOpen(issue) {
 
 // Asking twice for the same incident gives the same issue: the oldest that is still open, or with
 // none open the oldest, which the caller is told is closed.
-async function open(jira, ask, siteUrl) {
+async function open(jira, ask, siteUrl, log) {
   const carried = await carrying(jira, ask);
   const existing = carried.find(isOpen) ?? carried[0] ?? null;
   if (existing) return answer(siteUrl, existing, stateOf(existing.fields?.status), false);
@@ -77,8 +77,30 @@ async function open(jira, ask, siteUrl) {
 
   // The correlation id is set in the same request that creates the issue, so there is never an
   // issue of ours without it.
-  const created = await jira.createIssue({ fields, properties: [{ key: PROPERTY, value: { correlationId: ask.correlationId } }] });
+  const properties = [{ key: PROPERTY, value: { correlationId: ask.correlationId } }];
+  let created;
+  try {
+    created = await jira.createIssue({ fields, properties });
+  } catch (error) {
+    // A project can leave Priority off an issue type, as a team-managed project does until someone
+    // adds the field, and a priority scheme can lack the name a severity is mapped to. Jira then
+    // refuses the whole issue (400) and names the field. A ticket with no priority is worth more
+    // than no ticket, so it is asked for once more without one, and Jira gives the issue its
+    // default. The request that was refused created nothing, so this makes one issue and not two.
+    if (!priorityRefused(error, fields)) throw error;
+    log.warn(`Jira would not set the priority ${priority} on an issue in ${ask.jira.project} (400), so the issue is raised without one: ${error.jira.reason}`);
+    const without = { ...fields };
+    delete without.priority;
+    created = await jira.createIssue({ fields: without, properties });
+  }
   return answer(siteUrl, created, 'open', true);
+}
+
+// Whether Jira refused a new issue because of the priority it was asked to give it, and nothing else.
+function priorityRefused(error, fields) {
+  if (!(error instanceof Refusal) || error.jira?.status !== 400 || !('priority' in fields)) return false;
+  const named = Array.isArray(error.jira.fields) ? error.jira.fields : [];
+  return named.length === 1 && named[0] === 'priority';
 }
 
 // The issue a note, a close or a reopen is for, and only if it is one this app opened for this
@@ -278,7 +300,7 @@ function withoutTrailingSlashes(value) {
 // request.
 async function run(jira, ask, config, log = console) {
   const siteUrl = withoutTrailingSlashes(String(await jira.siteUrl()));
-  if (ask.operation === 'open') return open(jira, ask, siteUrl);
+  if (ask.operation === 'open') return open(jira, ask, siteUrl, log);
   if (ask.operation === 'note') return note(jira, ask, config, siteUrl, log);
   if (ask.operation === 'close') return close(jira, ask, config, siteUrl);
   return reopen(jira, ask, config, siteUrl, log);

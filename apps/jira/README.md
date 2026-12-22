@@ -104,6 +104,11 @@ would not do:
 `state` is `closed` when the issue's status is in the Done category and `open` otherwise. `created`
 is true only when this request created the issue.
 
+An `open` asks Jira for the priority the request maps the severity to. When Jira refuses the issue
+for that field alone (a 400 that names `priority` and nothing else: the project's issue type has no
+Priority, or the site has no priority of that name), the issue is asked for once more without a
+priority, and the log says so. Any other refusal is passed on as it is.
+
 | Member | When it is there | What it says |
 | --- | --- | --- |
 | `refused` | A `close` Jira would not make. | Why, in a sentence: the workflow offers no transition to a closed status from where the issue stands (and what it does offer), or Jira refused the transition itself with a 400, a 403 or a 422 (a validator, a field the transition's screen requires, a permission, a workflow set up wrongly), with Jira's status and reason. `state` is `open`, the issue is not told it was closed, and asking again later is safe. |

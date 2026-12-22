@@ -194,7 +194,7 @@ says so: its detail begins "The ticket already existed for this correlation id".
 
 | Asked to | What happens in Jira |
 | --- | --- |
-| `open` | The project is searched for the issues whose `socIncident` property carries the correlation id. If there is one, the app answers with it and creates nothing: the oldest that is still open, or with none open, the oldest. Otherwise it creates an issue: the ticket's title as the summary (one line, 255 characters at most), a description built from the ticket, the priority mapped from the severity, the labels, and the correlation id, set as an issue property in the same request. |
+| `open` | The project is searched for the issues whose `socIncident` property carries the correlation id. If there is one, the app answers with it and creates nothing: the oldest that is still open, or with none open, the oldest. Otherwise it creates an issue: the ticket's title as the summary (one line, 255 characters at most), a description built from the ticket, the priority mapped from the severity, the labels, and the correlation id, set as an issue property in the same request. When Jira will not set that priority, the issue is raised without one (see Limits). |
 | `note` | The note is added as a comment, whatever state the issue is in. With `carryOnIfClosed`, which `sync` sends while the incident is open, an issue someone has closed is brought back first, as a reopen brings one back. |
 | `close` | The issue is moved with one workflow transition, then the resolution is added as a comment. An issue that is already closed is left as it is, with no comment. A move Jira will not make leaves the issue open, and the answer says why. |
 | `reopen` | A closed issue is moved back with one workflow transition, then the note is added as a comment. An issue that is already open is left as it is, with no comment. A move Jira will not make carries the incident on in a new issue. |
@@ -305,7 +305,8 @@ status and words in the message, and its run fails.
 A move Jira would not make is none of these: a close is answered with the issue open and why, and
 a reopen with the issue that carries the incident on. An app older than 1.1.0 answers them with a
 409 instead (`NoTransition`, `TicketNotClosed` or `TicketNotReopened`), which this `ticket-jira`
-treats as a fault and answers 502. So when the SOAR is updated, deploy the app again as well:
+treats as a fault and answers 502, and one older than 1.1.1 raises no issue at all in a project
+that will not take a priority. So when the SOAR is updated, deploy the app again as well:
 `forge deploy -e production` from `apps/jira`, as in step 2.
 
 And one the app never sees:
@@ -330,6 +331,12 @@ And one the app never sees:
 - **The app sets six fields on a new issue:** project, issue type, summary, description, priority
   and labels. A project whose issue type insists on another field at creation refuses the create,
   and Jira's message names the field.
+- **A priority Jira will not set is left off.** A team-managed project has no Priority on an issue
+  type until someone adds the field to it, and a priority scheme may not have the name a severity
+  is mapped to. Jira refuses the whole issue for that, so the app asks once more without a priority,
+  the issue is raised with Jira's default or none, and the app's log says so (`forge logs`). To
+  have priorities there, add the Priority field to the issue type, or name the site's own
+  priorities in `jira_priority_map`.
 - **One transition closes, one reopens.** A workflow that needs two moves to get from where an issue
   stands to a closed status cannot be closed by the app: the issue is held open, and the answer
   lists the statuses the workflow offers from there.

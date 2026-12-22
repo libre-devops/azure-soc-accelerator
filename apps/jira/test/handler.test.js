@@ -203,11 +203,60 @@ describe('answering a request', () => {
       );
     });
 
-    it('passes on why Jira refused', async () => {
-      const refuse = { createIssue: new Refusal(502, 'JiraFailed', "Jira answered 400 to create the issue: priority: Field 'priority' cannot be set.") };
-      const { status, body } = await send(ask('open', { ticket: TICKET }), { jira: fakeJira({ refuse }) });
-      assert.deepEqual([status, body.error.code], [502, 'JiraFailed']);
-      assert.match(body.error.message, /Field 'priority' cannot be set/);
+    // What the client throws when Jira refuses a create, with the fields Jira named.
+    const createRefused = (status, errors) => {
+      const reason = Object.entries(errors).map(([field, message]) => `${field}: ${message}`).join(' ') || 'no reason was given';
+      return Object.assign(new Refusal(502, 'JiraFailed', `Jira answered ${status} to create the issue: ${reason}`), { jira: { status, reason, fields: Object.keys(errors) } });
+    };
+    const NOT_ON_SCREEN = { priority: "Field 'priority' cannot be set. It is not on the appropriate screen, or unknown." };
+
+    it('raises the issue without a priority when Jira will not set one, as a team-managed project will not', async () => {
+      const refuse = { createIssue: (asked) => (asked.fields.priority ? createRefused(400, NOT_ON_SCREEN) : null) };
+      const { status, body, jira, log } = await send(ask('open', { ticket: TICKET }), { jira: fakeJira({ refuse }) });
+      assert.deepEqual([status, body.ticketNumber, body.state, body.created], [200, 'SOC-7', 'open', true]);
+
+      const [first, second] = jira.named('createIssue').map((call) => call[1]);
+      assert.equal(jira.named('createIssue').length, 2);
+      assert.deepEqual(first.fields.priority, { name: 'High' });
+      assert.equal('priority' in second.fields, false);
+      assert.deepEqual({ ...second.fields, priority: first.fields.priority }, first.fields, 'everything else is asked for as it was');
+      assert.deepEqual(second.properties, [{ key: 'socIncident', value: { correlationId: CID } }]);
+      assert.match(log.lines[0], /^warn Jira would not set the priority High on an issue in SOC \(400\), so the issue is raised without one: priority: Field 'priority' cannot be set\./);
+    });
+
+    it('does the same for a priority the site has no name for', async () => {
+      const refuse = { createIssue: (asked) => (asked.fields.priority ? createRefused(400, { priority: 'The priority selected is invalid.' }) : null) };
+      const { status, jira } = await send(ask('open', { ticket: TICKET }), { jira: fakeJira({ refuse }) });
+      assert.deepEqual([status, jira.named('createIssue').length], [200, 2]);
+    });
+
+    it('asks once and passes on why when Jira refuses for any other reason', async () => {
+      const refusals = [
+        createRefused(400, { issuetype: 'The issue type selected is invalid.' }),
+        createRefused(400, { ...NOT_ON_SCREEN, labels: "Field 'labels' cannot be set." }),
+        createRefused(400, {}),
+        createRefused(403, NOT_ON_SCREEN),
+        createRefused(503, {}),
+        new Refusal(502, 'JiraFailed', 'Jira could not be reached to create the issue.'),
+      ];
+      for (const refusal of refusals) {
+        const { status, body, jira } = await send(ask('open', { ticket: TICKET }), { jira: fakeJira({ refuse: { createIssue: refusal } }) });
+        assert.deepEqual([status, body.error.code, jira.named('createIssue').length], [502, 'JiraFailed', 1], refusal.message);
+        assert.equal(body.error.message, refusal.message);
+      }
+    });
+
+    it('fails when Jira refuses the issue without a priority as well', async () => {
+      const refuse = { createIssue: (asked) => createRefused(400, asked.fields.priority ? NOT_ON_SCREEN : { issuetype: 'The issue type selected is invalid.' }) };
+      const { status, body, jira } = await send(ask('open', { ticket: TICKET }), { jira: fakeJira({ refuse }) });
+      assert.deepEqual([status, body.error.code, jira.named('createIssue').length], [502, 'JiraFailed', 2]);
+      assert.match(body.error.message, /issue type selected is invalid/);
+    });
+
+    it('does not ask again over a priority it never asked for', async () => {
+      const refuse = { createIssue: createRefused(400, NOT_ON_SCREEN) };
+      const { status, jira } = await send(ask('open', { ticket: { ...TICKET, severity: 'Medium' } }), { jira: fakeJira({ refuse }) });
+      assert.deepEqual([status, jira.named('createIssue').length], [502, 1]);
     });
 
     it('does not create when the search fails: an outage is never read as no issue', async () => {

@@ -20,6 +20,13 @@ function reason(body) {
   return typeof body === 'string' && body !== '' ? body.slice(0, 300) : 'no reason was given';
 }
 
+// The fields Jira's refusal names, when it names any: a create it will not make says which field it
+// is about.
+function fieldsNamed(body) {
+  const errors = body !== null && typeof body === 'object' ? body.errors : null;
+  return errors !== null && typeof errors === 'object' ? Object.keys(errors) : [];
+}
+
 function forgeClient(api, route) {
   async function call(what, path, options, missingIsNull = false) {
     let response;
@@ -41,9 +48,10 @@ function forgeClient(api, route) {
     }
     if (response.status < 200 || response.status > 299) {
       const refusal = new Refusal(502, 'JiraFailed', `Jira answered ${response.status} to ${what}: ${reason(body)}`);
-      // What Jira said, kept apart from the sentence: the one caller that can tell a refusal from an
-      // outage (a move, in tickets.js) reads the status here and never out of the message.
-      refusal.jira = { status: response.status, reason: reason(body) };
+      // What Jira said, kept apart from the sentence: the callers that can tell a refusal from an
+      // outage (a move and a create, in tickets.js) read the status and the fields here, and never
+      // out of the message.
+      refusal.jira = { status: response.status, reason: reason(body), fields: fieldsNamed(body) };
       throw refusal;
     }
     return body;
