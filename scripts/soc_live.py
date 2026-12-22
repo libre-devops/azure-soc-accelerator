@@ -765,13 +765,33 @@ def recorded(sentinel, incident, stages, failures_allowed=False):
     return None
 
 
-def alert_opened(sentinel, since):
+def for_test_alert(sentinel, run, judged):
+    """Whether an intake run was called with the action group's test alert. Azure Monitor writes its
+    test alert about a made-up subscription, so an alert about this one is a real alert that fired
+    while the test was running, and a run called with no alert at all is another caller's request
+    under an id shaped like an alert's, which intake refuses. judged keeps each run's answer."""
+    if run["id"] not in judged:
+        try:
+            body = sentinel.trigger_body("intake", run["id"]) or {}
+        except Failed:
+            # The run has not yet recorded what called it: it is asked about again at the next look.
+            return False
+        essentials = (body.get("data") or {}).get("essentials") if isinstance(body.get("data"), dict) else None
+        alert_id = ((essentials or {}).get("alertId") or "").lower()
+        judged[run["id"]] = bool(alert_id) and not alert_id.startswith(f"/subscriptions/{sentinel.azure.subscription().lower()}/")
+    return judged[run["id"]]
+
+
+def alert_opened(sentinel, since, judged):
     """intake's run for the test alert and the ticket it answered with, once every run the alert
-    started has finished; else None. The run is the first intake run for an alert since the test."""
+    started has finished; else None. The run is the first intake run since the test that the test
+    alert itself called: a real alert, and a request under an alert's kind of id, can reach intake
+    in the same minutes."""
     candidates = sorted(
         (run for run in sentinel.recent_runs("intake") if run["start"][:19] >= since and ALERT_TRACKING.match(run["tracking"] or "")),
         key=lambda run: run["start"],
     )
+    candidates = [run for run in candidates if for_test_alert(sentinel, run, judged)]
     if not candidates:
         return None
     first = candidates[0]
@@ -845,7 +865,8 @@ def alert_e2e(sentinel, arguments, out=print, sleep=None):
     sentinel.send_test_alert(receiver)
     group = sentinel.estate.health_action_group
     out(f"{group} sent its test alert to intake (and to no one else). Waiting for intake...")
-    run, ticket = wait_for(lambda: alert_opened(sentinel, since), arguments.timeout_minutes, "intake to take the test alert", sleep=sleep)
+    judged = {}
+    run, ticket = wait_for(lambda: alert_opened(sentinel, since, judged), arguments.timeout_minutes, "intake to take the test alert", sleep=sleep)
     number, tracking = ticket["ticketNumber"], run["tracking"]
     out(f"Ticket {number} ({ticket.get('ticketSystem')}) holds {tracking}: {ticket.get('ticketUrl')}")
     alert = copy.deepcopy(sentinel.trigger_body("intake", run["id"]))

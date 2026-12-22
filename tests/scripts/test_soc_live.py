@@ -440,11 +440,12 @@ ALERT_GUID = "12345678-1234-1234-1234-1234567890ab"
 ALERT_TRACKING = f"alert-{ALERT_GUID}"
 INTAKE_ID = f"/subscriptions/{SUBSCRIPTION}/resourceGroups/rg-ldo-uks-dev-002/providers/Microsoft.Logic/workflows/{PREFIX}intake"
 CALLBACK = "https://prod-00.uksouth.logic.azure.com/workflows/x/triggers/When_called/paths/invoke?sp=x&sig=not-to-be-printed"
+# Azure Monitor writes its test alert about a made-up subscription, which is how it is told from a real one.
 TEST_ALERT = {
     "schemaId": "azureMonitorCommonAlertSchema",
     "data": {
         "essentials": {
-            "alertId": f"/subscriptions/{SUBSCRIPTION}/providers/Microsoft.AlertsManagement/alerts/{ALERT_GUID}",
+            "alertId": f"/subscriptions/11111111-1111-1111-1111-111111111111/providers/Microsoft.AlertsManagement/alerts/{ALERT_GUID}",
             "alertRule": "test-logAlertRule-v2",
             "severity": "Sev3",
             "monitorCondition": "Fired",
@@ -477,6 +478,7 @@ class FakeAlertAzure(FakeAzure):
         self.notifications = []
         self.posted = []
         self.steps = {}
+        self.triggers = {}
         self.count = 0
 
     def add_run(self, workflow, status, steps=(), tracking=ALERT_TRACKING, error=None):
@@ -509,7 +511,7 @@ class FakeAlertAzure(FakeAzure):
                 for name, link in self.steps[path.split("/")[-2]]
             ]}
         if method == "GET" and "/runs/" in path:
-            return {"properties": {"trigger": {"outputsLink": {"uri": "signed:trigger"}}}}
+            return {"properties": {"trigger": {"outputsLink": {"uri": f"signed:trigger:{path.rsplit('/', 1)[1]}"}}}}
         return super().arm(method, path, api_version, what, body, parameters)
 
     def signed(self, method, url, what, body=None):
@@ -518,8 +520,9 @@ class FakeAlertAzure(FakeAzure):
         if url.startswith("signed:note:"):
             ticket = self.tickets[url[len("signed:note:"):]]
             return {"statusCode": 200, "body": {**ticket, "state": self.note_state, "created": False}}
-        if url == "signed:trigger":
-            return {"headers": {}, "body": copy.deepcopy(TEST_ALERT)}
+        if url.startswith("signed:trigger:"):
+            # What called the run: the test alert, unless the run was given something else.
+            return {"headers": {}, "body": copy.deepcopy(self.triggers.get(url[len("signed:trigger:"):], TEST_ALERT))}
         if method == "POST" and url == CALLBACK:
             self.posted.append(copy.deepcopy(body))
             essentials = body["data"]["essentials"]
@@ -562,6 +565,27 @@ class AlertTests(unittest.TestCase):
         self.assertEqual((essentials["monitorCondition"], essentials["alertId"]), ("Resolved", TEST_ALERT["data"]["essentials"]["alertId"]))
         self.assertRegex(essentials["resolvedDateTime"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
         self.assertNotIn("not-to-be-printed", out + err)
+
+    def test_a_real_alert_and_a_callers_request_that_reach_intake_first_are_not_taken_for_the_test_alert(self):
+        fake = FakeAlertAzure(story=[answered])
+        real = copy.deepcopy(TEST_ALERT)
+        real["data"]["essentials"]["alertId"] = f"/subscriptions/{SUBSCRIPTION}/providers/Microsoft.AlertsManagement/alerts/99999999-9999-9999-9999-999999999999"
+        sent = fake.arm
+
+        def arm(method, path, api_version, what, body=None, parameters=None):
+            answer = sent(method, path, api_version, what, body, parameters)
+            if method == "POST" and path.endswith("/createNotifications"):
+                # Both reach intake in the same second as the test alert and are listed before it,
+                # and neither run names a ticket.
+                fake.triggers[fake.add_run("intake", "Succeeded", tracking="alert-99999999-9999-9999-9999-999999999999")] = real
+                fake.triggers[fake.add_run("intake", "Succeeded", tracking="alert-88888888-8888-8888-8888-888888888888")] = {"operation": "note", "correlationId": "alert-88888888-8888-8888-8888-888888888888"}
+            return answer
+
+        with mock.patch.object(fake, "arm", arm):
+            code, out, err = main(fake, "alert")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn(f"Ticket SIR0010010 (servicenow) holds {ALERT_TRACKING}", out)
+        self.assertIn("PASS: the test alert raised ticket SIR0010010", out)
 
     def test_a_later_run_finds_the_test_ticket_still_open_and_notes_it_again(self):
         fake = FakeAlertAzure(raised={**RAISED, "created": False}, story=[answered])
