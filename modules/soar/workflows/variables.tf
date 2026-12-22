@@ -19,6 +19,17 @@ variable "dispatcher_allowed_caller_ips" {
   default     = []
 }
 
+variable "hosting" {
+  description = "Where the workflows run. consumption: each is a Logic App of its own. standard: each is the one workflow of a Logic App Standard app of the same name. The definitions are the same templates either way. On standard a call from one Logic App to another is rendered as two steps, because an app cannot call a workflow in another app directly, and the Microsoft Sentinel trigger names its connection the way Standard does."
+  type        = string
+  default     = "consumption"
+
+  validation {
+    condition     = contains(["consumption", "standard"], var.hosting)
+    error_message = "hosting must be consumption or standard."
+  }
+}
+
 variable "intake_allowed_caller_ips" {
   description = "Address ranges allowed to call intake's trigger. Empty leaves the trigger open to any address, with the signed callback URL as the gate. It is never passed as an empty list, which the platform reads as other Logic Apps only and would shut out every action group and caller."
   type        = list(string)
@@ -323,6 +334,12 @@ variable "watch" {
     condition     = length(var.watch.offsets_minutes) >= 1 && length(var.watch.offsets_minutes) <= 10 && length(distinct(var.watch.offsets_minutes)) == length(var.watch.offsets_minutes) && alltrue([for m in var.watch.offsets_minutes : m >= 1 && m <= 1440 && floor(m) == m])
     error_message = "watch.offsets_minutes must hold 1 to 10 different whole numbers of minutes, each from 1 to 1440."
   }
+}
+
+variable "web_api_version" {
+  description = "The Microsoft.Web api-version a Logic App Standard app uses when it asks Azure Resource Manager for the address of another app's trigger. Used only when hosting is standard."
+  type        = string
+  default     = "2024-04-01"
 }
 
 variable "workspace_arm_id" {

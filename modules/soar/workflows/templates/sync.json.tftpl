@@ -927,6 +927,7 @@ ${told_actions},
                       "Workflow_-_Ticket_${s.key}": {
                         "type": "Workflow",
                         "description": "Tells the ${s.key} ticket and waits for the answer. It is asked once: the ticket Logic App has already tried again whatever was safe to try again, and an answer it has given is not changed by asking at once. A failure fails this run, and the sweep drives the incident through again later.",
+                        "runAfter": {},
                         "inputs": {
                           "host": {
                             "triggerName": "When_called",
@@ -938,8 +939,7 @@ ${told_actions},
                           "retryPolicy": {
                             "type": "none"
                           }
-                        },
-                        "runAfter": {}
+                        }
                       },
                       "Set_variable_-_Answer_${s.key}": {
                         "type": "SetVariable",
@@ -1184,6 +1184,7 @@ ${told_actions},
                                 "Workflow_-_Note_close_held_${s.key}": {
                                   "type": "Workflow",
                                   "description": "Adds the note to the ${s.key} ticket and waits for the answer. It is asked once, as the close was. A failure fails this run before the ledger records that the ticket was told, so the next run tells it.",
+                                  "runAfter": {},
                                   "inputs": {
                                     "host": {
                                       "triggerName": "When_called",
@@ -1195,8 +1196,7 @@ ${told_actions},
                                     "retryPolicy": {
                                       "type": "none"
                                     }
-                                  },
-                                  "runAfter": {}
+                                  }
                                 }
                               }
                             }%{ if i < length(ticket_systems) - 1 },%{ endif }

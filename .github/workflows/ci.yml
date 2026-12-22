@@ -213,6 +213,12 @@ jobs:
       - name: Run the scenario tests
         run: python3 tests/definitions/scenarios.py --ldo-go "$RUNNER_TEMP/ldo-go"
 
+      # The same scenarios against the same workflows as Logic App Standard hosts them, where a call
+      # to another Logic App is two steps. Each run is also held to where the callee's signed address
+      # may appear.
+      - name: Run the scenario tests on the Logic App Standard render
+        run: python3 tests/definitions/scenarios.py --ldo-go "$RUNNER_TEMP/ldo-go" --hosting standard
+
   scripts:
     name: Script tests and PowerShell analysis
     runs-on: ubuntu-latest
@@ -360,6 +366,12 @@ jobs:
 
       - name: Run the scenario tests
         run: python3 tests/definitions/scenarios.py --ldo-go "$RUNNER_TEMP/ldo-go"
+
+      # The same scenarios against the same workflows as Logic App Standard hosts them, where a call
+      # to another Logic App is two steps. Each run is also held to where the callee's signed address
+      # may appear.
+      - name: Run the scenario tests on the Logic App Standard render
+        run: python3 tests/definitions/scenarios.py --ldo-go "$RUNNER_TEMP/ldo-go" --hosting standard
 
       - name: Run the script tests
         run: python3 -m unittest discover -s tests/scripts

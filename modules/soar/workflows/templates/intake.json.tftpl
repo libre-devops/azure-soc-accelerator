@@ -367,6 +367,7 @@
                             "Workflow_-_Ticket_${s.key}": {
                               "type": "Workflow",
                               "description": "Passes the request to the ${s.key} ticket Logic App as it came, destination and all, and waits for the answer: that Logic App looks the destination up again for itself. It is not tried again here: the caller is waiting, so it is told at once and decides whether to ask again.",
+                              "runAfter": {},
                               "inputs": {
                                 "host": {
                                   "triggerName": "When_called",
@@ -378,8 +379,7 @@
                                 "retryPolicy": {
                                   "type": "none"
                                 }
-                              },
-                              "runAfter": {}
+                              }
                             },
                             "Set_variable_-_Answer_from_${s.key}": {
                               "type": "SetVariable",
@@ -582,6 +582,7 @@
                             "Workflow_-_Open_alert_ticket_${s.key}": {
                               "type": "Workflow",
                               "description": "Asks the ${s.key} ticket Logic App to open the ticket and waits for its answer. It looks for a ticket with this correlation id before it creates one, so an alert sent twice gets one ticket. Nothing drives an alert through again, so a call that fails is made again here, ${alert_tries.count} more times and ${alert_tries.minutes} minutes apart. The wait is what makes asking again safe: a ticket Logic App gives up on an open within about 8 minutes, so the try before has ended, and Jira's search, which trails a new issue by a moment, has caught up. The lookup then finds a ticket the earlier try made, and no second one is raised. A refusal is not asked again.",
+                              "runAfter": {},
                               "inputs": {
                                 "host": {
                                   "triggerName": "When_called",
@@ -600,8 +601,7 @@
                                   "count": ${alert_tries.count},
                                   "interval": "PT${alert_tries.minutes}M"
                                 }
-                              },
-                              "runAfter": {}
+                              }
                             },
                             "Set_variable_-_Opened_in_${s.key}": {
                               "type": "SetVariable",
@@ -683,6 +683,7 @@
                                     "Workflow_-_Note_alert_resolved_${s.key}": {
                                       "type": "Workflow",
                                       "description": "Asks the ${s.key} ticket Logic App to note on the ticket that Azure Monitor resolved the alert, and when, and that the ticket is left open for a person to close. It is asked once, so the note is never written twice: the ticket Logic App tries a note three times itself, and the open just before has shown the ticket system is answering. A note that still fails fails this run, which is how people hear of it. It never asks for a closed ticket to be carried on in a new one: the note belongs on the alert's own ticket or nowhere.",
+                                      "runAfter": {},
                                       "inputs": {
                                         "host": {
                                           "triggerName": "When_called",
@@ -700,8 +701,7 @@
                                         "retryPolicy": {
                                           "type": "none"
                                         }
-                                      },
-                                      "runAfter": {}
+                                      }
                                     }
                                   }
                                 }%{ if i < length(ticket_systems) - 1 },%{ endif }

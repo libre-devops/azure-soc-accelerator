@@ -14,21 +14,29 @@ locals {
   # whether a failed open is tried again at once. The second render's names carry the system, which
   # keeps the two apart.
   renders = {
-    servicenow = "logic-ldo-uks-dev"
-    jira       = "logic-ldo-uks-dev-jira"
+    servicenow = { name_prefix = "logic-ldo-uks-dev", ticket_system = "servicenow", hosting = "consumption" }
+    jira       = { name_prefix = "logic-ldo-uks-dev-jira", ticket_system = "jira", hosting = "consumption" }
+    # The first render again, as Logic App Standard hosts it: one app for each workflow. Its names
+    # carry "std", which keeps it apart from the other two.
+    standard = { name_prefix = "logic-ldo-uks-dev-std", ticket_system = "servicenow", hosting = "standard" }
   }
 
   gate = merge(
     module.workflows["servicenow"].gate,
     { for name, workflow in module.workflows["jira"].gate : name => workflow if strcontains(name, "-responder-") || endswith(name, "-intake") },
   )
+
+  # Kept apart from the gate above: the scenario tests run the Consumption definitions, and the
+  # Standard ones are checked for what the rewrite must have done to them.
+  gate_standard = module.workflows["standard"].gate
 }
 
 module "workflows" {
   source   = "../"
   for_each = local.renders
 
-  name_prefix       = each.value
+  hosting           = each.value.hosting
+  name_prefix       = each.value.name_prefix
   resource_group_id = local.resource_group_id
 
   claim_stale_minutes = 15
@@ -64,7 +72,7 @@ module "workflows" {
   skipped = {
     products = ["Microsoft Defender for Cloud Apps", "Microsoft Cloud App Security", "Azure Security Center for IoT"]
   }
-  ticket_system = each.key
+  ticket_system = each.value.ticket_system
 
   ledger_table_url     = "https://saldouksdev001.table.core.windows.net/ledger"
   logs_ingestion_uri   = "https://dce-ldo-uks-dev-001.uksouth-1.ingest.monitor.azure.com/dataCollectionRules/dcr-00000000000000000000000000000000/streams/Custom-SocIncidents_CL?api-version=2023-01-01"
@@ -150,6 +158,11 @@ module "workflows" {
   tenant_id        = "00000000-0000-0000-0000-000000000000"
   workspace_arm_id = "${local.platform_rg_id}/providers/Microsoft.OperationalInsights/workspaces/log-ldo-uks-dev-001"
   workspace_guid   = "00000000-0000-0000-0000-000000000000"
+}
+
+output "gate_standard" {
+  description = "The same for the Logic App Standard render, with what each app's package holds."
+  value       = local.gate_standard
 }
 
 output "gate" {

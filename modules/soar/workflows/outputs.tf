@@ -5,9 +5,15 @@ output "gate" {
       connections = keys(try(w.connections, {}))
       definition  = w.definition
       parameters  = w.parameters
+      standard    = try(local.standard_apps[name], null)
       supplied    = keys(w.parameters)
     }
   }
+}
+
+output "dispatcher_playbook_id" {
+  description = "The id Microsoft Sentinel runs the dispatcher by, for an automation rule's playbook. On Consumption it is the Logic App's id. On Standard it is the app's id and then /workflows/ and the workflow's name."
+  value       = local.dispatcher_playbook_id
 }
 
 output "ids" {
@@ -18,6 +24,28 @@ output "ids" {
 output "names" {
   description = "The workflow names: the dispatcher, intake, skipped, sync, sweep, watch, a map of responder key to name and a map of ticket system to name."
   value       = local.names
+}
+
+output "standard" {
+  description = "Only when hosting is standard, and empty otherwise. For each app, keyed by name: workflow_json (its one workflow, stateful, with no parameter declarations), parameters_json (the app's parameters.json), connections (the connection names its connections.json needs) and callees (the apps it calls, each of which it needs a role on to read the trigger's address)."
+  value = {
+    for name, app in local.standard_apps : name => {
+      callees         = app.callees
+      connections     = app.connections
+      parameters_json = app.parameters_json
+      workflow_json   = app.workflow_json
+    }
+  }
+
+  precondition {
+    condition     = alltrue([for app in values(local.standard_apps) : app.unconverted == 0])
+    error_message = "A call to another Logic App was not rewritten for Standard, in: ${join(", ", [for name, app in local.standard_apps : name if app.unconverted > 0])}. A Workflow action must be written as the templates write it: type, description, runAfter, then inputs with the host block first."
+  }
+
+  precondition {
+    condition     = alltrue([for app in values(local.standard_apps) : length(app.unsupplied) == 0])
+    error_message = "A parameter is declared with no default and given no value: ${join("; ", [for name, app in local.standard_apps : "${name}: ${join(", ", app.unsupplied)}" if length(app.unsupplied) > 0])}."
+  }
 }
 
 output "sweep_query" {

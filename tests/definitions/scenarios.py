@@ -8,7 +8,12 @@ system.
 
 Render first (`python3 scripts/render_definitions.py`), then:
 
-    python3 tests/definitions/scenarios.py [--ldo-go PATH] [--only TEXT]
+    python3 tests/definitions/scenarios.py [--ldo-go PATH] [--only TEXT] [--hosting standard]
+
+With `--hosting standard` the same scenarios run the same workflows as Logic App Standard hosts
+them (build/standard). There a call to another Logic App is two steps, and the first, which reads
+the callee's address, is given a made-up address here. Nothing else about a scenario changes, so a
+scenario that passes on one and fails on the other has found a difference the rewrite made.
 
 Scenarios marked `exit` run a workflow's failure exit, which reads how every step ended, including
 steps in a branch the run never took. They are skipped, and reported as skipped, when the ldo-go in
@@ -39,9 +44,26 @@ import tempfile
 import urllib.parse
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
-DEFINITIONS = ROOT / "build" / "definitions"
-PARAMETERS = ROOT / "build" / "parameters"
-PREFIX = "logic-ldo-uks-dev-"
+# Which render the scenarios run. It is read here and not in main, because some scenarios read a
+# rendered definition as they are listed.
+_hosting = argparse.ArgumentParser(add_help=False)
+_hosting.add_argument("--hosting", choices=("consumption", "standard"), default="consumption")
+STANDARD = _hosting.parse_known_args()[0].hosting == "standard"
+BUILD = ROOT / "build" / "standard" if STANDARD else ROOT / "build"
+DEFINITIONS = BUILD / "definitions"
+PARAMETERS = BUILD / "parameters"
+# The names the checks are written with, and the names the render in use gives.
+CONSUMPTION_PREFIX = "logic-ldo-uks-dev-"
+PREFIX = "logic-ldo-uks-dev-std-" if STANDARD else CONSUMPTION_PREFIX
+# On Standard, the step that reads the address of the Logic App the next step calls.
+ADDRESS_STEP = "HTTP_-_Callback_URL_for_"
+# The made-up signature each made-up address carries, to find wherever a run puts it.
+SIGNATURE = "made-up-signature-0f1e2d3c"
+# How the id Microsoft Sentinel runs the dispatcher by ends: the Logic App's on Consumption, and on
+# Standard the app's and then its one workflow's.
+DISPATCHER_PLAYBOOK = (
+    f"Microsoft.Web/sites/{PREFIX}dispatcher/workflows/{PREFIX}dispatcher" if STANDARD else f"Microsoft.Logic/workflows/{PREFIX}dispatcher"
+)
 NOW = "2026-01-10T00:00:05Z"
 
 CID = "11111111-2222-3333-4444-555555555555"
@@ -282,16 +304,16 @@ def contract_problems(case, run):
         if not name.startswith("Workflow_-_") or step["status"] == "Skipped":
             continue
         sent = run.sent(name)
-        callee = (((sent.get("host") or {}).get("workflow") or {}).get("id", "") if isinstance(sent, dict) else "").rsplit("/", 1)[-1]
+        target = callee_app(run, name)
         # The ticket Logic Apps are rendered once and called from both renders, so the one a render
         # with Jira for new tickets names is found without that render's own prefix.
-        schema = trigger_schema(DEFINITIONS / f"{callee}.json") or trigger_schema(DEFINITIONS / f"{callee.replace(f'{PREFIX}jira-', PREFIX, 1)}.json")
+        schema = trigger_schema(DEFINITIONS / f"{target}.json") or trigger_schema(DEFINITIONS / f"{target.replace(f'{PREFIX}jira-', PREFIX, 1)}.json")
         if schema is None:
-            problems.append(f"{name} calls {callee or 'nothing'}, which is not a rendered Logic App with a checked trigger")
+            problems.append(f"{name} calls {target or 'nothing'}, which is not a rendered Logic App with a checked trigger")
             continue
         found = misfit(sent.get("body"), schema, f"what {name} sends")
         if found:
-            problems.append(f"{callee} would refuse it at its trigger: {found}")
+            problems.append(f"{target} would refuse it at its trigger: {found}")
     return problems
 
 
@@ -361,8 +383,36 @@ def holds(got, wanted):
 
 
 def called(run):
-    """The calls to another service a run made, by step name."""
-    return sorted(name for name, step in run.steps.items() if name.startswith(("HTTP_-_", "Workflow_-_")) and step["status"] != "Skipped")
+    """The calls to another service a run made, by step name.
+
+    On Standard a step that reads another Logic App's address is part of the call that follows it,
+    and is not listed apart.
+    """
+    return sorted(
+        name for name, step in run.steps.items()
+        if name.startswith(("HTTP_-_", "Workflow_-_")) and not name.startswith(ADDRESS_STEP) and step["status"] != "Skipped"
+    )
+
+
+def callee_app(run, name):
+    """The rendered Logic App a call went to: on Standard, the app whose address was read for it."""
+    if STANDARD:
+        asked = run.steps.get(ADDRESS_STEP + name.removeprefix("Workflow_-_"))
+        sent = Run._value(asked["inputs"]) if asked else None
+        found = re.search(r"/providers/Microsoft\.Web/sites/([^/]+)/", sent.get("uri", "") if isinstance(sent, dict) else "")
+        return found[1] if found else ""
+    sent = run.sent(name)
+    return (((sent.get("host") or {}).get("workflow") or {}).get("id", "") if isinstance(sent, dict) else "").rsplit("/", 1)[-1]
+
+
+def callee(run, name):
+    """The same, by the name the Consumption render gives it, so a check reads the same for both."""
+    return CONSUMPTION_PREFIX + callee_app(run, name).removeprefix(PREFIX)
+
+
+def playbook(run):
+    """The playbook a run asked Microsoft Sentinel to run, from its resource provider on."""
+    return run.body("HTTP_-_Run_dispatcher")["logicAppsResourceId"].split("/providers/", 1)[1]
 
 
 # Dispatcher --------------------------------------------------------------------------------------
@@ -921,7 +971,7 @@ scenario("purview: a confidential title, raised in its own destination, and the 
     ("the title says it is confidential", lambda run: same(run.gave("Compose_-_Ticket")["title"], 'Confidential: Incident 7001: Unfamiliar sign-in properties for "alex"')),
     ("and so does the opened row, for whoever reads the incident table", lambda run: same(run.body("HTTP_-_Record_opened")[0]["Confidential"], True)),
     ("the open names the destination", lambda run: same((run.body("Workflow_-_Open_ticket")["operation"], run.body("Workflow_-_Open_ticket")["destination"]), ("open", "confidential"))),
-    ("through the ticket Logic App of the destination's system", lambda run: same(run.sent("Workflow_-_Open_ticket")["host"]["workflow"]["id"].rsplit("/", 1)[1], "logic-ldo-uks-dev-ticket-servicenow")),
+    ("through the ticket Logic App of the destination's system", lambda run: same(callee(run, "Workflow_-_Open_ticket"), "logic-ldo-uks-dev-ticket-servicenow")),
     ("the ledger keeps the destination, for every later change", lambda run: same({key: run.body("HTTP_-_Record_ticket_on_ledger")[key] for key in ("State", "TicketSystem", "TicketDestination", "TicketId")},
         {"State": "open", "TicketSystem": "servicenow", "TicketDestination": "confidential", "TicketId": "9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b"})),
     ("handling comes first", lambda run: same(sections(run)[0], ("Handling", HANDLING))),
@@ -962,7 +1012,7 @@ scenario("purview: the insider risk part, the subject and what the alert says th
 
 scenario("purview with Jira for new tickets: still raised in its ServiceNow destination, through ServiceNow's ticket Logic App", "jira-responder-purview",
     purview(DLP_ALERTS, [DLP]), RAISED, "Succeeded", [
-    ("the ticket Logic App called", lambda run: same(run.sent("Workflow_-_Open_ticket")["host"]["workflow"]["id"].rsplit("/", 1)[1], "logic-ldo-uks-dev-jira-ticket-servicenow")),
+    ("the ticket Logic App called", lambda run: same(callee(run, "Workflow_-_Open_ticket"), "logic-ldo-uks-dev-jira-ticket-servicenow")),
     ("asked once, as every responder asks", lambda run: same(run.sent("Workflow_-_Open_ticket").get("retryPolicy"), {"type": "none"})),
     ("the destination", lambda run: same(run.body("Workflow_-_Open_ticket")["destination"], "confidential")),
 ])
@@ -1894,7 +1944,7 @@ scenario("a destination the deployment has not set up: refused with a 400, and n
 # above in one step: which ticket Logic App it calls.
 scenario("with Jira for new tickets: raised through Jira's ticket Logic App, and a failed open is not tried again at once", "jira-responder-identity", ENVELOPE,
     {**RAISED, "Workflow_-_Open_ticket": ok(200, ISSUE)}, "Succeeded", [
-    ("the ticket Logic App called", lambda run: same(run.sent("Workflow_-_Open_ticket")["host"]["workflow"]["id"].rsplit("/", 1)[1], "logic-ldo-uks-dev-jira-ticket-jira")),
+    ("the ticket Logic App called", lambda run: same(callee(run, "Workflow_-_Open_ticket"), "logic-ldo-uks-dev-jira-ticket-jira")),
     ("not tried again", lambda run: same(run.sent("Workflow_-_Open_ticket").get("retryPolicy"), {"type": "none"})),
     ("ledger", lambda run: same({key: run.body("HTTP_-_Record_ticket_on_ledger")[key] for key in ("State", "TicketSystem", "TicketId", "TicketNumber")},
         {"State": "open", "TicketSystem": "jira", "TicketId": "10042", "TicketNumber": "SOC-7"})),
@@ -1905,7 +1955,7 @@ scenario("with Jira for new tickets: raised through Jira's ticket Logic App, and
 # lasts claim_stale_minutes. Asked five times of a ServiceNow that has stopped answering, one open
 # ran for about an hour, long after another run could take the claim over and raise a second ticket.
 scenario("with ServiceNow for new tickets: a failed open is not tried again at once either, so the run never outlasts its claim", "responder-identity", ENVELOPE, RAISED, "Succeeded", [
-    ("the ticket Logic App called", lambda run: same(run.sent("Workflow_-_Open_ticket")["host"]["workflow"]["id"].rsplit("/", 1)[1], "logic-ldo-uks-dev-ticket-servicenow")),
+    ("the ticket Logic App called", lambda run: same(callee(run, "Workflow_-_Open_ticket"), "logic-ldo-uks-dev-ticket-servicenow")),
     ("asked once", lambda run: same(run.sent("Workflow_-_Open_ticket").get("retryPolicy"), {"type": "none"})),
 ])
 
@@ -2683,7 +2733,7 @@ scenario("two incidents found (each value sent as text): both are driven and rec
         [("redriven", "00000007-0000-0000-0000-000000000000", 7, "7007", "The incident has no ticket"),
          ("redriven", "00000008-0000-0000-0000-000000000000", 8, "7008", "The incident's status is Closed and its ticket was last told Active")])),
     ("the playbook run is asked of the incident", lambda run: same(run.sent("HTTP_-_Run_dispatcher")["uri"].split("/providers/Microsoft.SecurityInsights/")[1].split("?")[0], "incidents/00000008-0000-0000-0000-000000000000/runPlaybook")),
-    ("the playbook is the dispatcher", lambda run: same(run.body("HTTP_-_Run_dispatcher")["logicAppsResourceId"].rsplit("/", 1)[1], "logic-ldo-uks-dev-dispatcher")),
+    ("the playbook is the dispatcher", lambda run: same(playbook(run), DISPATCHER_PLAYBOOK)),
     ("each row carries the time the sweep took the incidents up, not the time it was written", lambda run: same([r["TimeGenerated"] for r in run.body("HTTP_-_Record_redriven")], [run.gave("Compose_-_Taken_up_at")] * 2)),
     ("no row of the sweep's says an incident is confidential: it reads no ledger and no alerts, so it cannot tell", lambda run: same([r["Confidential"] for r in run.body("HTTP_-_Record_redriven")], [False, False])),
     ("every try is kept, with how it ended", lambda run: same(sorted((d["value"]["incident"]["incidentNumber"], d["value"]["status"], d["value"]["code"]) for d in run.each("Append_to_array_variable_-_Drive")), [(7, "Succeeded", "204"), (8, "Succeeded", "204")])),
@@ -2740,7 +2790,7 @@ scenario("one incident cannot be driven: the others still are, it gets a failed 
     ("both have their redriven row, which is what paces the next try", lambda run: same([(r["Stage"], r["IncidentNumber"], r["Detail"]) for r in run.body("HTTP_-_Record_redriven")],
         [("redriven", 7, "The incident has no ticket"), ("redriven", 8, "The incident's status is Closed and its ticket was last told New (try 3)")])),
     ("the one that could not be driven has a failed row under its own correlation id", lambda run: same([(r["Stage"], r["CorrelationId"], r["IncidentNumber"], r["ProviderIncidentId"], r["Severity"], r["Status"], r["Workflow"]) for r in run.body("HTTP_-_Record_not_driven")],
-        [("failed", "00000007-0000-0000-0000-000000000000", 7, "7007", "High", "New", "logic-ldo-uks-dev-sweep")])),
+        [("failed", "00000007-0000-0000-0000-000000000000", 7, "7007", "High", "New", f"{PREFIX}sweep")])),
     ("saying what Sentinel answered", lambda run: starts(run.body("HTTP_-_Record_not_driven")[0]["Detail"], "The sweep could not run the dispatcher on the incident (404): ")),
     ("in Sentinel's own words", lambda run: holds(run.body("HTTP_-_Record_not_driven")[0]["Detail"], "Incident was not found")),
     ("the run's own failed row counts them and names the first", lambda run: starts(run.body("HTTP_-_Record_failure")[0]["Detail"],
@@ -2830,8 +2880,8 @@ scenario("two incidents whose tickets opened a while ago (one value sent as text
     {"HTTP_-_Find_incidents": ok(200, {"tables": [{"name": "PrimaryResult", "rows": [[opened(7, 5)], [json.loads(opened(8, 35))]]}]}), "HTTP_-_Run_dispatcher": ok(204)}, "Succeeded", [
     ("each incident's playbook run is asked for", lambda run: same(run.sent("HTTP_-_Run_dispatcher")["uri"].split("/providers/Microsoft.SecurityInsights/")[1].split("?")[0],
         "incidents/00000008-0000-0000-0000-000000000000/runPlaybook")),
-    ("the playbook is the dispatcher, in this tenant", lambda run: same((run.body("HTTP_-_Run_dispatcher")["logicAppsResourceId"].rsplit("/", 1)[1], bool(run.body("HTTP_-_Run_dispatcher")["tenantId"])),
-        ("logic-ldo-uks-dev-dispatcher", True))),
+    ("the playbook is the dispatcher, in this tenant", lambda run: same((playbook(run), bool(run.body("HTTP_-_Run_dispatcher")["tenantId"])),
+        (DISPATCHER_PLAYBOOK, True))),
     ("as watch's own identity, to Azure Resource Manager", lambda run: same(run.sent("HTTP_-_Run_dispatcher")["authentication"], {"type": "ManagedServiceIdentity", "audience": "https://management.azure.com/"})),
     ("its only calls: the query and the playbook runs", lambda run: same(called(run), ["HTTP_-_Find_incidents", "HTTP_-_Run_dispatcher"])),
     ("no fault", lambda run: same(run.gave("Compose_-_Run_result"), "ok")),
@@ -2994,7 +3044,8 @@ def operations(workflow):
 
     def walk(actions):
         for name, action in actions.items():
-            if action["type"] == "Workflow":
+            # On Standard a call to another Logic App keeps its name and is an HTTPS request.
+            if action["type"] == "Workflow" or (STANDARD and name.startswith("Workflow_-_")):
                 body = action["inputs"].get("body")
                 found[name] = body.get("operation") if isinstance(body, dict) else "the caller's"
             walk(action.get("actions", {}))
@@ -3043,13 +3094,24 @@ def waits_for(workflow, *names, statuses=False):
     return [found[name] for name in names]
 
 
-def kinds(workflow):
-    """Every type of action in a rendered definition."""
-    found = set()
+def reaches_outside(workflow):
+    """The steps of a rendered definition that could reach something other than another Logic App.
+
+    On Consumption a call to another Logic App is a Workflow action, so every HTTPS request and
+    every connector step is listed. On Standard such a call is two HTTPS requests, and those two
+    are not listed when they are exactly that: one to Azure Resource Manager for a trigger's
+    address, and one to the address it gave.
+    """
+    found = []
 
     def walk(actions):
-        for action in actions.values():
-            found.add(action["type"])
+        for name, action in actions.items():
+            if action["type"] in ("Http", "ApiConnection", "ApiConnectionWebhook"):
+                uri = str(action["inputs"].get("uri", "")) if isinstance(action.get("inputs"), dict) else ""
+                asks = name.startswith(ADDRESS_STEP) and re.fullmatch(r"https://management\.azure\.com/.+/providers/Microsoft\.Web/sites/.+/listCallbackUrl", uri)
+                calls = name.startswith("Workflow_-_") and uri == f"@{{body('{ADDRESS_STEP}{name.removeprefix('Workflow_-_')}')?['value']}}"
+                if not (STANDARD and action["type"] == "Http" and (asks or calls)):
+                    found.append(name)
             walk(action.get("actions", {}))
             walk(action.get("else", {}).get("actions", {}))
             walk(action.get("default", {}).get("actions", {}))
@@ -3057,13 +3119,13 @@ def kinds(workflow):
                 walk(case.get("actions", {}))
 
     walk(json.loads((DEFINITIONS / f"{PREFIX}{workflow}.json").read_text(encoding="utf-8"))["actions"])
-    return found
+    return sorted(found)
 
 
 scenario("a fired alert: answered at once, then a ticket is opened for it, with alert- and the alert's own id as its correlation id", "intake", alert(), OPENED, "Succeeded", [
     ("answered at once", lambda run: same((run.sent("Response_-_Accepted")["statusCode"], run.body("Response_-_Accepted")["correlationId"]), (202, ALERT_CID))),
     ("the correlation id fits ServiceNow's field", lambda run: True if len(run.gave("Compose_-_Correlation_id")) <= 100 else "it is longer than 100 characters"),
-    ("the ticket Logic App new tickets go to", lambda run: same(run.sent("Workflow_-_Open_alert_ticket_servicenow")["host"]["workflow"]["id"].rsplit("/", 1)[1], "logic-ldo-uks-dev-ticket-servicenow")),
+    ("the ticket Logic App new tickets go to", lambda run: same(callee(run, "Workflow_-_Open_alert_ticket_servicenow"), "logic-ldo-uks-dev-ticket-servicenow")),
     ("request", lambda run: same({key: run.body("Workflow_-_Open_alert_ticket_servicenow")[key] for key in ("operation", "correlationId", "destination")},
         {"operation": "open", "correlationId": ALERT_CID, "destination": ""})),
     ("ticket", lambda run: same({key: run.body("Workflow_-_Open_alert_ticket_servicenow")["ticket"][key] for key in ("title", "severity", "summary", "sourceUrl")},
@@ -3106,7 +3168,7 @@ for how in ("left out", "null", "an empty list"):
 # however many share a table with incident tickets, neither ever meets one.
 scenario("a ticket intake raises is the ticket system's alone: no ledger row, no incident row and no call to Sentinel, so sync and the sweep never meet it", "intake", alert(), OPENED, "Succeeded", [
     ("its one call is to the ticket Logic App", lambda run: same(called(run), ["Workflow_-_Open_alert_ticket_servicenow"])),
-    ("nothing in it can reach the ledger, the incident table or Sentinel", lambda run: True if not kinds("intake") & {"Http", "ApiConnection", "ApiConnectionWebhook"} else f"it has {kinds('intake')}"),
+    ("nothing in it can reach the ledger, the incident table or Sentinel", lambda run: same(reaches_outside("intake"), [])),
 ])
 
 # A resolved alert's ticket is never closed by intake: an alert resolves when its condition stops,
@@ -3167,7 +3229,7 @@ scenario("a resolved alert whose ticket is closed already: it is left as whoever
 
 scenario("an alert naming a destination: raised by the ticket Logic App of that destination's system, which is given the name", "intake", alert(destination="service-desk"),
     {"Workflow_-_Open_alert_ticket_jira": ok(200, ISSUE)}, "Succeeded", [
-    ("Jira's ticket Logic App", lambda run: same(run.sent("Workflow_-_Open_alert_ticket_jira")["host"]["workflow"]["id"].rsplit("/", 1)[1], "logic-ldo-uks-dev-ticket-jira")),
+    ("Jira's ticket Logic App", lambda run: same(callee(run, "Workflow_-_Open_alert_ticket_jira"), "logic-ldo-uks-dev-ticket-jira")),
     ("the name goes with it", lambda run: same(run.body("Workflow_-_Open_alert_ticket_jira")["destination"], "service-desk")),
     ("with Jira too a failed open is asked again only after the wait, by when its search has caught up", lambda run: same(run.sent("Workflow_-_Open_alert_ticket_jira").get("retryPolicy"), ALERT_TRIES)),
     ("ServiceNow is not called", lambda run: idle(run, "Workflow_-_Open_alert_ticket_servicenow")),
@@ -3190,7 +3252,7 @@ scenario("a log search alert of the earlier kind: its own link is used, and its 
 
 scenario("with Jira for new tickets: an alert naming no destination is raised through Jira's ticket Logic App, and a failed open is never asked again at once", "jira-intake", alert(),
     {"Workflow_-_Open_alert_ticket_jira": ok(200, ISSUE)}, "Succeeded", [
-    ("Jira's ticket Logic App", lambda run: same(run.sent("Workflow_-_Open_alert_ticket_jira")["host"]["workflow"]["id"].rsplit("/", 1)[1], "logic-ldo-uks-dev-jira-ticket-jira")),
+    ("Jira's ticket Logic App", lambda run: same(callee(run, "Workflow_-_Open_alert_ticket_jira"), "logic-ldo-uks-dev-jira-ticket-jira")),
     ("asked again only after the wait", lambda run: same(run.sent("Workflow_-_Open_alert_ticket_jira").get("retryPolicy"), ALERT_TRIES)),
 ])
 
@@ -3217,7 +3279,7 @@ scenario("the ticket Logic App answers without a ticket id: the run fails, with 
 scenario("a ticket request naming no destination: passed as it came to the ticket Logic App new tickets go to, and answered with what that said", "intake", REQUEST,
     {"Workflow_-_Ticket_servicenow": ok(200, TICKET)}, "Succeeded", [
     ("passed as it came", lambda run: same(run.body("Workflow_-_Ticket_servicenow"), REQUEST)),
-    ("the ticket Logic App new tickets go to", lambda run: same(run.sent("Workflow_-_Ticket_servicenow")["host"]["workflow"]["id"].rsplit("/", 1)[1], "logic-ldo-uks-dev-ticket-servicenow")),
+    ("the ticket Logic App new tickets go to", lambda run: same(callee(run, "Workflow_-_Ticket_servicenow"), "logic-ldo-uks-dev-ticket-servicenow")),
     ("not tried again: the caller is waiting", lambda run: same(run.sent("Workflow_-_Ticket_servicenow").get("retryPolicy"), {"type": "none"})),
     ("the answer, with the ticket id", lambda run: same((run.sent("Response_-_Answer")["statusCode"], run.body("Response_-_Answer")), (200, TICKET))),
     ("not answered early", lambda run: idle(run, "Response_-_Accepted")),
@@ -3540,15 +3602,52 @@ def responses(definition):
     return {name: {"status": "Succeeded"} for name in names}
 
 
+def addresses(definition):
+    """A made-up address for every step that reads another Logic App's address (Standard only)."""
+    names = []
+
+    def walk(actions):
+        for name, action in actions.items():
+            if name.startswith(ADDRESS_STEP):
+                names.append(name)
+            walk(action.get("actions", {}))
+            walk(action.get("else", {}).get("actions", {}))
+            walk(action.get("default", {}).get("actions", {}))
+            for case in action.get("cases", {}).values():
+                walk(case.get("actions", {}))
+
+    walk(json.loads(definition.read_text(encoding="utf-8"))["actions"])
+    return {name: ok(200, {"value": f"https://offline.invalid/{name.removeprefix(ADDRESS_STEP)}?sig={SIGNATURE}"}) for name in names}
+
+
+def signature_problems(run):
+    """Where the signature of a callee's address went, other than the two steps that may hold it.
+
+    The address a Standard app reads for a call carries a signature anyone could call the callee
+    with. The step that reads it holds it in its outputs and the call holds it in its inputs, and
+    both hide those from run history. Any other step that holds it would show it there, or write it
+    to the incident table, a ticket or a comment. Every scenario is held to this, so it covers the
+    failure exits too, which copy what each call returned.
+    """
+    problems = []
+    for step in run.listed:
+        name = step["action"].split("/")[-1]
+        for part in ("inputs", "outputs"):
+            allowed = (name.startswith(ADDRESS_STEP) and part == "outputs") or (name.startswith("Workflow_-_") and part == "inputs")
+            if not allowed and SIGNATURE in json.dumps(step.get(part)):
+                problems.append(f"the signature of a callee's address is in the {part} of {name}, which run history shows")
+    return sorted(set(problems))
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__.split("\n", maxsplit=1)[0])
+    parser = argparse.ArgumentParser(description=__doc__.split("\n", maxsplit=1)[0], parents=[_hosting])
     parser.add_argument("--ldo-go", default="ldo-go", help="the ldo-go to run (default: the one on PATH)")
     parser.add_argument("--only", default="", help="run only the scenarios whose workflow or title holds this text")
     arguments = parser.parse_args()
     if not DEFINITIONS.is_dir():
         sys.exit("No rendered definitions: run scripts/render_definitions.py first")
 
-    failed = skipped = passed = 0
+    failed = skipped = passed = absent = 0
     with tempfile.TemporaryDirectory() as folder:
         work = pathlib.Path(folder)
         (work / "probe.json").write_text(json.dumps(PROBE), encoding="utf-8")
@@ -3564,14 +3663,19 @@ def main():
                 print(f"SKIP {label}")
                 continue
             definition = DEFINITIONS / f"{PREFIX}{case['workflow']}.json"
+            if STANDARD and not definition.is_file():
+                # The Standard render is of the first Consumption render alone.
+                absent += 1
+                continue
             values = json.loads((PARAMETERS / f"{PREFIX}{case['workflow']}.json").read_text(encoding="utf-8")) | case["parameters"]
-            steps, said, _ = evaluate(arguments.ldo_go, work, definition, case["trigger"], values, responses(definition) | case["mocks"])
+            steps, said, _ = evaluate(arguments.ldo_go, work, definition, case["trigger"], values, responses(definition) | addresses(definition) | case["mocks"])
             run = Run(steps, said)
             problems = []
             if f"the run {case['expect']}" not in said:
                 problems.append(f"expected the run to have {case['expect']}; it said: {said}")
             problems.extend(contract_problems(case, run))
             problems.extend(row_problems(run, values.get("logs_ingestion_uri")))
+            problems.extend(signature_problems(run) if STANDARD else [])
             for name, check in case["checks"]:
                 try:
                     outcome = check(run)
@@ -3592,6 +3696,9 @@ def main():
             label = f"{case['workflow']:18} refused at the trigger: {case['title']}"
             if arguments.only and arguments.only not in label:
                 continue
+            if STANDARD and not (DEFINITIONS / f"{PREFIX}{case['workflow']}.json").is_file():
+                absent += 1
+                continue
             schema = trigger_schema(DEFINITIONS / f"{PREFIX}{case['workflow']}.json")
             if schema is None:
                 failed += 1
@@ -3604,6 +3711,8 @@ def main():
                 print(f"PASS {label}")
 
     print(f"\n{passed} passed, {failed} failed, {skipped} skipped")
+    if absent:
+        print(f"{absent} more are of workflows the Standard render does not hold (the render with Jira for new tickets) and were not run.")
     if skipped:
         print("Skipped scenarios run a failure exit, which reads steps in branches the run did not take; this ldo-go stops on such a read.")
     sys.exit(1 if failed else 0)

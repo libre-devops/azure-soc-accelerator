@@ -1,6 +1,13 @@
 # Enterprise tier (design)
 
-This is a design for review. Nothing in it is built yet.
+This is a design for review. The Logic App definitions for it are built and checked offline. No
+stack deploys it yet, and none of it has run in Azure.
+
+| Part | State |
+| --- | --- |
+| Logic App definitions for Standard | Built. `modules/soar/workflows` takes `hosting = "standard"`. `just gate` renders them, checks them and runs the scenario tests against them |
+| Stack, network, ASE, apps, roles | Not built |
+| A run in Azure | None |
 
 The enterprise tier runs the same SOAR on Logic App Standard, in an External App Service Environment
 v3 (ASE) inside your own virtual network. The first stack to get it is the ServiceNow stack that
@@ -41,8 +48,8 @@ With the default responders there are fourteen apps, all on one Isolated v2 plan
 | `responder-<key>` (seven) | The dispatcher | Its private endpoint only | Ledger, incident rows, Sentinel Responder. Can fetch the callback URL of `ticket-servicenow` |
 | `skipped` | The dispatcher | Its private endpoint only | Ledger, incident rows, Sentinel Responder. It calls no other app |
 | `ticket-servicenow` | The responders, sync and intake | Its private endpoint only | No Azure role. The ticket identity is attached only to this app |
-| `sync` | The dispatcher | Its private endpoint only | Ledger, incident rows, Sentinel Responder. Can fetch the callback URL of `ticket-servicenow` |
-| `sweep` | Its timer | None: public access off, no private endpoint | Incident rows, Sentinel Responder, Microsoft Sentinel Playbook Operator on the dispatcher |
+| `sync` | The dispatcher and the sweep | Its private endpoint only | Ledger, incident rows, Sentinel Responder. Can fetch the callback URL of `ticket-servicenow` |
+| `sweep` | Its timer | None: public access off, no private endpoint | Incident rows, Sentinel Responder, Microsoft Sentinel Playbook Operator on the dispatcher. Can fetch the callback URL of `sync` |
 | `watch` | Its timer | None | Sentinel Responder, Microsoft Sentinel Playbook Operator on the dispatcher |
 | `intake` | The health action group | Public address, `ActionGroup` tag only | Can fetch the callback URL of `ticket-servicenow` (it has no identity on Consumption) |
 
@@ -70,6 +77,36 @@ The definitions remain a single set of templates. A hosting switch in `modules/s
 renders the Workflow action as these two steps on Standard, and renders the Sentinel trigger's
 connection in the form Standard uses (`connections.json`, with an access policy for the dispatcher's
 identity). `just gate` renders and checks both hosting types.
+
+### How the two steps are rendered
+
+| Step | Name | What it hides from run history |
+| --- | --- | --- |
+| Request the callback URL | `HTTP_-_Callback_URL_for_<call>` | Its outputs, which hold the URL |
+| Post to the URL | The call's own name, unchanged | Its inputs, which hold the URL |
+
+The call keeps its name, so every step that reads its result reads it as before.
+
+The callback URL carries a signature that anyone inside the network could call the callee with, so
+the gate holds every Standard definition to these rules:
+
+- No Workflow action and no `$connections` parameter is left.
+- The first step requests the URL of a rendered app's Request trigger, from Azure Resource Manager,
+  as the app's own identity.
+- Nothing but the call reads the URL. A Logic App's failure exit records how each call ended; for
+  the first step it records the status and the status code, and the response only if the step
+  failed.
+- Neither step sits directly inside a scope that a `result()` reads, because `result()` returns
+  inputs and outputs whether or not they are hidden.
+- The app's `workflow.json` and `parameters.json` match the definition.
+
+The module's `standard` output gives, for each app, those two files, the connections it uses and
+the apps it calls. The stack takes the role assignments from that list, so a call added to a
+template gets its role without a second list to maintain.
+
+The scenario tests run every scenario against the Standard definitions as well, with a made-up
+signature in each made-up URL, and fail a scenario if the signature appears anywhere but those two
+steps. With the failure exit's rule removed on a copy, 22 scenarios fail.
 
 ## Identities
 
@@ -170,7 +207,14 @@ The live test starts from an empty environment and runs in one sitting:
 4. Run the watch test, then the alert test through intake.
 5. Check that the access restriction log shows only `AzureSentinel` and `ActionGroup` were allowed
    in.
-6. Destroy, and check that nothing is left.
+6. Check what the offline tests cannot:
+   - A ticket call that waits on ServiceNow finishes within the time Standard allows one app to wait
+     on another.
+   - Sentinel runs the dispatcher when sweep and watch request it by the Standard playbook id (the
+     app's id, then `/workflows/` and the workflow's name).
+   - A failed call's error text, and the failure exit's steps as run history shows them, do not
+     hold the callback URL.
+7. Destroy, and check that nothing is left.
 
 ## Open questions
 

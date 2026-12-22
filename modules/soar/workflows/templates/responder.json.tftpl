@@ -373,6 +373,11 @@ ${told_actions},
                 "Workflow_-_Open_ticket": {
                   "type": "Workflow",
                   "description": "Asks the ticket Logic App to open the ticket and waits for its answer. That Logic App is the only one that knows the ticket system, and it looks for a ticket with this correlation id before it creates one, so asking twice does not make two. The request names this responder's destination, empty for where new tickets go, and the ticket Logic App called is the one for that destination's system. It is asked once: the ticket Logic App has already tried again whatever was safe to try again, and this run holds the claim on the incident while it waits, which it must not hold for longer than a claim lasts. A failure fails this run, and the dispatcher or the sweep tries the incident again later.",
+                  "runAfter": {
+                    "Compose_-_Ticket": [
+                      "Succeeded"
+                    ]
+                  },
                   "inputs": {
                     "host": {
                       "triggerName": "When_called",
@@ -389,11 +394,6 @@ ${told_actions},
                     "retryPolicy": {
                       "type": "none"
                     }
-                  },
-                  "runAfter": {
-                    "Compose_-_Ticket": [
-                      "Succeeded"
-                    ]
                   }
                 },
                 "Condition_-_Ticket_has_an_id": {

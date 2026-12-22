@@ -8,6 +8,7 @@ Azure does; that Azure refuses what the rule finds is proven by the refusals the
 Run: python3 -m unittest discover -s tests/scripts
 """
 
+import json
 import pathlib
 import sys
 import unittest
@@ -158,6 +159,165 @@ class UnendedCatchTests(unittest.TestCase):
         self.assertEqual(len(self.found(nested)), 1)
         looped = {"Until_-_Settled": step("Until", actions=close(refused))}
         self.assertEqual(self.found(looped), [], "a Terminate cannot be used inside a loop")
+
+
+SITES = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-example/providers/Microsoft.Web/sites"
+ADDRESS = "HTTP_-_Callback_URL_for_Open_ticket"
+CALL = "Workflow_-_Open_ticket"
+MESSAGE = (
+    f"@{{if(equals(actions('{ADDRESS}')?['status'], 'Succeeded'), '', "
+    f"take(string(coalesce(actions('{ADDRESS}')?['outputs']?['body'], actions('{ADDRESS}')?['error'], '')), 300))}}"
+)
+
+
+def standard_gate():
+    """A caller and the app it calls, as the Logic App Standard render gives them, with nothing wrong."""
+    address = step(
+        "Http",
+        inputs={
+            "method": "POST",
+            "uri": f"https://management.azure.com{SITES}/callee/hostruntime/runtime/webhooks/workflow/api/management/workflows/callee/triggers/When_called/listCallbackUrl",
+            "queries": {"api-version": "2024-04-01"},
+            "authentication": {"type": "ManagedServiceIdentity", "audience": "https://management.azure.com/"},
+        },
+        runtimeConfiguration={"secureData": {"properties": ["outputs"]}},
+    )
+    call = step(
+        "Http",
+        after={ADDRESS: ["Succeeded"]},
+        inputs={"method": "POST", "uri": f"@{{body('{ADDRESS}')?['value']}}", "body": {"operation": "open"}},
+        runtimeConfiguration={"secureData": {"properties": ["inputs"]}},
+    )
+    calls = step("Compose", inputs=[{"name": ADDRESS, "status": f"@{{actions('{ADDRESS}')?['status']}}", "message": MESSAGE}])
+    caller = {
+        "parameters": {"limit": {"type": "Int"}, "note": {"type": "String", "defaultValue": "none"}},
+        "triggers": {"Microsoft_Sentinel_incident": {"type": "ApiConnectionWebhook", "inputs": {"host": {"connection": {"referenceName": "azuresentinel"}}}}},
+        "actions": {
+            "Scope_-_Work": step("Scope", actions={"Condition_-_Open": step("If", actions={ADDRESS: address, CALL: call})}),
+            "Condition_-_Run_failed": step(
+                "If",
+                after={"Scope_-_Work": ["Failed"]},
+                actions={"Compose_-_Calls": calls, "Filter_-_Failed_steps": step("Query", inputs={"from": "@result('Scope_-_Work')", "where": "@equals(item()?['status'], 'Failed')"})},
+            ),
+        },
+    }
+    callee = {"parameters": {}, "triggers": {"When_called": request()}, "actions": {}}
+
+    def app(rendered, parameters, callees, connections):
+        declared = rendered["parameters"]
+        values = {name: {"type": declared[name]["type"], "value": render_definitions.typed(parameters[name]) if name in parameters else declared[name]["defaultValue"]} for name in declared}
+        return {
+            "definition": json.dumps(rendered),
+            "parameters": parameters,
+            "standard": {
+                "callees": callees,
+                "connections": connections,
+                "parameters_json": json.dumps(values),
+                "workflow_json": json.dumps({"definition": {key: value for key, value in rendered.items() if key != "parameters"}, "kind": "Stateful"}),
+            },
+        }
+
+    return {"caller": app(caller, {"limit": {"type": "Int", "value": "5"}}, ["callee"], ["azuresentinel"]), "callee": app(callee, {}, [], [])}
+
+
+class StandardRuleTests(unittest.TestCase):
+    """What the rewrite for Logic App Standard must have done, each rule with the miss it finds."""
+
+    def found(self, change=None, package=None):
+        """The findings for the caller, after a change to its definition or to its package."""
+        gate = standard_gate()
+        if change:
+            rendered = json.loads(gate["caller"]["definition"])
+            change(rendered, rendered["actions"]["Scope_-_Work"]["actions"]["Condition_-_Open"]["actions"])
+            gate["caller"]["definition"] = json.dumps(rendered)
+            # The package is kept in step, so that only the rule under test can speak.
+            gate["caller"]["standard"]["workflow_json"] = json.dumps({"definition": {key: value for key, value in rendered.items() if key != "parameters"}, "kind": "Stateful"})
+        if package:
+            package(gate["caller"]["standard"])
+        return render_definitions.standard_rules("caller", gate["caller"], gate)
+
+    def assert_one(self, findings, text):
+        self.assertEqual(len(findings), 1, findings)
+        self.assertIn(text, findings[0])
+
+    def test_a_rewritten_call_with_nothing_wrong_has_no_findings(self):
+        self.assertEqual(self.found(), [])
+        gate = standard_gate()
+        self.assertEqual(render_definitions.standard_rules("callee", gate["callee"], gate), [])
+
+    def test_a_workflow_action_left_behind_is_found(self):
+        findings = self.found(lambda rendered, steps: steps[CALL].update(type="Workflow"))
+        self.assertTrue(any("still a Workflow action" in finding for finding in findings), findings)
+
+    def test_the_address_step_has_to_hide_its_outputs_and_the_call_its_inputs(self):
+        self.assert_one(self.found(lambda rendered, steps: steps[ADDRESS].pop("runtimeConfiguration")), f"action {ADDRESS}: its outputs hold a signed address")
+        self.assert_one(self.found(lambda rendered, steps: steps[CALL].pop("runtimeConfiguration")), f"action {CALL}: its inputs hold a signed address")
+        self.assert_one(self.found(lambda rendered, steps: steps[CALL]["runtimeConfiguration"]["secureData"].update(properties=["outputs"])), f"action {CALL}: its inputs hold a signed address")
+
+    def test_the_address_step_asks_azure_resource_manager_as_the_app_itself(self):
+        def elsewhere(rendered, steps):
+            steps[ADDRESS]["inputs"]["uri"] = steps[ADDRESS]["inputs"]["uri"].replace("management.azure.com", "example.com")
+
+        self.assertTrue(any("listCallbackUrl in Azure Resource Manager" in finding for finding in self.found(elsewhere)))
+        self.assert_one(self.found(lambda rendered, steps: steps[ADDRESS]["inputs"]["authentication"].update(audience="https://vault.azure.net")), "sign in as the app's own identity")
+        self.assertTrue(any("listCallbackUrl in Azure Resource Manager" in finding for finding in self.found(lambda rendered, steps: steps[ADDRESS]["inputs"].update(method="GET"))))
+
+    def test_the_app_and_trigger_asked_for_have_to_be_rendered(self):
+        def unknown(rendered, steps):
+            steps[ADDRESS]["inputs"]["uri"] = steps[ADDRESS]["inputs"]["uri"].replace("/callee/", "/nowhere/")
+
+        def other_trigger(rendered, steps):
+            steps[ADDRESS]["inputs"]["uri"] = steps[ADDRESS]["inputs"]["uri"].replace("When_called", "Other")
+
+        self.assertTrue(any("not a rendered app with that Request trigger" in finding for finding in self.found(unknown)))
+        self.assert_one(self.found(other_trigger), "not a rendered app with that Request trigger")
+
+    def test_the_call_posts_to_the_address_read_and_only_after_it_was(self):
+        for change in (
+            lambda rendered, steps: steps[CALL].update(runAfter={}),
+            lambda rendered, steps: steps[CALL]["inputs"].update(uri="https://example.com"),
+            lambda rendered, steps: steps[CALL]["inputs"].update(method="GET"),
+            lambda rendered, steps: steps[CALL].update(runAfter={ADDRESS: ["Succeeded", "Failed"]}),
+        ):
+            self.assert_one(self.found(change), f"{CALL} has to be the HTTP POST to the address it read")
+
+    def test_nothing_else_reads_what_the_address_step_returned(self):
+        unguarded = f"@{{take(string(coalesce(actions('{ADDRESS}')?['outputs']?['body'], '')), 300)}}"
+
+        def leak(rendered, steps):
+            rendered["actions"]["Compose_-_Leak"] = step("Compose", inputs=f"@body('{ADDRESS}')")
+
+        def copied(rendered, steps):
+            rendered["actions"]["Condition_-_Run_failed"]["actions"]["Compose_-_Calls"]["inputs"][0]["message"] = unguarded
+
+        self.assert_one(self.found(leak), "actions.Compose_-_Leak.inputs: it reads what")
+        self.assert_one(self.found(copied), "Compose_-_Calls.inputs[0].message: it reads what")
+
+    def test_a_hidden_step_may_not_sit_directly_inside_a_scope_a_result_reads(self):
+        def moved(rendered, steps):
+            rendered["actions"]["Scope_-_Work"]["actions"]["HTTP_-_Other"] = step("Http", inputs={"method": "GET", "uri": "https://example.com"}, runtimeConfiguration={"secureData": {"properties": ["inputs"]}})
+
+        self.assert_one(self.found(moved), "action HTTP_-_Other: it sits directly inside Scope_-_Work, which a result() reads")
+
+    def test_a_connection_is_named_by_reference_and_has_to_be_wired(self):
+        def host(rendered):
+            return rendered["triggers"]["Microsoft_Sentinel_incident"]["inputs"]["host"]
+
+        self.assert_one(self.found(lambda rendered, steps: host(rendered).update(connection={"name": "@parameters('$connections')['azuresentinel']['connectionId']"}))[1:], "named by referenceName alone")
+        self.assert_one(self.found(lambda rendered, steps: host(rendered).update(connection={"referenceName": "other"})), "nothing wires the connection other")
+        self.assertTrue(any("$connections" in finding for finding in self.found(lambda rendered, steps: rendered["parameters"].update({"$connections": {"type": "Object", "defaultValue": {}}}))))
+
+    def test_the_callees_the_module_gives_are_the_apps_the_definition_calls(self):
+        self.assert_one(self.found(package=lambda standard: standard.update(callees=[])), "the roles would not match the calls")
+
+    def test_the_package_is_the_definition_and_every_parameter_it_declares(self):
+        self.assert_one(self.found(package=lambda standard: standard.update(workflow_json=json.dumps({"definition": {}, "kind": "Stateful"}))), "its workflow.json is not the definition")
+        whole = json.loads(standard_gate()["caller"]["standard"]["parameters_json"])
+        self.assert_one(self.found(package=lambda standard: standard.update(parameters_json=json.dumps({"limit": whole["limit"]}))), "its parameters.json holds ['limit']")
+        for wrong in ({**whole, "limit": {"type": "Int", "value": 6}}, {**whole, "limit": {"type": "String", "value": 5}}, {**whole, "note": {"type": "String", "value": "other"}}):
+            text = json.dumps(wrong)
+            [finding] = self.found(package=lambda standard, text=text: standard.update(parameters_json=text))
+            self.assertIn("does not give it the declared type and the value the deployment supplies", finding)
 
 
 if __name__ == "__main__":

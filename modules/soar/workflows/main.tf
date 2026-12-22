@@ -22,10 +22,13 @@ locals {
     tickets    = { for k in keys(local.ticket_settings) : k => "${var.name_prefix}-ticket-${k}" }
   }
 
+  standard = var.hosting == "standard"
+
   # A call from one Logic App to another names its target by resource id, and the platform checks
   # the target exists when the caller is deployed. The ids are built here and never read from the
-  # deployed workflows, which would make the workflows depend on one another in a circle.
-  workflow_id_prefix = "${var.resource_group_id}/providers/Microsoft.Logic/workflows"
+  # deployed workflows, which would make the workflows depend on one another in a circle. On
+  # Standard each workflow is the one workflow of an app of the same name, and the id is the app's.
+  workflow_id_prefix = local.standard ? "${var.resource_group_id}/providers/Microsoft.Web/sites" : "${var.resource_group_id}/providers/Microsoft.Logic/workflows"
   ids = {
     dispatcher = "${local.workflow_id_prefix}/${local.names.dispatcher}"
     intake     = "${local.workflow_id_prefix}/${local.names.intake}"
@@ -34,6 +37,23 @@ locals {
     responders = { for k, n in local.names.responders : k => "${local.workflow_id_prefix}/${n}" }
     tickets    = { for k, n in local.names.tickets : k => "${local.workflow_id_prefix}/${n}" }
   }
+
+  # What a call to another Logic App names. On Consumption it is the callee's id. On Standard an app
+  # cannot call a workflow in another app directly: the caller asks Azure Resource Manager for the
+  # address of the callee's trigger and then posts to it (see peer_call_steps), and this is the path
+  # it asks at.
+  callee_path = "/hostruntime/runtime/webhooks/workflow/api/management/workflows/"
+  callees = {
+    skipped    = local.standard ? "${local.ids.skipped}${local.callee_path}${local.names.skipped}" : local.ids.skipped
+    sync       = local.standard ? "${local.ids.sync}${local.callee_path}${local.names.sync}" : local.ids.sync
+    responders = { for k, id in local.ids.responders : k => local.standard ? "${id}${local.callee_path}${local.names.responders[k]}" : id }
+    tickets    = { for k, id in local.ids.tickets : k => local.standard ? "${id}${local.callee_path}${local.names.tickets[k]}" : id }
+  }
+
+  # The id Microsoft Sentinel runs the dispatcher by. An automation rule names it as its playbook,
+  # and the sweep and watch name it when they ask Sentinel to run the dispatcher. On Standard it is
+  # the app's id and then the workflow's name.
+  dispatcher_playbook_id = local.standard ? "${local.ids.dispatcher}/workflows/${local.names.dispatcher}" : local.ids.dispatcher
 
   # Routes in the order the dispatcher tries them: lowest priority number first, the key breaking a tie.
   # Product names are lower-cased here and in the dispatcher, so matching ignores case.
@@ -64,6 +84,75 @@ locals {
   # call added to a template is covered without touching the failure exit.
   call_pattern = "\"((?:HTTP|Workflow)_-_[^\"]+)\":\\s*\\{"
   no_failure   = { failure_actions = "    \"Placeholder\": {}" }
+
+  # Standard only. An app cannot call a workflow in another app with the Workflow action, so each
+  # such call is rewritten as two steps: one asks Azure Resource Manager, as the app's own identity,
+  # for the address of the callee's trigger, and the call itself becomes an HTTPS request to that
+  # address. The call keeps its name, so everything that reads its result reads it as before. The
+  # pattern matches the head of a Workflow action as the templates write it (type, description,
+  # runAfter, then inputs with the host block first), and the output workflows fails the plan if a
+  # Workflow action is left that it did not match.
+  peer_call_pattern = chomp(<<-EOT
+    /"(Workflow_-_([^"]+))":\s*\{\s*"type":\s*"Workflow",\s*"description":\s*"((?:[^"\\]|\\.)*)",\s*"runAfter":\s*(\{[^{}]*\}),\s*"inputs":\s*\{\s*"host":\s*\{\s*"triggerName":\s*"([^"]+)",\s*"workflow":\s*\{\s*"id":\s*"([^"]+)"\s*\}\s*\},/
+  EOT
+  )
+  peer_call_steps = chomp(<<-EOT
+    "${local.address_step_prefix}$${2}": {
+      "type": "Http",
+      "description": "Asks Azure Resource Manager, as this Logic App's own identity, for the address of the trigger of the Logic App the next step calls. On Logic App Standard an app cannot call a workflow in another app directly, so the call is an HTTPS request to that address, which is read here each time and stored nowhere. A role on the callee, for this one action, is what lets this app ask. The address carries a signature, so this step's outputs are kept out of run history.",
+      "runAfter": $${4},
+      "inputs": {
+        "method": "POST",
+        "uri": "https://management.azure.com$${6}/triggers/$${5}/listCallbackUrl",
+        "queries": {
+          "api-version": "${var.web_api_version}"
+        },
+        "authentication": {
+          "type": "ManagedServiceIdentity",
+          "audience": "https://management.azure.com/"
+        }
+      },
+      "runtimeConfiguration": {
+        "secureData": {
+          "properties": [
+            "outputs"
+          ]
+        }
+      }
+    },
+    "$${1}": {
+      "type": "Http",
+      "description": "$${3} On Logic App Standard this is an HTTPS request to the address the step before read, and its inputs are kept out of run history because that address carries a signature.",
+      "runAfter": {
+        "${local.address_step_prefix}$${2}": [
+          "Succeeded"
+        ]
+      },
+      "runtimeConfiguration": {
+        "secureData": {
+          "properties": [
+            "inputs"
+          ]
+        }
+      },
+      "inputs": {
+        "method": "POST",
+        "uri": "@{body('${local.address_step_prefix}$${2}')?['value']}",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+  EOT
+  )
+  # The name of the step that reads a callee's address. The failure exits know it by this prefix,
+  # and never copy what such a step read when it succeeded (see the fragments).
+  address_step_prefix = "HTTP_-_Callback_URL_for_"
+
+  # Standard only. A Consumption definition names its connection through the $connections
+  # parameter. A Standard one names it by reference, and the connection is in the app's
+  # connections.json, so the declaration goes and the reference changes.
+  connection_reference_pattern    = "/\"name\":\\s*\"@parameters\\('\\$connections'\\)\\['([^']+)'\\]\\['connectionId'\\]\"/"
+  connection_reference            = "\"referenceName\": \"$${1}\""
+  connections_declaration_pattern = "/\"\\$connections\":\\s*\\{[^{}]*\\{[^{}]*\\}[^{}]*\\},\\s*/"
 
   common_parameters = {
     ledger_table_url     = { type = "String", value = var.ledger_table_url }
@@ -97,12 +186,13 @@ locals {
 locals {
   dispatcher_template = "${path.module}/templates/dispatcher.json.tftpl"
   dispatcher_tokens = {
-    responders                    = [for k in sort(keys(var.responders)) : { key = k, workflow_id = local.ids.responders[k] }]
-    default_responder_workflow_id = local.ids.responders[var.default_responder]
-    skipped_workflow_id           = local.ids.skipped
-    sync_workflow_id              = local.ids.sync
+    responders                    = [for k in sort(keys(var.responders)) : { key = k, workflow_id = local.callees.responders[k] }]
+    default_responder_workflow_id = local.callees.responders[var.default_responder]
+    skipped_workflow_id           = local.callees.skipped
+    sync_workflow_id              = local.callees.sync
   }
-  dispatcher_calls = distinct(flatten(regexall(local.call_pattern, templatefile(local.dispatcher_template, merge(local.dispatcher_tokens, local.no_failure)))))
+  dispatcher_bare  = templatefile(local.dispatcher_template, merge(local.dispatcher_tokens, local.no_failure))
+  dispatcher_calls = distinct(flatten(regexall(local.call_pattern, local.standard ? replace(local.dispatcher_bare, local.peer_call_pattern, local.peer_call_steps) : local.dispatcher_bare)))
   dispatcher_definition = templatefile(local.dispatcher_template, merge(local.dispatcher_tokens, {
     failure_actions = templatefile("${path.module}/templates/fragments/failure.json.tftpl", {
       scope          = "Scope_-_Dispatcher"
@@ -130,15 +220,16 @@ locals {
   responder_tokens = {
     for k in keys(var.responders) : k => {
       enrich_actions     = trimspace(file("${path.module}/templates/enrich/${local.enrich[k]}.json"))
-      ticket_workflow_id = local.ids.tickets[local.responder_systems[k]]
+      ticket_workflow_id = local.callees.tickets[local.responder_systems[k]]
       told_actions       = templatefile(local.told_fragment, { run_after = "Filter_-_Sections_with_lines" })
       told_limit         = local.told_limit
 
       ticket_comment_prefix = local.ticket_comment_prefix
     }
   }
+  responder_bare = { for k, tokens in local.responder_tokens : k => templatefile(local.responder_template, merge(tokens, local.no_failure)) }
   responder_calls = {
-    for k, tokens in local.responder_tokens : k => distinct(flatten(regexall(local.call_pattern, templatefile(local.responder_template, merge(tokens, local.no_failure)))))
+    for k, bare in local.responder_bare : k => distinct(flatten(regexall(local.call_pattern, local.standard ? replace(bare, local.peer_call_pattern, local.peer_call_steps) : bare)))
   }
   responder_definitions = {
     for k, tokens in local.responder_tokens : k => templatefile(local.responder_template, merge(tokens, {
@@ -210,7 +301,7 @@ locals {
 
   sync_template = "${path.module}/templates/sync.json.tftpl"
   sync_tokens = {
-    ticket_systems     = [for k in sort(keys(local.ids.tickets)) : { key = k, workflow_id = local.ids.tickets[k] }]
+    ticket_systems     = [for k in sort(keys(local.ids.tickets)) : { key = k, workflow_id = local.callees.tickets[k] }]
     told_actions       = templatefile(local.told_fragment, { run_after = "Select_-_Change_lines" })
     told_limit         = local.told_limit
     lease_minutes      = local.sync_lease_minutes
@@ -221,8 +312,9 @@ locals {
   # The calls inside the loop that takes the lease are left out of the calls the failure exit reads,
   # as the sweep and watch leave theirs out: read from outside a loop a step gives one turn of it,
   # not all of them. The loop hands a refusal on in words instead, which the exit reports.
+  sync_bare = templatefile(local.sync_template, merge(local.sync_tokens, local.no_failure))
   sync_calls = [
-    for call in distinct(flatten(regexall(local.call_pattern, templatefile(local.sync_template, merge(local.sync_tokens, local.no_failure))))) :
+    for call in distinct(flatten(regexall(local.call_pattern, local.standard ? replace(local.sync_bare, local.peer_call_pattern, local.peer_call_steps) : local.sync_bare))) :
     call if !contains(["HTTP_-_Read_ledger_row", "HTTP_-_Take_sync_lease", "HTTP_-_Confirm_sync_lease"], call)
   ]
   sync_definition = templatefile(local.sync_template, merge(local.sync_tokens, {
@@ -320,11 +412,12 @@ locals {
   intake_tokens = {
     ticket_systems = [for k in sort(keys(local.ids.tickets)) : {
       key         = k
-      workflow_id = local.ids.tickets[k]
+      workflow_id = local.callees.tickets[k]
     }]
     alert_tries = local.intake_alert_tries
   }
-  intake_calls = distinct(flatten(regexall(local.call_pattern, templatefile(local.intake_template, merge(local.intake_tokens, local.no_failure)))))
+  intake_bare  = templatefile(local.intake_template, merge(local.intake_tokens, local.no_failure))
+  intake_calls = distinct(flatten(regexall(local.call_pattern, local.standard ? replace(local.intake_bare, local.peer_call_pattern, local.peer_call_steps) : local.intake_bare)))
 
   # Intake has no incident: its failure exit writes no row and comments on nothing, and a failed run
   # is its record.
@@ -357,7 +450,7 @@ locals {
   sweep_definition = templatefile("${path.module}/templates/sweep.json.tftpl", {
     interval_minutes = var.sweep.interval_minutes
     start_time       = var.sweep.start_time
-    sync_workflow_id = local.ids.sync
+    sync_workflow_id = local.callees.sync
   })
 }
 
@@ -409,7 +502,7 @@ locals {
 # Everything, in the form the workflow module takes -------------------------------------------------
 
 locals {
-  workflows = merge(
+  workflows_rendered = merge(
     {
       (local.names.dispatcher) = {
         title      = "Microsoft Sentinel incident - the one way in: decides from the ledger what an incident needs and hands it on"
@@ -440,9 +533,10 @@ locals {
         definition = local.intake_definition
         # Intake calls the ticket Logic Apps, so it deploys after them.
         deploy_tier = 1
-        # It calls nothing but the ticket Logic Apps, which needs no identity, so it has none: it can
-        # hold no Azure role, read no ledger and write no row.
-        identity = { type = "None" }
+        # It calls nothing but the ticket Logic Apps, which needs no identity on Consumption, so it
+        # has none there: it can hold no Azure role, read no ledger and write no row. On Standard it
+        # has its own, like every app, because reading a ticket Logic App's address takes one.
+        identity = local.standard ? null : { type = "None" }
         parameters = {
           destinations  = { type = "Object", value = jsonencode({ for name, d in var.ticket_destinations : name => d.system }) }
           severity_map  = { type = "Object", value = jsonencode(local.alert_severity_map) }
@@ -480,7 +574,7 @@ locals {
         # The sweep calls sync, for an incident someone deleted, so it deploys after it.
         deploy_tier = 2
         parameters = {
-          dispatcher_workflow_id = { type = "String", value = local.ids.dispatcher }
+          dispatcher_workflow_id = { type = "String", value = local.dispatcher_playbook_id }
           logs_ingestion_uri     = { type = "String", value = var.logs_ingestion_uri }
           query                  = { type = "String", value = local.sweep_query }
           query_uri              = { type = "String", value = "https://api.loganalytics.io/v1/workspaces/${var.workspace_guid}/query" }
@@ -497,7 +591,7 @@ locals {
         enabled     = var.watch.enabled
         deploy_tier = 0
         parameters = {
-          dispatcher_workflow_id = { type = "String", value = local.ids.dispatcher }
+          dispatcher_workflow_id = { type = "String", value = local.dispatcher_playbook_id }
           query                  = { type = "String", value = local.watch_query }
           query_uri              = { type = "String", value = "https://api.loganalytics.io/v1/workspaces/${var.workspace_guid}/query" }
           sentinel_api_version   = { type = "String", value = var.sentinel_api_version }
@@ -575,4 +669,47 @@ locals {
       }
     }
   )
+}
+
+# Where the workflows run ---------------------------------------------------------------------------
+
+locals {
+  # On Consumption each definition deploys as it was rendered. On Standard the calls between Logic
+  # Apps and the Microsoft Sentinel connection are rewritten first (see peer_call_steps).
+  workflows = {
+    for name, w in local.workflows_rendered : name => merge(w, {
+      definition = local.standard ? replace(replace(replace(w.definition,
+        local.peer_call_pattern, local.peer_call_steps),
+        local.connection_reference_pattern, local.connection_reference),
+      local.connections_declaration_pattern, "") : w.definition
+    })
+  }
+
+  # Standard only: what each app's package holds, and what the stack must grant and check.
+  #   workflow_json    The definition without its parameter declarations, as a stateful workflow.
+  #   parameters_json  The app's parameters.json. A Standard definition declares no parameters of
+  #                    its own, so each one the template declares is written here, with the value
+  #                    the deployment supplies or else the template's default.
+  #   unsupplied       Declared parameters with neither. The output standard fails the plan on one.
+  #   callees          The apps this one calls, found in its rewritten definition, so a call added
+  #                    to a template is given its role without a list to keep.
+  #   unconverted      Workflow actions the rewrite did not match. The output fails the plan on one.
+  standard_apps = {
+    for name, w in local.workflows : name => {
+      workflow_json = jsonencode({
+        definition = { for k, v in jsondecode(w.definition) : k => v if k != "parameters" }
+        kind       = "Stateful"
+      })
+      parameters_json = format("{%s}", join(",", [
+        for p, declared in try(jsondecode(w.definition).parameters, {}) : format(
+          "%s:{\"type\":%s,\"value\":%s}", jsonencode(p), jsonencode(declared.type),
+          contains(keys(w.parameters), p) ? (lower(w.parameters[p].type) == "string" ? jsonencode(w.parameters[p].value) : w.parameters[p].value) : jsonencode(try(declared.defaultValue, null))
+        )
+      ]))
+      unsupplied  = [for p, declared in try(jsondecode(w.definition).parameters, {}) : p if !contains(keys(w.parameters), p) && !can(declared.defaultValue)]
+      connections = keys(try(w.connections, {}))
+      callees     = sort(distinct([for found in regexall("/providers/Microsoft\\.Web/sites/([^/\"]+)/hostruntime/", w.definition) : found[0]]))
+      unconverted = length(regexall("\"type\":\\s*\"Workflow\"", w.definition))
+    } if local.standard
+  }
 }

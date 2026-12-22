@@ -26,14 +26,14 @@
       "actions": {
         "Compose_-_Calls": {
           "type": "Compose",
-          "description": "How each call this workflow makes to another service ended. The list is generated from the definition when it is rendered, so a call added to the workflow is covered without editing this step. A call that did not run reads as empty.",
+          "description": "How each call this workflow makes to another service ended. The list is generated from the definition when it is rendered, so a call added to the workflow is covered without editing this step. A call that did not run reads as empty.%{ if length([for c in calls : c if startswith(c, "HTTP_-_Callback_URL_for_")]) > 0 } A step that reads another Logic App's address gives no message here when it succeeded: what it read carries a signature, which must stay out of run history.%{ endif }",
           "inputs": [
 %{ for i, c in calls ~}
             {
               "name": "${c}",
               "status": "@{actions('${c}')?['status']}",
               "code": "@{coalesce(actions('${c}')?['outputs']?['statusCode'], actions('${c}')?['code'])}",
-              "message": "@{take(string(coalesce(actions('${c}')?['outputs']?['body'], actions('${c}')?['error'], '')), 300)}"
+              "message": "%{ if startswith(c, "HTTP_-_Callback_URL_for_") }@{if(equals(actions('${c}')?['status'], 'Succeeded'), '', take(string(coalesce(actions('${c}')?['outputs']?['body'], actions('${c}')?['error'], '')), 300))}%{ else }@{take(string(coalesce(actions('${c}')?['outputs']?['body'], actions('${c}')?['error'], '')), 300)}%{ endif }"
             }%{ if i < length(calls) - 1 },%{ endif }
 %{ endfor ~}
           ],

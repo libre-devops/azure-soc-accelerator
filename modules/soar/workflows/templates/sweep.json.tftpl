@@ -178,6 +178,7 @@
                 "Workflow_-_Tell_sync_incident_deleted": {
                   "type": "Workflow",
                   "description": "Hands the deleted incident to sync with the decision deleted. Sync adds one note to the ticket, leaves it for a person to finish, and writes the deleted row that takes the incident off the sweep's list. The incident is described from the workspace's last record of it, in the shape Sentinel sends an incident in, since Sentinel itself can no longer be asked. Sync answers at once and does its work afterwards, so a note that could not be given shows as a failed run of sync, and the incident is on the list again at the next sweep that is due.",
+                  "runAfter": {},
                   "inputs": {
                     "host": {
                       "triggerName": "When_called",
@@ -202,8 +203,7 @@
                         }
                       }
                     }
-                  },
-                  "runAfter": {}
+                  }
                 },
                 "Append_to_array_variable_-_Handed_to_sync": {
                   "type": "AppendToArrayVariable",

@@ -1137,7 +1137,10 @@ just test-app    # compile the Jira app and run its tests
 ```
 
 - `scripts/render_definitions.py` renders each definition with placeholder values and passes it to
-  `ldo-go logicapp check`, along with the parameters and connections the stack supplies.
+  `ldo-go logicapp check`, along with the parameters and connections the stack supplies. It renders
+  the same workflows for Logic App Standard as well, into `build/standard`, and holds those to the
+  rules in the [enterprise tier design](../../docs/enterprise-tier.md#how-the-two-steps-are-rendered).
+  `just gate` runs the scenarios against both.
 - `tests/definitions/scenarios.py` runs each rendered definition against a synthetic incident with
   every call mocked, and asserts the path taken and what was sent. The cases include a claim that is
   rejected, a responder that is overtaken, a ticket system that refuses, a ledger that cannot be
