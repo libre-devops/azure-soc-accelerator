@@ -982,6 +982,10 @@ scenario("close: ServiceNow refuses out loud (403), so the caller is given the t
                           "'Disallow closure with open response task^0a1b'. Business Rule Stack:Disallow closure with open response task"}))),
     ("no answer says closed", lambda run: idle(run, "Response_-_Closed")),
     ("nor that the close failed", lambda run: idle(run, "Response_-_Close_failed")),
+    # Azure ends this run Failed unless it is ended outright: the step that follows only a close
+    # that worked is skipped, and a step skipped after a failure counts as one nothing handled.
+    # The evaluator here does not model that, so the gate's unended_catches rule holds the shape.
+    ("the run is ended as succeeded outright", lambda run: same(run.status("Terminate_-_Close_refused"), "Succeeded")),
 ])
 
 # The refusal goes onto the ticket for a person to read, so it is ServiceNow's words and not the

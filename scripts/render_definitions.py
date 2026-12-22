@@ -9,7 +9,8 @@ would be given to build/parameters/<workflow name>.json, for the scenario tests.
 With --check, each one is then given to `ldo-go logicapp check`, told which parameters the
 deployment supplies and which connections it wires, so a parameter a definition declares and nothing
 supplies fails here and not in Azure. Each is also held to limits Azure enforces that ldo-go's
-offline check does not know yet (azure_limits below), each learned from an apply Azure refused.
+offline check does not know yet (azure_limits below), each learned from an apply Azure refused, and
+to one rule of how Azure decides whether a run failed (unended_catches below), learned from a run.
 
 Usage: render_definitions.py [--check] [--ldo-go PATH]
 """
@@ -152,11 +153,88 @@ def azure_limits(definition):
     return found
 
 
+def sibling_sets(actions, in_loop=False):
+    """Each set of actions that sit side by side, at every depth, and whether a loop holds it."""
+    if not actions:
+        return
+    yield actions, in_loop
+    for action in actions.values():
+        inside = in_loop or action.get("type") in ("Until", "Foreach")
+        yield from sibling_sets(action.get("actions"), inside)
+        yield from sibling_sets((action.get("else") or {}).get("actions"), inside)
+        for case in (action.get("cases") or {}).values():
+            yield from sibling_sets(case.get("actions"), inside)
+        yield from sibling_sets((action.get("default") or {}).get("actions"), inside)
+
+
+def ends_the_run(actions):
+    """Whether every path through a set of actions ends at a Terminate."""
+    if not actions:
+        return False
+    followed = {earlier for action in actions.values() for earlier in action.get("runAfter") or {}}
+    return all(action_ends_the_run(action) for name, action in actions.items() if name not in followed)
+
+
+def action_ends_the_run(action):
+    kind = action.get("type")
+    if kind == "Terminate":
+        return True
+    if kind == "If":
+        return ends_the_run(action.get("actions")) and ends_the_run((action.get("else") or {}).get("actions"))
+    if kind == "Switch":
+        branches = [case.get("actions") for case in (action.get("cases") or {}).values()]
+        return all(ends_the_run(branch) for branch in [*branches, (action.get("default") or {}).get("actions")])
+    if kind == "Scope":
+        return ends_the_run(action.get("actions"))
+    return False
+
+
+def unended_catches(definition):
+    """A failure caught beside a step that follows only success, and not ended by a Terminate.
+
+    When an action fails, Azure skips whatever follows only its success, and counts a step skipped
+    that way as a failure nothing handled: the scope and the run end Failed, whatever a second
+    step that catches the failure goes on to do. ldo-go's evaluator ends such a run Succeeded, so
+    the scenarios cannot see it. A catch beside a success-only step therefore has to end the run
+    itself on every path, with a Terminate that says which way: Failed for a fault, Succeeded for a
+    refusal that is an answer. Inside a loop a Terminate is not allowed, and there the failure is
+    left to end the run after the loop, so a loop's steps are not held to this.
+    """
+    found = []
+    for siblings, in_loop in sibling_sets(definition.get("actions")):
+        if in_loop:
+            continue
+        for name, action in siblings.items():
+            for earlier, statuses in (action.get("runAfter") or {}).items():
+                if "Failed" not in statuses or "Succeeded" in statuses:
+                    continue
+                beside = sorted(
+                    other for other, sibling in siblings.items()
+                    if other != name and earlier in (sibling.get("runAfter") or {})
+                    and not {"Failed", "TimedOut"} & set(sibling["runAfter"][earlier])
+                )
+                if not beside:
+                    continue
+                # The catch and every step that follows it, as one set, has to end the run.
+                chain, grew = {name}, True
+                while grew:
+                    more = {other for other, sibling in siblings.items() if set(sibling.get("runAfter") or {}) & chain} - chain
+                    chain, grew = chain | more, bool(more)
+                if not ends_the_run({step: siblings[step] for step in chain}):
+                    found.append(
+                        f"action {name}: it catches a failure of {earlier} beside {', '.join(beside)}, which follows only its "
+                        f"success. Azure skips that step when {earlier} fails and ends the run Failed whatever {name} "
+                        "does, so every path from the catch has to end the run itself with a Terminate"
+                    )
+    return found
+
+
 def check(gate, paths, ldo_go):
     """Check each definition. True when all pass."""
     passed = True
     for name, path in paths.items():
-        for finding in azure_limits(json.loads(path.read_text(encoding="utf-8"))):
+        definition = json.loads(path.read_text(encoding="utf-8"))
+        for finding in azure_limits(definition) + unended_catches(definition):
             print(f"{path.relative_to(ROOT)}: {finding}")
             passed = False
         command = [ldo_go, "logicapp", "check", str(path), "--strict", "--schema"]

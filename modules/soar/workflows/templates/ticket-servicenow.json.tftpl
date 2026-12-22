@@ -914,7 +914,7 @@
                 },
                 "Condition_-_Close_refused": {
                   "type": "If",
-                  "description": "ServiceNow refuses a close out loud with a 403: a business rule that stops the update, such as the one that keeps a security incident open while it has open response tasks, or a write rule on the record. That is a refusal and not a fault, so the caller is given the same answer as for a close ServiceNow kept quiet about: the ticket, still open, and what refused it. The failed step is the refusal itself, which is why this run is not ended as failed here: nothing broke, and a failed run would raise an alert for a ticket that only needs someone to finish its tasks. Any other failure of the close is a fault, and is answered and ended as every failure is.",
+                  "description": "ServiceNow refuses a close out loud with a 403: a business rule that stops the update, such as the one that keeps a security incident open while it has open response tasks, or a write rule on the record. That is a refusal and not a fault, so the caller is given the same answer as for a close ServiceNow kept quiet about: the ticket, still open, and what refused it. The failed step is the refusal itself, so this run is ended as succeeded once the caller has its answer: nothing broke, and a failed run would raise an alert for a ticket that only needs someone to finish its tasks. Any other failure of the close is a fault, and is answered and ended as every failure is.",
                   "expression": {
                     "and": [
                       {
@@ -984,6 +984,20 @@
                       "runAfter": {
                         "Compose_-_What_ServiceNow_said": [
                           "Succeeded"
+                        ]
+                      }
+                    },
+                    "Terminate_-_Close_refused": {
+                      "type": "Terminate",
+                      "description": "Ends the run here as succeeded, since a refusal is an answer and not a fault. It has to be said outright: the step that follows only a close that worked was skipped when the close failed, and Azure counts a step skipped that way as a failure nothing handled, so without this the run would end Failed and raise an alert for a ticket that only needs someone to finish its tasks.",
+                      "inputs": {
+                        "runStatus": "Succeeded"
+                      },
+                      "runAfter": {
+                        "Response_-_Close_refused": [
+                          "Succeeded",
+                          "Failed",
+                          "TimedOut"
                         ]
                       }
                     }
