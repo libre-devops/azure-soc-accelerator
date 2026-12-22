@@ -2896,7 +2896,7 @@ scenario("intake can never close a ticket of its own accord: an alert's calls on
 scenario("an alert that resolved before it had a ticket: one is opened for the record, given the note, and left open", "intake", alert("Resolved"),
     {"Workflow_-_Open_alert_ticket_servicenow": ok(200, TICKET), "Workflow_-_Note_alert_resolved_servicenow": ok(200, FOUND)}, "Succeeded", [
     ("opened", lambda run: same(run.body("Workflow_-_Open_alert_ticket_servicenow")["operation"], "open")),
-    ("a log search alert gives no time it resolved, so the note says when intake was told, and why the ticket is new", lambda run: same(run.body("Workflow_-_Note_alert_resolved_servicenow")["note"],
+    ("the payload gives no time it resolved, so the note says when intake was told, and why the ticket is new", lambda run: same(run.body("Workflow_-_Note_alert_resolved_servicenow")["note"],
         f"Azure Monitor told intake at {NOW_WRITTEN} (UTC) that the alert had resolved, and gave no time of its own." + LEFT_OPEN
         + " Intake had no ticket for this alert until it resolved, so this one was raised then, for the record.")),
     ("its two calls are the open and the note: no close", lambda run: same(called(run), ["Workflow_-_Note_alert_resolved_servicenow", "Workflow_-_Open_alert_ticket_servicenow"])),
@@ -3238,9 +3238,17 @@ scenario("as sent: the incident is closed, and the ticket is closed with how it 
 scenario("as sent: an alert from a rule split by Logic App raises a ticket that names the Logic App", "intake", sent("intake-alert-fired"), OPENED, "Succeeded", [
     ("ticket", lambda run: same({key: run.body("Workflow_-_Open_alert_ticket_servicenow")["ticket"][key] for key in ("title", "severity")},
         {"title": "Azure Monitor alert: A Logic App run failed (Workflow: logic-ldo-uks-dev-watch)", "severity": "Medium"})),
-    ("the correlation id is the alert's own id", lambda run: same(run.body("Workflow_-_Open_alert_ticket_servicenow")["correlationId"], "alert-aaaaaaaa-0000-0000-0000-000000000050")),
+    ("the correlation id is the alert's own id", lambda run: same(run.body("Workflow_-_Open_alert_ticket_servicenow")["correlationId"], "alert-aaaaaaaa-0000-0000-0000-000000000001")),
     ("the dimension is a fact, after the rule's name", lambda run: same([fact["name"] for fact in run.body("Workflow_-_Open_alert_ticket_servicenow")["ticket"]["facts"]][:2], ["Alert rule", "Workflow"])),
     ("the link is the one to the alert's own results", lambda run: holds(run.body("Workflow_-_Open_alert_ticket_servicenow")["ticket"]["sourceUrl"], "linkToFilteredSearchResultsUI")),
+])
+
+scenario("as sent: the same alert resolving an hour later finds its ticket by the same id, and the note gives the time Azure Monitor gave", "intake", sent("intake-alert-resolved"),
+    {"Workflow_-_Open_alert_ticket_servicenow": ok(200, FOUND), "Workflow_-_Note_alert_resolved_servicenow": ok(200, FOUND)}, "Succeeded", [
+    ("the same correlation id as when it fired", lambda run: same(run.body("Workflow_-_Open_alert_ticket_servicenow")["correlationId"], "alert-aaaaaaaa-0000-0000-0000-000000000001")),
+    ("a log search alert of the current kind does say when it resolved", lambda run: same(run.body("Workflow_-_Note_alert_resolved_servicenow")["note"],
+        "Azure Monitor resolved the alert at 2026-12-22T05:04:48.4333476Z (UTC)." + LEFT_OPEN)),
+    ("its two calls are the open and the note: no close", lambda run: same(called(run), ["Workflow_-_Note_alert_resolved_servicenow", "Workflow_-_Open_alert_ticket_servicenow"])),
 ])
 
 scenario("as sent: the action group's test alert raises a ticket", "intake", sent("intake-test-alert-fired"), OPENED, "Succeeded", [

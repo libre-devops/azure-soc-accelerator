@@ -1,0 +1,66 @@
+{
+  "schemaId": "azureMonitorCommonAlertSchema",
+  "data": {
+    "essentials": {
+      "alertId": "/subscriptions/00000000-0000-0000-0000-000000000000/providers/Microsoft.AlertsManagement/alerts/aaaaaaaa-0000-0000-0000-000000000001",
+      "alertRule": "A Logic App run failed",
+      "targetResourceType": "microsoft.operationalinsights/workspaces",
+      "alertRuleID": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-dev-001/providers/microsoft.insights/scheduledqueryrules/sqr-ldo-uks-dev-003",
+      "severity": "Sev2",
+      "signalType": "Log",
+      "monitorCondition": "Resolved",
+      "targetResourceGroup": "rg-ldo-uks-dev-001",
+      "monitoringService": "Log Alerts V2",
+      "alertTargetIDs": [
+        "/subscriptions/00000000-0000-0000-0000-000000000000/resourcegroups/rg-ldo-uks-dev-001/providers/microsoft.operationalinsights/workspaces/log-ldo-uks-dev-001"
+      ],
+      "configurationItems": [
+        "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-dev-001/providers/Microsoft.OperationalInsights/workspaces/log-ldo-uks-dev-001"
+      ],
+      "originAlertId": "aaaaaaaa-0000-0000-0000-000000000002",
+      "firedDateTime": "2026-12-22T04:03:41.3072704Z",
+      "resolvedDateTime": "2026-12-22T05:04:48.4333476Z",
+      "description": "A Logic App run ended Failed, TimedOut or Aborted, from the Logic Apps' own runtime diagnostics. Each Logic App has an alert of its own, which names it, so a failure in one is not hidden while another's alert is open. The client tracking id on each run is the incident's correlation id. The runs that raise tickets for alerts are left out: they have an alert of their own, A ticket could not be raised.",
+      "essentialsVersion": "1.0",
+      "alertContextVersion": "1.0",
+      "investigationLink": "https://portal.azure.com/#view/Microsoft_Azure_Monitoring_Alerts/Investigate.ReactView/alertId/%2fsubscriptions%2f00000000-0000-0000-0000-000000000000%2fresourceGroups%2frg-ldo-uks-dev-001%2fproviders%2fMicrosoft.AlertsManagement%2falerts%2faaaaaaaa-0000-0000-0000-000000000001",
+      "region": "uksouth"
+    },
+    "alertContext": {
+      "properties": {},
+      "conditionType": "LogQueryCriteria",
+      "condition": {
+        "windowSize": "PT30M",
+        "allOf": [
+          {
+            "searchQuery": "// Logic App runs that failed, from the Logic Apps' own runtime diagnostics rather than from anything\n// a workflow writes: a run that dies before it can write a \"failed\" row still shows here. Each row\n// carries the run's client tracking id, which is the incident's correlation id.\n//\n// Consumption Logic Apps send the WorkflowRuntime category to AzureDiagnostics under the\n// MICROSOFT.LOGIC resource provider, with events for each run, trigger and action; the run's outcome\n// is the status_s of its workflowRunCompleted event. Failed, TimedOut and Aborted are the run statuses that\n// mean the run did not finish its work; Cancelled is left out, as it follows a deliberate request.\n//\n// The empty datatable gives the union a typed leg, so the query returns no rows rather than an error\n// while AzureDiagnostics, or its Logic Apps columns, do not exist yet.\nlet LogicAppEvents = union isfuzzy=true\n    (datatable (TimeGenerated: datetime, ResourceProvider: string, Category: string, OperationName: string, status_s: string, resource_workflowName_s: string, resource_runId_s: string, error_code_s: string, correlation_clientTrackingId_s: string) []),\n    (AzureDiagnostics | where ResourceProvider == \"MICROSOFT.LOGIC\");\nLogicAppEvents\n| where Category == \"WorkflowRuntime\"\n| where OperationName has \"workflowRunCompleted\"\n| where status_s in (\"Failed\", \"TimedOut\", \"Aborted\")\n| project\n    TimeGenerated,\n    Workflow = resource_workflowName_s,\n    RunId = resource_runId_s,\n    Status = status_s,\n    ErrorCode = error_code_s,\n    CorrelationId = correlation_clientTrackingId_s\n| order by TimeGenerated desc\n\n| where not(Workflow =~ 'logic-ldo-uks-dev-intake' or CorrelationId startswith 'alert-')",
+            "metricMeasureColumn": null,
+            "targetResourceTypes": null,
+            "operator": "GreaterThan",
+            "threshold": "0",
+            "timeAggregation": "Count",
+            "dimensions": [
+              {
+                "name": "Workflow",
+                "value": "logic-ldo-uks-dev-watch"
+              }
+            ],
+            "metricValue": null,
+            "failingPeriods": {
+              "numberOfEvaluationPeriods": 1,
+              "minFailingPeriodsToAlert": 1
+            },
+            "linkToSearchResultsUI": "https://portal.azure.com/#blade/Microsoft_Azure_Monitoring_Logs/LogsBlade/linkToSearchResultsUI",
+            "linkToFilteredSearchResultsUI": "https://portal.azure.com/#blade/Microsoft_Azure_Monitoring_Logs/LogsBlade/linkToFilteredSearchResultsUI",
+            "linkToSearchResultsAPI": "https://portal.azure.com/#blade/Microsoft_Azure_Monitoring_Logs/LogsBlade/linkToSearchResultsAPI",
+            "linkToFilteredSearchResultsAPI": "https://portal.azure.com/#blade/Microsoft_Azure_Monitoring_Logs/LogsBlade/linkToFilteredSearchResultsAPI",
+            "event": null
+          }
+        ],
+        "windowStartTime": "2026-12-22T03:48:06Z",
+        "windowEndTime": "2026-12-22T04:18:06Z"
+      }
+    },
+    "customProperties": {}
+  }
+}

@@ -109,7 +109,10 @@ after the ticket is open; entities in particular arrive late. Two things carry t
 
 - The automation rule for a changed incident runs the dispatcher when an alert is added to it. An
   alert added changes neither the status, the severity nor the owner, so it has a condition of its
-  own in that rule.
+  own in that rule. One write that meets two of the rule's conditions, a new severity and a new
+  owner say, runs it once, and the payload names both in `incidentUpdates.updatedFields`. Two
+  writes run it twice, even half a second apart: each run carries its own change, and the ticket
+  is given a note for each, in order.
 - `watch`, a timer, runs the incident of each new ticket through the dispatcher again 5, 15, 35 and
   75 minutes after the ticket opened (`watch.offsets_minutes`), because an entity that arrives on
   its own starts no automation rule. It asks Sentinel to run the dispatcher on the incident, as the
@@ -646,7 +649,7 @@ It takes two shapes of request, told apart by `schemaId`, which only an alert ca
   - When the alert resolves, intake adds one note to the ticket saying Azure Monitor resolved it
     and when, and leaves the ticket open: an alert resolves when its condition stops, which does
     not mean its cause was dealt with, so a person closes it. Intake never closes an alert's
-    ticket. A log search alert gives no time it resolved, so the note gives the time Azure Monitor
+    ticket. If the payload gives no time it resolved, the note gives the time Azure Monitor
     told intake. An alert that resolves before it has a ticket gets one opened, so there is a
     record of it, and the note says why the ticket is new. A ticket someone has closed already is
     left as they left it, with no note. A note that cannot be added fails the run, which "A ticket
@@ -974,8 +977,9 @@ and a workspace in the Microsoft Defender portal. What each scenario proves is l
 the [root README](../../README.md#proving-it-works). These points are still checked offline only,
 each because it needs something that deployment did not have:
 
-- everything about Jira: the sign-in, the Forge app checking a managed identity's token, the issue
-  fields, workflow transitions and search, and a closed issue being carried on;
+- everything about Jira but one thing: Azure's own check accepts the Jira ticket Logic App's
+  definition. The sign-in, the Forge app checking a managed identity's token, the issue fields,
+  workflow transitions and search, and a closed issue being carried on have run only offline;
 - Microsoft's own products, which the rehearsal rules stand in for with alerts Sentinel says are
   its own: the product names real incidents carry, and so whether each route catches its product;
   a data loss prevention or insider risk alert joining an incident that has an ordinary ticket,
@@ -987,18 +991,17 @@ each because it needs something that deployment did not have:
   starting its runs, and `sync` naming an alert that arrived late, are proven;
 - the Defender portal accepting Logic App Contributor alone for UnifiedActions on Consumption Logic
   Apps, and where its calls to a playbook come from;
-- the automation rule for a changed incident running once for a change that is two of its four
-  conditions at the same time;
 - a lease `sync` left on a ledger row when its run failed being taken once it runs out;
 - the failure comment being replaced, not repeated, when a run fails twice;
 - a table and a data collection rule that already exist taking the `Confidential` column in place;
 - the trigger's payload holding every alert of an incident with very many;
 - a ticket raised in a destination, with the destination written to the ledger and read back by
   `sync`, and an alert naming one in its rule's `destination` custom property;
-- an alert from a rule split by a column resolving, and two of its values firing at once with an
-  alert id each. One value firing is proven: "A Logic App run failed" reached intake with the
-  Logic App's name in `data.alertContext.condition.allOf[0].dimensions` and an alert id of its own,
-  and its ticket names the Logic App;
+- two values of a rule split by a column firing at once, with an alert id each. One value firing
+  and resolving is proven: "A Logic App run failed" reached intake with the Logic App's name in
+  `data.alertContext.condition.allOf[0].dimensions` and an alert id of its own, its ticket names
+  the Logic App, and an hour later, after three evaluations found nothing, the same alert id
+  came back resolved, with the time, and was noted on that ticket;
 - Azure refusing the ticket identity on a kind of resource other than a Logic App;
 - a restricted assignment group or Jira project keeping `purview`'s tickets from everyone else,
   which is the ticket system's access rules, not the module, to prove.
