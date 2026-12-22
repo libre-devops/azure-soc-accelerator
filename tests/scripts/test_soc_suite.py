@@ -40,6 +40,7 @@ class FakeDesk:
 
     system = "servicenow"
     host = "example.service-now.com"
+    cannot_hold = None
 
     def __init__(self):
         self.tickets = {}
@@ -566,6 +567,30 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(len([row for row in fake.rows if row["Stage"] == "held"]), 2)
         self.assertEqual(len(fake.desk.tickets["SIR0010001"]["notes"]), 1)
         self.assertIn("The sweep asks again for a held close once the incident has sat for 20 minutes.", out)
+
+    def test_held_close_raises_nothing_where_no_ticket_can_be_held(self):
+        # Jira: nothing the suite can add to an issue makes Jira refuse to close it.
+        fake = FakeSoar()
+        fake.desk.cannot_hold = "nothing the suite can add to a Jira issue makes Jira refuse to close it"
+        code, out, err = suite(fake, "--only", "held-close")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("held-close  SKIP  nothing the suite can add to a Jira issue makes Jira refuse to close it", out)
+        self.assertEqual((fake.puts, fake.desk.tickets), ([], {}))
+
+    def test_held_close_closes_what_it_raised_when_that_ticket_cannot_be_held(self):
+        # ServiceNow: a ticket outside the security incident table is not held open by a response task.
+        fake = FakeSoar()
+
+        def refuse(number):
+            raise soc_suite.Skipped(f"ticket {number} is in incident: only a security incident is held open by a response task")
+
+        fake.desk.hold = refuse
+        code, out, err = suite(fake, "--only", "held-close")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("held-close  SKIP  ticket SIR0010001 is in incident", out)
+        self.assertEqual(fake.puts[-1]["properties"]["status"], "Closed")
+        self.assertEqual(fake.desk.tickets["SIR0010001"]["state"], "closed")
+        self.assertEqual(fake.desk.tasks, {})
 
     def test_held_close_waits_for_as_long_as_the_deployed_sweep_does(self):
         fake, out = self.passes("held-close", "closed when the sweep asked again", grace=45)

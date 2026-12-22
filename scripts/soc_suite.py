@@ -152,6 +152,9 @@ class ServiceNowDesk:
         if self.ticket(number)["state"] != "closed":
             raise Failed(f"ServiceNow took the close of ticket {number} by hand and left it open.")
 
+    # Why no ticket here can be held open against a close, or None when one can.
+    cannot_hold = None
+
     def hold(self, number):
         """Gives the ticket an open response task, which ServiceNow will not close a security incident past."""
         record = self.record(number)
@@ -242,8 +245,10 @@ class JiraDesk:
         if self.ticket(number)["state"] != "closed":
             raise Failed(f"Jira took the close of issue {number} by hand and left it open.")
 
+    cannot_hold = "nothing the suite can add to a Jira issue makes Jira refuse to close it: that is the site's own workflow"
+
     def hold(self, number):
-        raise Skipped("nothing the suite can add to a Jira issue makes Jira refuse to close it: that is the site's own workflow")
+        raise Skipped(self.cannot_hold)
 
     def release(self, held):
         return None
@@ -651,11 +656,20 @@ HELD_NOTE = "this ticket could not be closed with it"
 
 def held_close(bench, case):
     desk = bench.need_desk()
+    # Asked before anything is raised, so a scenario that cannot run leaves no incident or ticket behind.
+    if desk.cannot_hold:
+        raise Skipped(desk.cannot_hold)
     sentinel = bench.sentinel
     incident, ticket = raised(bench, case, "a close the ticket system holds")
     number = ticket["number"]
     grace = sentinel.sweep_grace_minutes()
-    held = desk.hold(number)
+    try:
+        held = desk.hold(number)
+    except Skipped:
+        # This ticket cannot be held open. Its incident is closed like any other, and its ticket with it.
+        close = argparse.Namespace(classification="BenignPositive", reason=None, comment="Closed by the suite: a test incident.")
+        soc_live.follow_close(sentinel, incident, soc_live.do_close(sentinel, incident, close, case.say), bench.minutes, case.say, bench.sleep)
+        raise
     case.undo.append(lambda: desk.release(held))
     case.say(f"Gave ticket {number} an open response task, which {desk.system} will not close it past.")
     close = argparse.Namespace(classification="BenignPositive", reason=None, comment="Closed by the suite: a test incident.")
