@@ -957,7 +957,9 @@ just test-app    # the Jira app's own tests
   responder and sync, and what an action group sent for an alert. Every id, name and address of
   that deployment is replaced, and the shapes are as they came. A made-up incident only proves
   what its author expected to be sent, and these have differed: before changing how a payload is
-  read, run them, and add a payload here when a deployment sends something new.
+  read, run them, and add a payload when a deployment sends something new.
+  `just payload-save <incident number>` saves a test incident's from run history with the
+  replacing done, and prints what is left in them to read before a commit.
 - `tests/plan.tftest.hcl` plans the module from nothing and checks what it would create, with
   ServiceNow, with Jira and with both, and that settings which could not work are refused before
   anything is created. Each SOAR stack has tests of its own, that it finds the platform by name and

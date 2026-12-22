@@ -398,6 +398,17 @@ incident-delete number:
 incident-trace number:
     python3 scripts/soc_live.py --environment "{{ workspace }}" trace "{{ number }}"
 
+# Reads run history, and writes to build/payloads, which git ignores. Only a test incident is read
+# (a rehearsal's, or one the tests raised), since its accounts and hosts are made up. Every id, name
+# and address of the deployment is replaced before anything is written, and nothing is written if
+# something of yours is still there. --alert <correlation id> saves what intake was sent for an
+# alert. Copy what you want into tests/definitions/payloads and give it a scenario.
+[doc("Save what the Logic Apps were called with for a test incident, for the scenario tests. Example: just payload-save 42")]
+[group('prove it')]
+[positional-arguments]
+payload-save *args:
+    python3 scripts/soc_payloads.py --environment "{{ workspace }}" "$@"
+
 # Reads only. Run on an analytics rule's query file, it shows what the rule would raise if it ran
 # now. --timespan PT2H limits the query to a window.
 [doc('Run a KQL file in the environment workspace. Example: just query stacks/02-content/rules/unapproved-role-assignment.kql')]

@@ -311,6 +311,7 @@ just check     # every stack and module formatted, initialised without its backe
 | `just incident-raise`, `just incident-close <number>` | Raises a test incident, or closes an incident, and waits for its ticket to open or close |
 | `just incident-delete <number>` | Deletes a test incident (one whose title starts "End-to-end test", and no other), to see what is done about an incident Sentinel no longer has |
 | `just incident-trace <number>` | Shows what happened to an incident: its Logic App runs, its comments and its rows in `SocIncidents_CL`; changes nothing |
+| `just payload-save <number>` | Saves what each Logic App was called with for a test incident to `build/payloads`, with every id, name and address of the deployment replaced, for the scenario tests; `--alert <correlation id>` does the same for an alert |
 | `just alert-e2e` | Proves intake end to end with a test alert from the health action group: see [Proving it works](#proving-it-works) |
 | `just rehearse <responder>` | Runs a responder end to end with an incident Microsoft Sentinel raises itself, from a rehearsal rule: see [Proving it works](#proving-it-works) |
 | `just suite` | Proves everything a deployed SOAR does, each behaviour on a test incident of its own, against the real ticket system: see [Proving it works](#proving-it-works) |
