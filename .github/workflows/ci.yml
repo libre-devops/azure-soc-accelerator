@@ -37,10 +37,10 @@ env:
   # gitleaks_<version>_linux_x64.tar.gz
   GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
   # renovate: datasource=github-releases depName=libre-devops/ldo-go-cli
-  LDO_GO_VERSION: 0.14.0
+  LDO_GO_VERSION: 0.15.0
   # ldo-go-linux-amd64, from the release's SHA256SUMS. The release also carries a build provenance
   # attestation: gh attestation verify ldo-go-linux-amd64 --repo libre-devops/ldo-go-cli
-  LDO_GO_SHA256: bdf482d11cde1a582ba084739c69a0a072860afa4aeecf5e5f2725ffa5b9a3ab
+  LDO_GO_SHA256: 164a07ecac6a5172df6c7cbb8187e12d2820f7a1b75e489dfc8834ada6c7eed8
   # renovate: datasource=github-releases depName=astral-sh/uv
   UV_VERSION: 0.12.9
   # No hash for uv: astral-sh/setup-uv downloads it and checks it against the checksums it carries.
