@@ -368,7 +368,10 @@ One failure does not reach the app:
   again. A later change of severity is a comment.
 - A resolution matters only where a transition requires one. Team-managed and company-managed
   projects both work without `jira_close_resolution`, unless the workflow's close transition has a
-  screen that requires a resolution.
+  screen that requires a resolution. Do not set it for any other workflow. Jira rejects a
+  resolution on a transition whose screen does not have the field (400, "Field 'resolution' cannot
+  be set. It is not on the appropriate screen, or unknown."), so every close is held and every
+  issue stays open.
 - A national cloud signs tokens from a different host. The app reads its keys from
   `login.microsoftonline.com`. For another cloud, add its host to the manifest's list of addresses
   the app can reach and to `src/auth.js`.

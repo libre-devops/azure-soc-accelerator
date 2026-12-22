@@ -585,7 +585,9 @@ in memory and does not print it.
 
 The suite has run against two deployments, one that raises its tickets in ServiceNow and one in
 Jira. On Jira, `held-close` is not run, because nothing the suite can add to an issue makes Jira
-reject a close. `skipped` has run against the Jira deployment only.
+reject a close. A held close was tested there by applying the stack with a resolution that the
+project's workflow rejects, as [modules/soar](modules/soar/README.md#not-yet-tested-in-azure)
+records. `skipped` has run against the Jira deployment only.
 
 `scripts/soc_live.py` implements the incident, alert and rehearsal recipes, and
 `scripts/soc_suite.py` implements `just suite`. Run either with `--help` for the full list of
