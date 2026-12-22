@@ -1393,8 +1393,12 @@ def main(argv=None, azure=None):
             incident = sentinel.incident(arguments.number)
             if incident["properties"].get("status") == "Closed":
                 raise Failed(f"Incident {arguments.number} is already closed.")
+            ticket = ticket_from(sentinel.comments(incident))
             before = do_close(sentinel, incident, arguments)
-            if arguments.wait:
+            if arguments.wait and ticket is None:
+                # An incident no ticket was raised for, by design or because none was raised yet.
+                print(f"No comment on incident {arguments.number} names a ticket, so there is none to wait for.")
+            elif arguments.wait:
                 follow_close(sentinel, incident, before, arguments.timeout_minutes)
         elif arguments.command == "delete":
             do_delete(sentinel, sentinel.incident(arguments.number))

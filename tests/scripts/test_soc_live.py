@@ -338,9 +338,21 @@ class CloseTests(unittest.TestCase):
         fake = FakeAzure(incident(), story=[closing, closed])
         # The runs that opened the ticket were there before the close, and do not count for it.
         fake.runs = {"dispatcher": [run("d1", "Succeeded")], "ticket-servicenow": [run("t1", "Succeeded")]}
+        fake.comment(TICKET.format(name=fake.incident["name"]))
         code, out, err = main(fake, "close", "7", "--wait")
         self.assertEqual(code, 0, err)
         self.assertIn("The ticket is closed: dispatcher Succeeded, sync Succeeded, ticket-servicenow Succeeded.", out)
+
+    def test_an_incident_with_no_ticket_is_closed_and_not_waited_for(self):
+        # One left without a ticket by design: the dispatcher records its close, and no ticket Logic App runs.
+        fake = FakeAzure(incident())
+        fake.runs = {"dispatcher": [run("d1", "Succeeded")], "skipped": [run("k1", "Succeeded")]}
+        fake.comment("No ticket is raised for this incident, by design: it carries the label route:skipped.")
+        code, out, err = main(fake, "close", "7", "--wait")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(fake.puts[-1]["properties"]["status"], "Closed")
+        self.assertIn("No comment on incident 7 names a ticket, so there is none to wait for.", out)
+        self.assertEqual(fake.clock, 0.0)
 
     def test_a_sync_that_never_tells_the_ticket_fails(self):
         def closing(fake):
@@ -348,6 +360,7 @@ class CloseTests(unittest.TestCase):
 
         fake = FakeAzure(incident(), story=[closing])
         fake.runs = {"ticket-servicenow": [run("t1", "Succeeded")]}
+        fake.comment(TICKET.format(name=fake.incident["name"]))
         code, _, err = main(fake, "close", "7", "--wait")
         self.assertEqual(code, 1)
         self.assertIn("sync finished without the ticket Logic App running", err)
