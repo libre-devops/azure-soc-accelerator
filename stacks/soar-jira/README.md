@@ -53,13 +53,14 @@ says how.
 
 ## What it needs
 
-[docs/jira.md](../../docs/jira.md) sets the app and the site up, in order. The stack needs three
-values from it:
+[docs/jira.md](../../docs/jira.md) sets the app and the site up, in order. Before the first
+apply, [prerequisites](prerequisites/README.md), a folder of its own inside this one, makes the app
+registration the Forge app accepts tokens for. The stack needs three values:
 
 | Variable | What it is |
 | --- | --- |
 | `jira_web_trigger_url` | The web trigger of the Forge app, as `forge webtrigger create` prints it. |
-| `jira_audience` | What the ticket identity asks Microsoft Entra ID for a token for: `api://<application id>` of the app registration that stands for the app. |
+| `jira_audience` | What the ticket identity asks Microsoft Entra ID for a token for: `api://<application id>` of that app registration, the prerequisites' `jira_audience` output. |
 | `jira_project` | The key of the project issues are raised in, such as `SOC`. |
 
 Everything else has a default. The Jira ones (`jira_issue_type`, `jira_priority_map`, `jira_labels`,
@@ -95,10 +96,13 @@ After the numbered stacks, with the deploy workflow (`stack` set to `soar` or `a
 `jira`), or from your own machine:
 
 ```sh
+just soar=jira apply prerequisites   # once, first: the app registration
 just soar=jira apply soar
 ```
 
 An environment has one SOAR stack at a time: the SOAR stacks give their resources the same names.
+To take it away, the other way round: `just soar=jira destroy soar`, then
+`just soar=jira destroy prerequisites`.
 
 ## What it gives back
 

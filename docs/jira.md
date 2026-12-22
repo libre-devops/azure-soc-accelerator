@@ -5,9 +5,9 @@ a managed identity. The app checks the token Microsoft Entra ID signed, and only
 closes or reopens an issue. No password, API token or shared key is stored on either side, so there
 is nothing to rotate and nothing to leak.
 
-Setting that up takes one app registration in Microsoft Entra ID and one Forge app. The app is in
-`apps/jira` in this repository: you deploy it under your own Atlassian account and install it on
-your site.
+Setting that up takes one app registration in Microsoft Entra ID, which Terraform makes from the
+stack's prerequisites folder, and one Forge app. The app is in `apps/jira` in this repository: you
+deploy it under your own Atlassian account and install it on your site.
 
 ## How the sign-in works
 
@@ -46,7 +46,8 @@ once a minute.
   asks for.
 - Node.js and the Forge CLI (`npm install --global @forge/cli`). The CLI needs Node.js 22.23.4 or
   later on 22, 24.22.1 or later on 24, or 26.12.1 or later.
-- The Azure CLI, signed in as someone who may create an app registration.
+- The Azure CLI, signed in as someone who may create an app registration, and what the stacks are
+  applied with: Terraform, PowerShell 7 and LibreDevOpsHelpers (`just tools` lists them).
 
 The steps come in this order for a reason. The app needs the identity's object id, which exists only
 once the stack is applied, and the stack needs the web trigger's URL, which exists only once the app
@@ -55,33 +56,29 @@ is installed. So the app is installed first and told who may call it last.
 ## 1. Create the audience
 
 The app registration has no secret, no redirect address and no permissions. It exists so that a
-token can be issued for it. Make one for Jira alone: an audience is never shared between ticket
-systems, and never one of Microsoft's own.
+token can be issued for it. Terraform makes it, from
+[stacks/soar-jira/prerequisites](../stacks/soar-jira/prerequisites/README.md), with the same checks
+and the same state account as the stacks:
 
 ```sh
-app_id=$(az ad app create --display-name "Jira inbound (dev)" \
-  --sign-in-audience AzureADMyOrg --query appId --output tsv)
+just soar=jira apply prerequisites     # or: just soar=jira workspace=tst apply prerequisites
 
-az ad app update --id "$app_id" --identifier-uris "api://$app_id"
-
-az rest --method PATCH \
-  --uri "https://graph.microsoft.com/v1.0/applications(appId='$app_id')" \
-  --headers "Content-Type=application/json" \
-  --body '{"api":{"requestedAccessTokenVersion":2}}'
-
-az ad sp create --id "$app_id"
-echo "$app_id"
+app_id=$(terraform -chdir=stacks/soar-jira/prerequisites output -raw application_client_id)
 ```
 
-The last command is easy to leave out, and without it every call stops: until `az ad sp create` has
-run, Microsoft Entra ID has nothing in the tenant to issue a token for.
+It is named `Jira inbound (<environment>)`, one per environment and for Jira alone: an audience is
+never shared between ticket systems, and never one of Microsoft's own. Two of its settings are what
+most often goes wrong by hand:
 
-Version 2 tokens carry the application id as their audience and
-`https://login.microsoftonline.com/<tenant id>/v2.0` as their issuer. The app accepts a version 1
-token for the same app registration as well, so the version line is there to make this audience the
-same way as any other.
+- **The service principal.** Until it exists, Microsoft Entra ID has nothing in the tenant to issue
+  a token for, and every call stops.
+- **Version 2 tokens.** They carry the application id as their audience and
+  `https://login.microsoftonline.com/<tenant id>/v2.0` as their issuer. The app accepts a version 1
+  token for the same app registration as well, so this is there to make the audience the same way
+  as any other.
 
-Keep the application id: it is the audience.
+Keep the application id: it is the audience. The folder's `jira_audience` output is the same id as
+`api://<application id>`, which is the form step 3 takes.
 
 ## 2. Deploy and install the app
 
@@ -130,7 +127,7 @@ That is step 4.
 ## 3. Apply the SOAR stack
 
 `stacks/soar-jira` needs three values from you, in a `.tfvars` file (git ignores those) or as
-`TF_VAR_` environment variables:
+`TF_VAR_` environment variables. The audience is step 1's `jira_audience` output:
 
 ```hcl
 jira_web_trigger_url = "<the web trigger's URL>"
@@ -360,6 +357,15 @@ And one the app never sees:
 - Use one app registration, one Forge environment and one installation for each environment of
   yours, so a test site never trusts production's identity.
 - The web trigger's URL is not a credential, and there is still no reason to publish it.
+
+## Taking it away
+
+1. `just soar=jira destroy soar` (or `destroy all`) removes the Logic Apps and the ticket identity.
+   From then on the app answers nobody: the one object id it was told to answer is gone.
+2. `just soar=jira destroy prerequisites` deletes the app registration.
+3. `forge uninstall` in `apps/jira` takes the app off the site, and the app itself is deleted in
+   the Atlassian developer console. Neither touches an issue: the issues stay, with their
+   correlation ids.
 
 ## Changing the app
 

@@ -356,7 +356,8 @@ SOC_PRINT_ONLY=1 just destroy   # the stacks in the order a destroy would take t
 the environment (`TF_WORKSPACE` sets it too), and `soar` names the SOAR stack without its `soar-`
 (`SOC_SOAR` sets it too). `prerequisites` is what that SOAR needs before its first apply, kept in a
 folder inside it: for ServiceNow, the app registration ServiceNow accepts tokens for, whose
-`servicenow_audience` output is the one above. Someone who may create app registrations applies it,
+`servicenow_audience` output is the one above, and for Jira (`just soar=jira apply prerequisites`)
+the one the Forge app accepts them for. Someone who may create app registrations applies it,
 once for each environment; `all` never takes it, and a destroy of `all` leaves it for
 `just destroy prerequisites`. `urbac` and `urbac-prerequisites` are the unified RBAC stack and the
 identity it runs as, which `all` never takes either: see [stacks/urbac/README.md](stacks/urbac/README.md).
