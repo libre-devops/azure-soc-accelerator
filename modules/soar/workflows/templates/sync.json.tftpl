@@ -19,6 +19,9 @@
     },
     "storage_api_version": {
       "type": "String"
+    },
+    "tenant_id": {
+      "type": "String"
     }
   },
   "triggers": {
@@ -559,8 +562,8 @@ ${told_actions},
         },
         "Compose_-_Incident_link": {
           "type": "Compose",
-          "description": "Where the incident can be read: its link in the Microsoft Defender portal, else its link in the Azure portal, else empty. A note that keeps something off the ticket gives this link in its place.",
-          "inputs": "@{if(empty(coalesce(triggerBody()?['incident']?['properties']?['additionalData']?['providerIncidentUrl'], triggerBody()?['incident']?['properties']?['providerIncidentUrl'], '')), coalesce(triggerBody()?['incident']?['properties']?['incidentUrl'], ''), coalesce(triggerBody()?['incident']?['properties']?['additionalData']?['providerIncidentUrl'], triggerBody()?['incident']?['properties']?['providerIncidentUrl'], ''))}",
+          "description": "Where the incident can be read: its link in the Microsoft Defender portal, else its link in the Azure portal, else empty. A note that keeps something off the ticket gives this link in its place. What Sentinel hands a playbook comes without the Defender link, so for an incident Microsoft Defender XDR provides it is built from the Defender incident id and this tenant, as the responder builds it.",
+          "inputs": "@{coalesce(if(empty(coalesce(triggerBody()?['incident']?['properties']?['additionalData']?['providerIncidentUrl'], '')), null, triggerBody()?['incident']?['properties']?['additionalData']?['providerIncidentUrl']), if(empty(coalesce(triggerBody()?['incident']?['properties']?['providerIncidentUrl'], '')), null, triggerBody()?['incident']?['properties']?['providerIncidentUrl']), if(and(or(equals(toLower(coalesce(triggerBody()?['incident']?['properties']?['providerName'], '')), 'microsoft xdr'), equals(toLower(coalesce(triggerBody()?['incident']?['properties']?['providerName'], '')), 'microsoft 365 defender')), not(empty(coalesce(triggerBody()?['incident']?['properties']?['providerIncidentId'], '')))), concat('https://security.microsoft.com/incident2/', string(triggerBody()?['incident']?['properties']?['providerIncidentId']), '/overview?tid=', parameters('tenant_id')), null), triggerBody()?['incident']?['properties']?['incidentUrl'], '')}",
           "runAfter": {
             "Filter_-_New_entities": [
               "Succeeded"

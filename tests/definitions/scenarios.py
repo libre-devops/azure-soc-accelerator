@@ -51,9 +51,15 @@ ARM = (
     f"/providers/Microsoft.SecurityInsights/Incidents/{CID}"
 )
 PRODUCT = "Azure Active Directory Identity Protection"
-DEFENDER = "https://security.microsoft.com/incident2/7001/overview"
-# The Defender portal's link is in additionalData, where Microsoft documents it (IncidentAdditionalData
-# in the Microsoft Sentinel REST API and connector references), not at the top of the properties.
+# The tenant the offline render gives the Logic Apps (modules/soar/workflows/render).
+TENANT = "00000000-0000-0000-0000-000000000000"
+# The incident's link in the Defender portal. Microsoft documents it in additionalData
+# (IncidentAdditionalData in the Microsoft Sentinel REST API), and the API gives it there, but what
+# Sentinel handed a playbook from a workspace in that portal came without it: it names who provides
+# the incident and the Defender incident id, as below. So the Logic Apps build the link from those
+# and the tenant, in the form the API gives, and use one a payload does carry as it stands.
+DEFENDER = f"https://security.microsoft.com/incident2/7001/overview?tid={TENANT}"
+SUPPLIED = "https://security.microsoft.com/incidents/7001?tid=given-by-sentinel"
 INCIDENT = {
     "id": ARM,
     "name": CID,
@@ -65,11 +71,12 @@ INCIDENT = {
         "status": "New",
         "incidentNumber": 42,
         "createdTimeUtc": "2026-01-09T22:00:00Z",
+        "providerName": "Microsoft XDR",
         "providerIncidentId": "7001",
         "incidentUrl": "https://portal.azure.com/#asset/Microsoft_Azure_Security_Insights/Incident" + ARM,
         "owner": {"objectId": None, "email": None, "assignedTo": None, "userPrincipalName": None},
         "labels": [],
-        "additionalData": {"alertsCount": 2, "alertProductNames": [PRODUCT], "tactics": ["InitialAccess"], "providerIncidentUrl": DEFENDER},
+        "additionalData": {"alertsCount": 2, "alertProductNames": [PRODUCT], "tactics": ["InitialAccess"]},
         "alerts": [
             {"properties": {"alertDisplayName": "Unfamiliar sign-in properties", "severity": "High", "productName": PRODUCT, "timeGenerated": "2026-01-09T21:58:00Z"}},
             {"properties": {"alertDisplayName": "Atypical travel", "severity": "Medium", "productName": PRODUCT, "timeGenerated": "2026-01-09T21:59:00Z"}},
@@ -654,10 +661,59 @@ scenario("a sparse incident still gets a ticket, with Sentinel's own number and 
     ("told of nothing, and the lists still kept, so sync names whatever arrives", lambda run: same(told(run, "HTTP_-_Record_ticket_on_ledger"), ([], []))),
 ])
 
+scenario("a payload that carries the Defender link in additionalData, where Microsoft documents it: used as it stands, not built", "responder-identity",
+    envelope(additionalData={"alertsCount": 2, "alertProductNames": [PRODUCT], "providerIncidentUrl": SUPPLIED}), RAISED, "Succeeded", [
+    ("link", lambda run: same(run.gave("Compose_-_Ticket")["sourceUrl"], SUPPLIED)),
+    ("the last alert line", lambda run: same(section(run, "Alerts")[-1], f"In the Microsoft Defender portal: {SUPPLIED}")),
+])
+
 scenario("a payload with the Defender link at the top of the incident's properties: the link is still found", "responder-identity",
-    envelope(additionalData={"alertsCount": 2, "alertProductNames": [PRODUCT]}, providerIncidentUrl=DEFENDER), RAISED, "Succeeded", [
+    envelope(providerIncidentUrl=SUPPLIED), RAISED, "Succeeded", [
+    ("link", lambda run: same(run.gave("Compose_-_Ticket")["sourceUrl"], SUPPLIED)),
+    ("the last alert line", lambda run: same(section(run, "Alerts")[-1], f"In the Microsoft Defender portal: {SUPPLIED}")),
+])
+
+scenario("a Defender link that came as an empty string is as missing as one left out: the link is built", "responder-identity",
+    envelope(additionalData={"alertsCount": 2, "alertProductNames": [PRODUCT], "providerIncidentUrl": ""}, providerIncidentUrl=""), RAISED, "Succeeded", [
     ("link", lambda run: same(run.gave("Compose_-_Ticket")["sourceUrl"], DEFENDER)),
-    ("the last alert line", lambda run: same(section(run, "Alerts")[-1], f"In the Microsoft Defender portal: {DEFENDER}")),
+])
+
+scenario("an incident under the name Microsoft Defender XDR had before: its link is built too", "responder-identity",
+    envelope(providerName="Microsoft 365 Defender"), RAISED, "Succeeded", [
+    ("link", lambda run: same(run.gave("Compose_-_Ticket")["sourceUrl"], DEFENDER)),
+])
+
+# An incident made through the API, or raised in a workspace that is not in the Defender portal:
+# Sentinel provides it, its provider id is its own number, and no incident in that portal has it.
+scenario("an incident Microsoft Sentinel provides has no place in the Defender portal: the ticket links to it in the Azure portal", "responder-identity",
+    envelope(providerName="Azure Sentinel", providerIncidentId="42"), RAISED, "Succeeded", [
+    ("link", lambda run: starts(run.gave("Compose_-_Ticket")["sourceUrl"], "https://portal.azure.com/")),
+    ("the alerts end without a Defender link", lambda run: same(section(run, "Alerts"), ALERTS[:2])),
+])
+
+scenario("an incident that names no provider is given no Defender link either", "responder-identity",
+    without(ENVELOPE, "providerName"), RAISED, "Succeeded", [
+    ("link", lambda run: starts(run.gave("Compose_-_Ticket")["sourceUrl"], "https://portal.azure.com/")),
+])
+
+# Mail as Sentinel really sends it: a message's senders it does not know are empty strings, not
+# missing, what was done with it is "Unknown", and a mailbox's sign-in name is an empty string.
+MESSAGE_ID = "00000000-0000-0000-0000-00000000aaaa"
+UNKNOWN_SENDER = {"kind": "MailMessage", "properties": {
+    "fileEntityIds": [], "recipient": "sam@example.org", "p1Sender": "", "p1SenderDisplayName": "", "p1SenderDomain": "", "p2Sender": "", "p2SenderDisplayName": "", "p2SenderDomain": "",
+    "networkMessageId": MESSAGE_ID, "subject": "Invoice overdue", "antispamDirection": "Unknown", "deliveryAction": "Unknown", "friendlyName": MESSAGE_ID}}
+KNOWN_SENDER = {"kind": "MailMessage", "properties": {**UNKNOWN_SENDER["properties"], "p1Sender": "bounce@mailer.example.net", "p2Sender": "billing@example.net", "deliveryAction": "Blocked"}}
+ENVELOPE_SENDER = {"kind": "MailMessage", "properties": {**UNKNOWN_SENDER["properties"], "p1Sender": "bounce@mailer.example.net", "deliveryAction": "Delivered"}}
+MAILBOX = {"kind": "Mailbox", "properties": {"mailboxPrimaryAddress": "sam@example.org", "upn": "", "friendlyName": "sam@example.org"}}
+UNNAMED_MAILBOX = {"kind": "Mailbox", "properties": {"mailboxPrimaryAddress": "", "upn": "", "friendlyName": "Shared finance"}}
+
+scenario("email: a message as Sentinel sends it, its sender an empty string: said to be unknown, and a delivery it calls Unknown left off", "responder-email",
+    {**envelope(relatedEntities=[UNKNOWN_SENDER, KNOWN_SENDER, ENVELOPE_SENDER, MAILBOX, UNNAMED_MAILBOX]), "responder": "email"}, RAISED, "Succeeded", [
+    ("sections", lambda run: same(sections(run)[:-1], [
+        ("Mail messages", ["From an unknown sender to sam@example.org | Invoice overdue",
+                           "From billing@example.net to sam@example.org | Invoice overdue | Blocked",
+                           "From bounce@mailer.example.net to sam@example.org | Invoice overdue | Delivered"]),
+        ("Mailboxes", ["sam@example.org", "Shared finance"])])),
 ])
 
 # The alerts section lists at most 30 alerts and counts the rest against the larger of the alerts
@@ -665,7 +721,7 @@ scenario("a payload with the Defender link at the top of the incident's properti
 FORTY = [{"id": f"{ARM}/alerts/{i}", "properties": {"alertDisplayName": f"Alert {i}", "severity": "Low", "productName": PRODUCT, "timeGenerated": f"2026-01-09T21:{i:02d}:00Z"}} for i in range(1, 41)]
 
 scenario("more than 30 alerts: 30 listed, the rest counted, then the Defender link", "responder-identity",
-    envelope(alerts=FORTY, additionalData={"alertsCount": 40, "alertProductNames": [PRODUCT], "providerIncidentUrl": DEFENDER}), RAISED, "Succeeded", [
+    envelope(alerts=FORTY, additionalData={"alertsCount": 40, "alertProductNames": [PRODUCT]}), RAISED, "Succeeded", [
     ("lines", lambda run: same(section(run, "Alerts"),
         [f"Alert {i} ({PRODUCT}, Low, 2026-01-09T21:{i:02d}:00Z)" for i in range(1, 31)] + ["Not listed here: 10 more, of 40 in all.", f"In the Microsoft Defender portal: {DEFENDER}"])),
     ("the ledger keeps every alert by its own id, the ten not listed too", lambda run: same(told(run, "HTTP_-_Record_ticket_on_ledger")[0], [str(i) for i in range(1, 41)])),
@@ -673,7 +729,7 @@ scenario("more than 30 alerts: 30 listed, the rest counted, then the Defender li
 
 scenario("Sentinel counts more alerts than came with the incident: those are counted as not listed", "responder-identity",
     envelope(additionalData={"alertsCount": 5, "alertProductNames": [PRODUCT]}), RAISED, "Succeeded", [
-    ("lines", lambda run: same(section(run, "Alerts"), ALERTS[:2] + ["Not listed here: 3 more, of 5 in all."])),
+    ("lines", lambda run: same(section(run, "Alerts"), ALERTS[:2] + ["Not listed here: 3 more, of 5 in all.", ALERTS[2]])),
 ])
 
 scenario("an alert with no time generated gives its start time, and one with neither says so", "responder-identity",
@@ -726,7 +782,7 @@ def handed_to(responder, trigger):
 
 def purview(alerts, products, entities=None):
     return handed_to("purview", envelope(alerts=alerts, relatedEntities=entities if entities is not None else DLP_ENTITIES,
-                                         additionalData={"alertsCount": len(alerts), "alertProductNames": products, "providerIncidentUrl": DEFENDER}))
+                                         additionalData={"alertsCount": len(alerts), "alertProductNames": products}))
 
 
 scenario("purview: a confidential title, raised in its own destination, and the destination recorded on the ledger", "responder-purview",
@@ -741,6 +797,12 @@ scenario("purview: a confidential title, raised in its own destination, and the 
     ("every part, in order, and the alerts last", lambda run: same(headings(run), [
         "Handling", "Subject accounts", "Insider risk indicators", "Policies and rules matched", "Files", "Mail messages", "Mailboxes",
         "URLs (made safe)", "Devices", "Cloud applications", "Alert links", "Triage", "Alerts"])),
+])
+
+scenario("purview: mail as Sentinel sends it, a sender that is an empty string and a mailbox with no address: named for what is known", "responder-purview",
+    purview(DLP_ALERTS, [DLP], [UNKNOWN_SENDER, ENVELOPE_SENDER, UNNAMED_MAILBOX]), RAISED, "Succeeded", [
+    ("mail", lambda run: same((section(run, "Mail messages"), section(run, "Mailboxes")),
+        (["From an unknown sender to sam[@]example[.]org | Invoice overdue", "From bounce[@]mailer[.]example[.]net to sam[@]example[.]org | Invoice overdue | Delivered"], ["Shared finance"]))),
 ])
 
 scenario("purview: the data loss prevention part, each policy and rule once, and every address made safe", "responder-purview", purview(DLP_ALERTS, [DLP]), RAISED, "Succeeded", [
@@ -788,7 +850,7 @@ XDR_ENTITIES = [
 
 scenario("xdr: the Defender incident, MITRE ATT&CK, and the accounts, devices, addresses and files, made safe", "responder-xdr",
     handed_to("xdr", envelope(relatedEntities=XDR_ENTITIES,
-                              additionalData={"alertsCount": 2, "alertProductNames": ["Microsoft Defender XDR"], "tactics": ["InitialAccess", "Execution"], "techniques": ["T1078", "T1204"], "providerIncidentUrl": DEFENDER})),
+                              additionalData={"alertsCount": 2, "alertProductNames": ["Microsoft Defender XDR"], "tactics": ["InitialAccess", "Execution"], "techniques": ["T1078", "T1204"]})),
     RAISED, "Succeeded", [
     ("no prefix and no destination", lambda run: same((run.gave("Compose_-_Ticket")["title"][:9], run.body("Workflow_-_Open_ticket")["destination"]), ("Incident ", ""))),
     ("sections", lambda run: same(sections(run)[:-1], [
@@ -1777,6 +1839,9 @@ LATE_ENTITIES = [
     ({"kind": "MailMessage", "properties": {"sender": "alex@example.com", "recipient": "sam@example.org", "subject": "Figures, see http://share.example.org", "deliveryAction": "Delivered"}},
      "mailmessage:alex@example.com|sam@example.org|figures, see http://share.example.org",
      "New mail message: From alex[@]example[.]com to sam[@]example[.]org | Figures, see hxxp://share.example.org | Delivered"),
+    # As Sentinel sends them: a sender that is an empty string, and a mailbox with no address.
+    (UNKNOWN_SENDER, f"mailmessage:{MESSAGE_ID}", "New mail message: From an unknown sender to sam[@]example[.]org | Invoice overdue"),
+    (UNNAMED_MAILBOX, "mailbox:shared finance", "New mailbox: Shared finance"),
     ({"kind": "File", "properties": {"fileName": "payload.exe", "directory": "C:\\Users\\alex\\Downloads", "friendlyName": "payload.exe"}},
      "file:c:/users/alex/downloads|payload.exe", "New file: payload.exe | C:\\Users\\alex\\Downloads"),
     ({"kind": "FileHash", "properties": {"algorithm": "SHA256", "hashValue": "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855"}},
@@ -2207,7 +2272,7 @@ WHERE = f"- Those cleared to see them can read them on the incident: {DEFENDER}"
 def joined(*alerts, entities=(SHARED,), products=("Microsoft Data Loss Prevention",), **properties):
     """The incident after these alerts and entities joined it, with the products its alerts come from."""
     return changed(alerts=INCIDENT["properties"]["alerts"] + list(alerts), relatedEntities=AGAIN + [entity for entity, _, _ in entities],
-                   additionalData={"alertsCount": 2 + len(alerts), "alertProductNames": [PRODUCT, *products], "providerIncidentUrl": DEFENDER}, **properties)
+                   additionalData={"alertsCount": 2 + len(alerts), "alertProductNames": [PRODUCT, *products]}, **properties)
 
 
 scenario("a confidential alert joins an incident whose ticket is not confidential: the ticket is told only that it arrived, and where to read it", "sync", joined(DLP),
@@ -2278,8 +2343,8 @@ scenario("an incident with no confidential alert names what arrives, whoever rai
         "- New alert: Suspicious inbox forwarding rule (Microsoft Defender for Office 365, Medium)", f"- {SHARED[2]}"])),
 ])
 
-scenario("an incident with no link in the Defender portal: the note sends its readers to the incident's link in the Azure portal", "sync",
-    changed(alerts=INCIDENT["properties"]["alerts"] + [DLP], additionalData={"alertsCount": 3}), {"HTTP_-_Read_ledger_row": rows(row(**LEDGER, Responder="identity")), **TOLD}, "Succeeded", [
+scenario("an incident Microsoft Sentinel provides has no place in the Defender portal: the note sends its readers to the incident's link in the Azure portal", "sync",
+    changed(alerts=INCIDENT["properties"]["alerts"] + [DLP], additionalData={"alertsCount": 3}, providerName="Azure Sentinel", providerIncidentId="42"), {"HTTP_-_Read_ledger_row": rows(row(**LEDGER, Responder="identity")), **TOLD}, "Succeeded", [
     ("note", lambda run: same(run.gave("Compose_-_Request")["note"].split("\n")[-1], f"- Those cleared to see them can read them on the incident: {INCIDENT['properties']['incidentUrl']}")),
 ])
 

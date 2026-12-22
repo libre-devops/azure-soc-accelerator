@@ -216,7 +216,7 @@ variable "sweep" {
 }
 
 variable "tenant_id" {
-  description = "The tenant the Logic Apps are in, which the sweep and watch name when they ask Microsoft Sentinel to run the dispatcher."
+  description = "The tenant the Logic Apps are in. The sweep and watch name it when they ask Microsoft Sentinel to run the dispatcher, and the responders and sync put it in an incident's link in the Microsoft Defender portal, which Sentinel does not hand a playbook."
   type        = string
 }
 

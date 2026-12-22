@@ -301,6 +301,10 @@ existed has no value in it.
   close the ticket system holds, such as a ticket its own rules keep open, is asked for a few
   times a day for a week and then left to a person. The incident's next change, or anyone running
   the dispatcher on it by hand, starts it again. The sweep paces itself by its own `redriven` rows.
+  A query does not see a row for a minute or so after it is written, so two runs within a couple
+  of minutes of each other, one started by hand just before the timer's, can take up the same
+  incident twice. The dispatcher decides from the ledger, not from the workspace, so the second
+  is answered with a `skipped` row and nothing is done twice.
 - An incident someone deleted cannot go through the dispatcher: Sentinel keeps a last row for it
   in `SecurityIncident` with the status `Deleted`, and will run nothing on an incident it no longer
   has. Watch leaves it out. The sweep takes it up when its ticket is open and has not been told,
@@ -379,6 +383,19 @@ sections, then an **Alerts** section, last, for every responder. It lists each a
 product, severity and time, up to 30 alerts, then how many more the incident holds, and the
 incident's link in the Microsoft Defender portal when it has one. The ticket's own link opens the
 Defender portal too when there is that link, and the Azure portal otherwise.
+
+An incident Microsoft Defender XDR provides has that link, which is every incident a rule or a
+product raises once the workspace is in the Defender portal. Microsoft documents the link in the
+incident's `additionalData`, and the Microsoft Sentinel API gives it there, but what Sentinel
+hands a playbook comes without it: only the provider's name and the Defender incident id. So the
+responders and `sync` build the link from that id and the tenant, in the form the API gives
+(`https://security.microsoft.com/incident2/<id>/overview?tid=<tenant>`), and use one a payload
+does carry as it stands. An incident Microsoft Sentinel itself provides, such as one made through
+the API, has no place in the Defender portal, and its ticket links to the Azure portal.
+
+Sentinel sends some values it does not know as an empty string and not as nothing: the senders of
+a mail message and a mailbox's sign-in name, as its own rules map them. A ticket says "an unknown
+sender" for one, and leaves off a delivery Sentinel calls `Unknown`.
 
 Values a person could click or paste by mistake are made safe in the sections `purview`, `xdr`,
 `identity` and `cloud` build, and in the lines `sync` adds for alerts and entities that arrive
@@ -777,7 +794,7 @@ case. Nothing here needs changing for that:
   the case trigger. The rules that run it are standard automation rules, which run in both portals.
 - A ticket's title carries the number analysts see: the Defender incident number when the incident
   has one, and the Microsoft Sentinel number otherwise. Its link opens the Defender portal when
-  Sentinel gives one, and the Azure portal otherwise.
+  Microsoft Defender XDR provides the incident, and the Azure portal otherwise.
 - `ProviderIncidentId` is on every `SocIncidents_CL` row and on the ledger, so an incident can be
   found by either number.
 - The messages written to tickets name the incident, not a portal.

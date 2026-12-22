@@ -421,6 +421,7 @@ locals {
         parameters = merge(local.common_parameters, {
           confidential_products   = { type = "Array", value = jsonencode(local.confidential_products) }
           confidential_responders = { type = "Array", value = jsonencode(local.confidential_responders) }
+          tenant_id               = { type = "String", value = var.tenant_id }
         })
         access_control = local.called_by_logic_apps_only
       }
@@ -521,6 +522,7 @@ locals {
           title_prefix = { type = "String", value = var.responders[k].title_prefix == null ? "" : var.responders[k].title_prefix }
           destination  = { type = "String", value = var.responders[k].destination == null ? "" : var.responders[k].destination }
           confidential = { type = "Bool", value = tostring(var.responders[k].confidential) }
+          tenant_id    = { type = "String", value = var.tenant_id }
         })
         access_control = local.called_by_logic_apps_only
       }

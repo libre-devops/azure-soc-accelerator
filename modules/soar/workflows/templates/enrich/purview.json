@@ -117,7 +117,7 @@
     "description": "One line per mail message: sender, recipient, subject and what was done with it. The addresses are made safe to read, the at sign and each dot bracketed, and so is any web or mail address in the subject.",
     "inputs": {
       "from": "@body('Filter_-_Mail_messages')",
-      "select": "@concat('From ', replace(replace(coalesce(item()?['properties']?['sender'], item()?['properties']?['p2Sender'], 'an unknown sender'), '@', '[@]'), '.', '[.]'), ' to ', replace(replace(coalesce(item()?['properties']?['recipient'], 'an unknown recipient'), '@', '[@]'), '.', '[.]'), if(empty(coalesce(item()?['properties']?['subject'], '')), '', concat(' | ', replace(replace(coalesce(item()?['properties']?['subject'], ''), 'http', 'hxxp'), '@', '[@]'))), if(empty(coalesce(item()?['properties']?['deliveryAction'], '')), '', concat(' | ', coalesce(item()?['properties']?['deliveryAction'], ''))))"
+      "select": "@concat('From ', replace(replace(coalesce(if(empty(coalesce(item()?['properties']?['sender'], '')), null, item()?['properties']?['sender']), if(empty(coalesce(item()?['properties']?['p2Sender'], '')), null, item()?['properties']?['p2Sender']), if(empty(coalesce(item()?['properties']?['p1Sender'], '')), null, item()?['properties']?['p1Sender']), 'an unknown sender'), '@', '[@]'), '.', '[.]'), ' to ', replace(replace(coalesce(item()?['properties']?['recipient'], 'an unknown recipient'), '@', '[@]'), '.', '[.]'), if(empty(coalesce(item()?['properties']?['subject'], '')), '', concat(' | ', replace(replace(coalesce(item()?['properties']?['subject'], ''), 'http', 'hxxp'), '@', '[@]'))), if(or(empty(coalesce(item()?['properties']?['deliveryAction'], '')), equals(toLower(coalesce(item()?['properties']?['deliveryAction'], '')), 'unknown')), '', concat(' | ', coalesce(item()?['properties']?['deliveryAction'], ''))))"
     },
     "runAfter": {
       "Filter_-_Mail_messages": [
@@ -143,7 +143,7 @@
     "description": "One line per mailbox: its address, made safe to read, the at sign and each dot bracketed.",
     "inputs": {
       "from": "@body('Filter_-_Mailboxes')",
-      "select": "@replace(replace(coalesce(item()?['properties']?['mailboxPrimaryAddress'], item()?['properties']?['upn'], item()?['properties']?['friendlyName'], 'unnamed mailbox'), '@', '[@]'), '.', '[.]')"
+      "select": "@replace(replace(coalesce(if(empty(coalesce(item()?['properties']?['mailboxPrimaryAddress'], '')), null, item()?['properties']?['mailboxPrimaryAddress']), if(empty(coalesce(item()?['properties']?['upn'], '')), null, item()?['properties']?['upn']), if(empty(coalesce(item()?['properties']?['friendlyName'], '')), null, item()?['properties']?['friendlyName']), 'unnamed mailbox'), '@', '[@]'), '.', '[.]')"
     },
     "runAfter": {
       "Filter_-_Mailboxes": [

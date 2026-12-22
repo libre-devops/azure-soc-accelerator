@@ -10,10 +10,10 @@
   },
   "Select_-_Mail_message_lines": {
     "type": "Select",
-    "description": "One line per mail message: sender, recipient, subject and what was done with it.",
+    "description": "One line per mail message: sender, recipient, subject and what was done with it. Sentinel sends a sender it does not know as an empty string, not as nothing, so each name it might be under is passed over when empty, and a delivery it calls Unknown is left off.",
     "inputs": {
       "from": "@body('Filter_-_Mail_messages')",
-      "select": "@concat('From ', coalesce(item()?['properties']?['sender'], item()?['properties']?['p2Sender'], 'an unknown sender'), ' to ', coalesce(item()?['properties']?['recipient'], 'an unknown recipient'), if(empty(coalesce(item()?['properties']?['subject'], '')), '', concat(' | ', coalesce(item()?['properties']?['subject'], ''))), if(empty(coalesce(item()?['properties']?['deliveryAction'], '')), '', concat(' | ', coalesce(item()?['properties']?['deliveryAction'], ''))))"
+      "select": "@concat('From ', coalesce(if(empty(coalesce(item()?['properties']?['sender'], '')), null, item()?['properties']?['sender']), if(empty(coalesce(item()?['properties']?['p2Sender'], '')), null, item()?['properties']?['p2Sender']), if(empty(coalesce(item()?['properties']?['p1Sender'], '')), null, item()?['properties']?['p1Sender']), 'an unknown sender'), ' to ', coalesce(item()?['properties']?['recipient'], 'an unknown recipient'), if(empty(coalesce(item()?['properties']?['subject'], '')), '', concat(' | ', coalesce(item()?['properties']?['subject'], ''))), if(or(empty(coalesce(item()?['properties']?['deliveryAction'], '')), equals(toLower(coalesce(item()?['properties']?['deliveryAction'], '')), 'unknown')), '', concat(' | ', coalesce(item()?['properties']?['deliveryAction'], ''))))"
     },
     "runAfter": {
       "Filter_-_Mail_messages": [
@@ -39,7 +39,7 @@
     "description": "One line per mailbox: its address.",
     "inputs": {
       "from": "@body('Filter_-_Mailboxes')",
-      "select": "@coalesce(item()?['properties']?['mailboxPrimaryAddress'], item()?['properties']?['friendlyName'], item()?['properties']?['upn'], 'unnamed mailbox')"
+      "select": "@coalesce(if(empty(coalesce(item()?['properties']?['mailboxPrimaryAddress'], '')), null, item()?['properties']?['mailboxPrimaryAddress']), if(empty(coalesce(item()?['properties']?['upn'], '')), null, item()?['properties']?['upn']), if(empty(coalesce(item()?['properties']?['friendlyName'], '')), null, item()?['properties']?['friendlyName']), 'unnamed mailbox')"
     },
     "runAfter": {
       "Filter_-_Mailboxes": [
