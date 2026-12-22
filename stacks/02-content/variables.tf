@@ -124,6 +124,40 @@ variable "owner" {
   default     = "soc"
 }
 
+variable "rehearsal_automation_rule_order" {
+  description = "Where the rehearsal rules' tagging automation rules run among the workspace's automation rules. It has to be lower than the order a SOAR stack gives its own rules (100 by default), so a rehearsal incident carries its route tag when the dispatcher reads it."
+  type        = number
+  default     = 10
+  nullable    = false
+
+  validation {
+    condition     = var.rehearsal_automation_rule_order >= 1 && var.rehearsal_automation_rule_order <= 1000 && floor(var.rehearsal_automation_rule_order) == var.rehearsal_automation_rule_order
+    error_message = "rehearsal_automation_rule_order must be a whole number from 1 to 1000."
+  }
+}
+
+variable "rehearsal_rules" {
+  description = <<DESC
+The SOAR responders to keep a rehearsal rule for. Empty (the default) creates none. Each name adds
+one scheduled analytics rule, created turned off, that raises a made-up alert carrying the kinds of
+entity that responder reads, and one automation rule that tags the rule's incidents
+route:<responder>, so the SOAR can be run end to end for that product in a tenant that does not
+have it. `just rehearse <responder>` turns a rule on, follows its incident to a ticket, and turns it
+off again. See rehearsal.tf and the README.
+
+The names are the responders modules/soar ships: cloud, default, email, endpoint, identity, purview
+and xdr.
+DESC
+  type        = set(string)
+  default     = []
+  nullable    = false
+
+  validation {
+    condition     = alltrue([for key in var.rehearsal_rules : contains(keys(local.rehearsal_catalogue), key)])
+    error_message = "rehearsal_rules may name only responders that have a rehearsal: cloud, default, email, endpoint, identity, purview and xdr."
+  }
+}
+
 variable "short" {
   description = "Short organisation prefix used in resource names."
   type        = string

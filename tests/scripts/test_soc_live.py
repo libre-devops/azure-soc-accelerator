@@ -45,6 +45,7 @@ class FakeAzure:
     def __init__(self, incident=None, story=()):
         self.incident = incident
         self.story = list(story)
+        self.clock = 0.0
         self.runs = {}
         self.comments = []
         self.rows = []
@@ -55,9 +56,15 @@ class FakeAzure:
     def subscription(self):
         return SUBSCRIPTION
 
-    def wait(self, _seconds):
+    def wait(self, seconds):
+        self.clock += seconds
         if self.story:
             self.story.pop(0)(self)
+
+    def now(self):
+        """The time as the script's waits see it: it moves only when the script would have waited, so
+        a wait for something that never happens gives up at once, and no test spends real minutes."""
+        return self.clock
 
     def touch(self):
         """Sentinel gives an incident a new etag whenever anything is written to it."""
@@ -135,7 +142,12 @@ def incident(number=7, status="New", **properties):
 
 def main(fake, *arguments):
     out, err = io.StringIO(), io.StringIO()
-    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), mock.patch.object(soc_live.time, "sleep", fake.wait):
+    with (
+        contextlib.redirect_stdout(out),
+        contextlib.redirect_stderr(err),
+        mock.patch.object(soc_live.time, "sleep", fake.wait),
+        mock.patch.object(soc_live.time, "monotonic", fake.now),
+    ):
         try:
             code = soc_live.main(["--environment", "dev", *arguments], azure=fake)
         except SystemExit as stopped:

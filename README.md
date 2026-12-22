@@ -312,6 +312,7 @@ just check     # every stack and module formatted, initialised without its backe
 | `just incident-delete <number>` | Deletes a test incident (one whose title starts "End-to-end test", and no other), to see what is done about an incident Sentinel no longer has |
 | `just incident-trace <number>` | Shows what happened to an incident: its Logic App runs, its comments and its rows in `SocIncidents_CL`; changes nothing |
 | `just alert-e2e` | Proves intake end to end with a test alert from the health action group: see [Proving it works](#proving-it-works) |
+| `just rehearse <responder>` | Runs a responder end to end with an incident Microsoft Sentinel raises itself, from a rehearsal rule: see [Proving it works](#proving-it-works) |
 | `just query <file>` | Runs a KQL file in the environment's workspace, such as an analytics rule's query, and changes nothing |
 | `just query-cases` | Proves the four queries that read an incident's state (the sweep's, watch's, the alert's for an incident with no ticket, and the dashboard's for a close a ticket system is holding) on made-up incidents in the environment workspace's own query engine: it reads nothing from the workspace and changes nothing |
 
@@ -397,7 +398,21 @@ the action group send its test, and Reader on the SOAR's. The alert under a new 
 intake from your machine, so with `intake_allowed_caller_ips` set, your address has to be on it for
 the run.
 
-`scripts/soc_live.py` is the script behind the incident and alert recipes; `--help` lists
+`just rehearse` proves what a test incident made by hand cannot. An incident created through the
+API has no alerts and no entities, so it never shows what a responder writes on a ticket for its
+product, or what happens when an alert joins an incident that already has a ticket. With
+`rehearsal_rules` set in `02-content`, the workspace keeps a rule for each responder named, turned
+off, that raises a made-up alert carrying the kinds of entity that responder reads.
+`just rehearse endpoint` turns that rule on, waits for Microsoft Sentinel to raise the incident and
+for its ticket, checks the incident went to `responder-endpoint`, waits for the rule's next alert
+to join the incident and for the ticket to be told of it, turns the rule off again, and closes the
+incident. `just rehearse all` does every responder the workspace has a rule for at the same time.
+Each rehearsal raises and closes one real ticket and takes about twenty minutes. It needs
+Microsoft Sentinel Contributor on the workspace, to turn a rule on and off.
+[stacks/02-content](stacks/02-content/README.md#rehearsals) says what each rule raises and why it is
+safe to keep.
+
+`scripts/soc_live.py` is the script behind the incident, alert and rehearsal recipes; `--help` lists
 everything it takes.
 
 ### With Terraform alone

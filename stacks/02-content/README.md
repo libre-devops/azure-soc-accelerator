@@ -23,6 +23,7 @@ licence or a directory role is behind an `enable_` variable that is off by defau
 | Data connectors | `libre-devops/sentinel-data-connector/azurerm` | Each behind its own switch, all off by default. |
 | Watchlist `wl-approved-deployers` | `libre-devops/sentinel-watchlist/azapi` | Rows from `watchlists/approved-deployers.csv`. Retries Sentinel's "does not exist" answer for a watchlist it has just created, which can last a while after the workspace is recreated. |
 | Analytics rule | `libre-devops/sentinel-alert-rule/azurerm` | Query from `rules/unapproved-role-assignment.kql`. |
+| Rehearsal rules | `libre-devops/sentinel-alert-rule/azurerm`, `libre-devops/sentinel-automation-rule/azurerm` | None unless `rehearsal_rules` names responders. Each is created turned off: see [Rehearsals](#rehearsals). |
 
 What the stack adds to the workspace, and what stays off until its switch is set:
 
@@ -39,6 +40,7 @@ What the stack adds to the workspace, and what stays off until its switch is set
 | `enable_defender_xdr_connector` | `false` | Microsoft Defender XDR incidents and alerts (`SecurityIncident`, `SecurityAlert`) | A Defender XDR licence; Security Administrator or Global Administrator. Leave off on a workspace connected to the Microsoft Defender portal, which owns this connector there | Free to ingest |
 | `enable_threat_intelligence_connector` | `false` | Microsoft Defender Threat Intelligence indicators | `threat_intelligence_lookback_date`; no licence or directory role | Billed as ingestion; an earlier lookback date imports more |
 | `enable_role_assignment_rule` | `true` | Runs the example rule; when `false` it is deployed disabled | The deploying identities in the watchlist (see below) | None of its own |
+| `rehearsal_rules` | `[]` | For each responder named, one rehearsal rule, turned off, and one automation rule that tags its incidents | A SOAR stack to rehearse; Microsoft Sentinel Contributor to run a rehearsal | None while a rule is off; a rehearsal raises one real ticket |
 
 The roles are Microsoft Entra ID roles held by the identity that applies the stack. Azure refuses
 the tenant connectors without one, and refuses the Defender XDR connector on a tenant without the
@@ -115,6 +117,83 @@ stack's automation rules take it:
 
 ![Libre DevOps - Sentinel Content Detection Diagram](docs/diagrams/export/02-content-Role-assignment-to-incident.svg)
 
+## Rehearsals
+
+A test incident made through the API has no alerts and no entities, so it cannot show what a
+responder writes on a ticket for its product. A rehearsal rule can: it is a scheduled analytics
+rule whose query returns one made-up row, mapped to the kinds of entity one responder reads, so
+Microsoft Sentinel itself raises an incident with an alert and entities on it, in a tenant that has
+none of the products.
+
+```hcl
+rehearsal_rules = ["endpoint", "identity", "purview"]
+```
+
+(`export TF_VAR_rehearsal_rules='["endpoint","identity","purview"]'` for the `just` recipes.) None
+exists unless you name it. The names are the responders `modules/soar` ships:
+
+| Responder | What its alert carries |
+| --- | --- |
+| `cloud` | An Azure resource, a cloud application, an account and an IP address |
+| `default` | An account, an IP address and a URL |
+| `email` | A mail message, the mailbox it reached and a URL |
+| `endpoint` | A device, an account, a file, its hash and a process |
+| `identity` | An account and an IP address |
+| `purview` | An account, a file, a device, a mailbox, a mail message, a URL and a cloud application |
+| `xdr` | An account, a device, an IP address, a URL, a file, its hash and a domain |
+
+**Running one.** `just rehearse endpoint` turns the rule on, waits for its incident and the ticket,
+checks the incident went to `responder-endpoint`, waits for the rule's next alert to join the
+incident and for the ticket to be told of it, turns the rule off again, and closes the incident,
+which closes the ticket. `just rehearse all` does every responder the workspace has a rule for, at
+the same time. A rehearsal raises and closes one real ticket, takes about twenty minutes, and needs
+Microsoft Sentinel Contributor on the workspace. It stops before turning anything on when the rule
+has no room left under its limit, or when an incident from an earlier rehearsal is still open, and
+says which.
+
+**How the incident reaches its responder.** A scheduled rule's alerts say they come from Microsoft
+Sentinel, which no route names, so on their own they would all go to the default responder. An
+alert cannot be given a product's name instead: once a workspace is in the Microsoft Defender
+portal, Microsoft drops an alert that names one of its own products, and no incident is made. So
+each rule has an automation rule that tags its incidents `rehearsal` and `route:<responder>`, and
+the route tag is what tells the dispatcher to send an incident to a responder whatever raised it.
+The tagging rules run at `rehearsal_automation_rule_order` (10), ahead of a SOAR stack's own rules
+(100 by default), so the tag is on the incident when the dispatcher is run. The default responder's
+rehearsal carries no route tag: it reaches that responder the way an incident from an unlisted
+product does, by matching no route.
+
+**Why it is safe to keep.**
+
+- Every rule is created turned off, and every apply turns it off again. Only `just rehearse` turns
+  one on, and it turns it off however the rehearsal ends.
+- Each rule limits itself: its query counts the alerts it has raised in the last two hours and
+  returns nothing once there are four, so a rule left on cannot flood the ticket system. It runs
+  every five minutes, and its alerts join one open incident for five hours, so a rule left on
+  raises a new ticket every five hours at most, not one a run.
+- Every value is made up. Names are under `example.com`, the IP address is from a range kept for
+  documentation, the Azure resource is in a subscription of all zeros, and the file hash is that of
+  an empty file. The queries are in `rules/rehearsal` and read no table of the product they stand
+  in for: paste one into Logs to see its row.
+- The alerts are Low, and named "Rehearsal (<responder>): a made-up alert about ...", so nobody
+  mistakes one for the real thing.
+
+**A responder of your own.** Add its key to `rehearsal_catalogue` in `rehearsal.tf`, with the
+entities it reads, and a query beside the others that gives those entities' columns. A `check`
+warns at plan if a rule maps a column its query does not give, or counts its alerts by another
+name than the rule gives them.
+
+**Not yet proven in Azure.** The rules are planned and tested offline. A first rehearsal settles:
+
+- Microsoft Sentinel accepting a rule whose row comes from a `datatable`, and mapping each kind of
+  entity from it;
+- a rule that is turned on running at once, as a new rule does, and not at its next interval;
+- the dispatcher being given the incident with the tag an earlier automation rule added: Microsoft
+  documents that a later rule's conditions see what an earlier rule changed, and says nothing of
+  what a playbook the later rule runs is given. `just rehearse` tells the two failures apart: an
+  incident never tagged, and one tagged after the dispatcher read it;
+- an alert that joins by the rule's grouping starting the SOAR's rule for a changed incident;
+- the limit counting alerts as `SecurityAlert` names them.
+
 ## Not in this stack
 
 - User and entity behaviour analytics, anomalies and the other Microsoft Sentinel settings: no
@@ -122,7 +201,8 @@ stack's automation rules take it:
 - Microsoft Entra ID sign-in and audit logs: a tenant diagnostic setting, not a Sentinel connector.
 - Anything that needs Microsoft Defender XDR, such as custom detection rules, which arrive later as
   their own stack.
-- Logic Apps, automation rules, the dashboard and the alerts, which other stacks own.
+- Logic Apps, the automation rules that run them, the dashboard and the alerts, which other stacks
+  own.
 
 ## Outputs
 

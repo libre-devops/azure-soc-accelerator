@@ -28,10 +28,19 @@ and never print a token.
       Monitor does when an alert clears, and wait for intake's note on the ticket, which it leaves
       open for a person to close. Only intake is sent the test alert: the action group's email
       addresses are not. Exits 1 if a step fails or does not happen in time.
+  soc_live.py rehearse RESPONDER [RESPONDER ...] [--timeout-minutes 30] [--one-alert] [--keep-open]
+      Run a responder end to end with an incident Microsoft Sentinel itself raised. Turns on the
+      rehearsal rule stacks/02-content keeps for the responder (its rehearsal_rules), waits for the
+      rule's made-up alert to become an incident and the incident a ticket, checks the incident went
+      to that responder, waits for the rule's next alert to join the incident and for the ticket to
+      be told of it, turns the rule off again, and closes the incident, which closes the ticket.
+      `all` rehearses every responder the workspace has a rule for, at the same time. --one-alert
+      does not wait for the second alert, and --keep-open leaves the incident and its ticket open.
+      The rule is turned off again however the rehearsal ends.
 
 Each takes --environment (default: TF_WORKSPACE, else dev); `just` passes its workspace. The
 recipes are `just incident-raise`, `just incident-close`, `just incident-trace`, `just e2e`,
-`just alert-e2e` and `just query`.
+`just alert-e2e`, `just rehearse` and `just query`.
 """
 
 import argparse
@@ -44,6 +53,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import threading
 import time
 import tomllib
 import urllib.error
@@ -87,6 +97,8 @@ TICKET_COMMENT = re.compile(
 
 # What an incident's PUT carries over from the incident as it stands. The rest is Sentinel's own.
 KEPT = ("title", "description", "severity", "owner", "labels", "firstActivityTimeUtc", "lastActivityTimeUtc")
+# And how it was closed, for as long as it stays closed.
+CLOSED_WITH = ("classification", "classificationReason", "classificationComment")
 
 # Every test incident's title starts with this, and delete touches no incident whose title does not.
 TEST_MARK = "End-to-end test"
@@ -95,6 +107,20 @@ TEST_DESCRIPTION = (
     "Raised by scripts/soc_live.py (just incident-raise or just e2e) to prove that the SOAR raises "
     "a ticket for an incident, and closes it when the incident is closed. Safe to close."
 )
+
+# What stacks/02-content names a responder's rehearsal rule and that rule's alerts (rehearsal.tf),
+# and the limit each rule's query puts on itself (rules/rehearsal): four alerts in two hours.
+REHEARSAL_RULE = "Rehearsal: the {responder} responder"
+REHEARSAL_ALERT = "Rehearsal ({responder})"
+REHEARSAL_LABEL = "rehearsal"
+REHEARSAL_LIMIT = 4
+REHEARSAL_HOURS = 2
+# A rule's alerts join an incident of its own that is open and no older than this (its grouping).
+REHEARSAL_GROUPING_HOURS = 5
+
+# How long a token from the Azure CLI is used before another is asked for. The CLI hands out a token
+# it already holds while that has five minutes left, and a rehearsal outlasts that.
+TOKEN_SECONDS = 240
 
 
 class Failed(Exception):
@@ -106,6 +132,10 @@ class Failed(Exception):
         self.status = status
 
 
+class Skipped(Exception):
+    """A check that was not run, because what it needs is not there. The text says what is missing."""
+
+
 def query_string(parameters):
     """A query string with the keys as written, so OData's $filter and $top reach ARM as they are."""
     return "&".join(f"{key}={urllib.parse.quote(str(value), safe='')}" for key, value in parameters.items())
@@ -114,9 +144,10 @@ def query_string(parameters):
 class Azure:
     """Azure Resource Manager and Log Analytics, as whoever the Azure CLI is signed in as."""
 
-    def __init__(self, run=subprocess.run, opener=None):
+    def __init__(self, run=subprocess.run, opener=None, clock=time.monotonic):
         self.run = run
         self.opener = opener or urllib.request.build_opener()
+        self.clock = clock
         self.tokens = {}
         self.subscription_id = None
 
@@ -135,9 +166,11 @@ class Azure:
         return self.subscription_id
 
     def token(self, resource):
-        if resource not in self.tokens:
-            self.tokens[resource] = self.cli("account", "get-access-token", "--resource", resource, "--query", "accessToken")
-        return self.tokens[resource]
+        held = self.tokens.get(resource)
+        if held is None or self.clock() - held[1] > TOKEN_SECONDS:
+            held = (self.cli("account", "get-access-token", "--resource", resource, "--query", "accessToken"), self.clock())
+            self.tokens[resource] = held
+        return held[0]
 
     def call(self, method, url, resource, body, what):
         data = json.dumps(body).encode("utf-8") if body is not None else None
@@ -164,6 +197,18 @@ class Azure:
     def arm(self, method, path, api_version, what, body=None, parameters=None):
         url = f"{ARM}{path}?{query_string({'api-version': api_version, **(parameters or {})})}"
         return self.call(method, url, ARM, body, what)
+
+    def arm_list(self, path, api_version, what, parameters=None):
+        """Every item of a list Azure Resource Manager gives a page at a time."""
+        page = self.arm("GET", path, api_version, what, parameters=parameters)
+        items = list(page.get("value", []))
+        while page.get("nextLink"):
+            link = page["nextLink"]
+            if urllib.parse.urlsplit(link).netloc != urllib.parse.urlsplit(ARM).netloc:
+                raise Failed(f"Could not {what}: the next page is at another address, which a token is not sent to.")
+            page = self.call("GET", link, ARM, None, what)
+            items.extend(page.get("value", []))
+        return items
 
     def signed(self, method, url, what, body=None):
         """A call to a signed address, such as a Logic App trigger's or a run's outputs. The signature
@@ -210,6 +255,7 @@ class Sentinel:
             f"/providers/Microsoft.OperationalInsights/workspaces/{estate.workspace}"
         )
         self.incidents_path = f"{self.workspace_path}/providers/Microsoft.SecurityInsights/incidents"
+        self.rules_path = f"{self.workspace_path}/providers/Microsoft.SecurityInsights/alertRules"
         self.workflows_path = f"/subscriptions/{subscription}/resourceGroups/{estate.soar_rg}/providers/Microsoft.Logic/workflows"
         self.action_group_path = (
             f"/subscriptions/{subscription}/resourceGroups/{estate.platform_rg}"
@@ -249,11 +295,14 @@ class Sentinel:
         number = incident["properties"].get("incidentNumber")
         return self.azure.arm("DELETE", f"{self.incidents_path}/{incident['name']}", SENTINEL_API, f"delete incident {number}")
 
-    def close_incident(self, incident, classification, reason, comment, attempts=3):
-        """Closes the incident as it stands, not as it stood when it was read. Sentinel gives an
-        incident a new etag whenever anything is written to it, a responder's comment included, and
-        refuses a PUT that carries an older one (HTTP 409). So the incident is read again just
-        before the PUT, and once more each time something writes to it in between."""
+    def update_incident(self, incident, changes, what, attempts=3):
+        """Writes changes to the incident as it stands, not as it stood when it was read. Sentinel
+        gives an incident a new etag whenever anything is written to it, a responder's comment
+        included, and refuses a PUT that carries an older one (HTTP 409). So the incident is read
+        again just before the PUT, and once more each time something writes to it in between.
+
+        A PUT replaces the incident, so what it holds is sent back with the changes. How it was
+        closed is sent back only while it stays closed: an open incident has no classification."""
         path = f"{self.incidents_path}/{incident['name']}"
         number = incident["properties"].get("incidentNumber")
         for attempt in range(1, attempts + 1):
@@ -264,17 +313,83 @@ class Sentinel:
                 properties.pop("owner", None)
             if "labels" in properties:
                 properties["labels"] = [{"labelName": label["labelName"]} for label in properties["labels"]]
-            properties.update({"status": "Closed", "classification": classification, "classificationComment": comment})
-            if reason:
-                properties["classificationReason"] = reason
+            properties["status"] = current.get("status")
+            properties.update(changes)
+            if properties["status"] == "Closed":
+                for key in CLOSED_WITH:
+                    if key not in properties and current.get(key):
+                        properties[key] = current[key]
             body = {"properties": properties}
             if latest.get("etag"):
                 body["etag"] = latest["etag"]
             try:
-                return self.azure.arm("PUT", path, SENTINEL_API, f"close incident {number}", body=body)
+                return self.azure.arm("PUT", path, SENTINEL_API, f"{what} incident {number}", body=body)
             except Failed as error:
                 if error.status != 409 or attempt == attempts:
                     raise
+
+    def close_incident(self, incident, classification, reason, comment, attempts=3):
+        changes = {"status": "Closed", "classification": classification, "classificationComment": comment}
+        if reason:
+            changes["classificationReason"] = reason
+        return self.update_incident(incident, changes, "close", attempts)
+
+    def read_incident(self, incident):
+        """The incident as it stands now."""
+        number = incident["properties"].get("incidentNumber")
+        return self.azure.arm("GET", f"{self.incidents_path}/{incident['name']}", SENTINEL_API, f"read incident {number}")
+
+    def incidents_of_rule(self, rule_id, since, open_only=False):
+        """The incidents an analytics rule has raised since a time, oldest first."""
+        wanted = f"properties/createdTimeUtc ge {since}Z"
+        if open_only:
+            wanted += " and properties/status ne 'Closed'"
+        found = self.azure.arm_list(
+            self.incidents_path, SENTINEL_API, f"list the incidents in {self.estate.workspace}",
+            parameters={"$filter": wanted, "$orderby": "properties/createdTimeUtc asc", "$top": 100},
+        )
+        rule = rule_id.lower()
+        return [
+            incident for incident in found
+            if rule in [related.lower() for related in incident["properties"].get("relatedAnalyticRuleIds") or []]
+        ]
+
+    def rehearsal_rules(self):
+        """The rehearsal rules the workspace has, by the responder each is for."""
+        pattern = re.compile("^" + re.escape(REHEARSAL_RULE).replace(re.escape("{responder}"), "([a-z0-9][a-z0-9-]*)") + "$")
+        found = {}
+        for rule in self.azure.arm_list(self.rules_path, SENTINEL_API, f"list the analytics rules in {self.estate.workspace}"):
+            match = pattern.match((rule.get("properties") or {}).get("displayName") or "")
+            if match and rule.get("kind") == "Scheduled":
+                found[match.group(1)] = rule
+        return found
+
+    def switch_rule(self, rule, enabled, attempts=3):
+        """Turns an analytics rule on or off, as it stands now: a PUT replaces the rule, so what it
+        holds is read and sent back with the one change."""
+        path = f"{self.rules_path}/{rule['name']}"
+        name = (rule.get("properties") or {}).get("displayName") or rule["name"]
+        for attempt in range(1, attempts + 1):
+            latest = self.azure.arm("GET", path, SENTINEL_API, f"read the rule {name}")
+            body = {"kind": latest["kind"], "properties": {**latest["properties"], "enabled": enabled}}
+            if latest.get("etag"):
+                body["etag"] = latest["etag"]
+            try:
+                return self.azure.arm("PUT", path, SENTINEL_API, f"turn {name} {'on' if enabled else 'off'}", body=body)
+            except Failed as error:
+                if error.status != 409 or attempt == attempts:
+                    raise
+
+    def rehearsal_alerts(self, responder):
+        """When each alert a rehearsal rule raised in the hours its limit counts was raised, oldest first."""
+        kql = (
+            "SecurityAlert\n"
+            f"| where TimeGenerated > ago({REHEARSAL_HOURS}h)\n"
+            f"| where AlertName startswith '{REHEARSAL_ALERT.format(responder=responder)}'\n"
+            "| summarize Raised = min(TimeGenerated) by SystemAlertId\n"
+            "| order by Raised asc"
+        )
+        return [row["Raised"] for row in self.azure.query(self.workspace_guid(), kql, "count the rehearsal rule's alerts")]
 
     def comments(self, incident):
         found = self.azure.arm(
@@ -296,6 +411,10 @@ class Sentinel:
             if not self.workflow_names:
                 raise Failed(f"There are no Logic Apps named {self.estate.logic_prefix}* in {self.estate.soar_rg}: is the SOAR applied?")
         return self.workflow_names
+
+    def workflows_by_name(self):
+        """The SOAR's Logic Apps by the part of their name that says what each is, such as responder-identity."""
+        return [name[len(self.estate.logic_prefix):] for name in self.workflows()]
 
     def runs(self, tracking_id):
         """Every run of the SOAR's Logic Apps that carried this correlation id, oldest first."""
@@ -328,7 +447,8 @@ class Sentinel:
             "SocIncidents_CL\n"
             "| where TimeGenerated > ago(30d)\n"
             f"| where CorrelationId == '{tracking_id}'\n"
-            "| project TimeGenerated, Stage, Decision, Responder, TicketNumber, Detail\n"
+            "| project TimeGenerated, Stage, Decision, Responder, TicketNumber, Detail, "
+            "Confidential = column_ifexists('Confidential', bool(null))\n"
             "| order by TimeGenerated asc"
         )
         return self.azure.query(self.workspace_guid(), kql, "read SocIncidents_CL")
@@ -470,6 +590,30 @@ def closed(sentinel, incident, before):
     return runs
 
 
+def told(sentinel, incident, before, what):
+    """The runs a change to an open incident started, once one of them has told the ticket and all
+    have finished; else None. A run of sync that tells the ticket nothing is not the end of the
+    wait: watch sends an incident through as well, and its look can come before the change does."""
+    runs = [run for run in sentinel.runs(incident["name"]) if run["id"] not in before]
+    if broken(runs):
+        raise Failed(f"{describe(broken(runs)[0])}, so the ticket was not told {what}.")
+    if not runs or not all(run["status"] in FINAL for run in runs):
+        return None
+    if not any(run["workflow"].startswith("ticket-") and run["status"] == "Succeeded" for run in runs):
+        return None
+    return runs
+
+
+def alerts_on(sentinel, incident, at_least):
+    """How many alerts the incident holds, once it holds at least this many; else None."""
+    count = ((sentinel.read_incident(incident)["properties"].get("additionalData") or {}).get("alertsCount")) or 0
+    return count if count >= at_least else None
+
+
+def labels_of(incident):
+    return [label.get("labelName") for label in incident["properties"].get("labels") or []]
+
+
 def recorded(sentinel, incident, stages):
     """The incident's rows once they hold every stage named; None until then."""
     rows = sentinel.rows(incident["name"])
@@ -535,7 +679,7 @@ def alert_noted(sentinel, tracking, before):
 
 def utc(seconds_ago=0):
     """The time in UTC, as Logic Apps and Azure Monitor write it, to the second."""
-    moment = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=seconds_ago)
+    moment = datetime.datetime.now(datetime.UTC) - datetime.timedelta(seconds=seconds_ago)
     return moment.strftime("%Y-%m-%dT%H:%M:%S")
 
 
@@ -733,6 +877,180 @@ def e2e(sentinel, arguments, out=print, sleep=None):
     out(f"PASS: incident {number} opened its ticket and closed it, and both are recorded.")
 
 
+def rehearsal_room(times, now):
+    """When a rehearsal rule that has raised these alerts has room for a rehearsal's two, or None if
+    it has room now. The rule stops at its limit, counted over the hours before each run."""
+    over = len(times) - (REHEARSAL_LIMIT - 2)
+    if over <= 0:
+        return None
+    leaves = datetime.datetime.fromisoformat(times[over - 1]) + datetime.timedelta(hours=REHEARSAL_HOURS)
+    return max(leaves, now)
+
+
+def check_route(sentinel, incident, responder, runs=None):
+    """Stops unless the incident went to this responder, and says which part did not happen."""
+    runs = sentinel.runs(incident["name"]) if runs is None else runs
+    took = sorted({run["workflow"] for run in runs if run["workflow"].startswith("responder-")})
+    if took == [f"responder-{responder}"]:
+        return
+    number = incident["properties"].get("incidentNumber")
+    labels = labels_of(sentinel.read_incident(incident))
+    went = " and ".join(took) if took else "no responder"
+    if responder != "default" and f"route:{responder}" not in labels:
+        raise Failed(
+            f"Incident {number} went to {went}, not responder-{responder}: it does not carry the tag route:{responder}. "
+            "The automation rule that tags a rehearsal incident did not run on it: look for it in the workspace's automation rules."
+        )
+    if f"responder-{responder}" not in sentinel.workflows_by_name():
+        raise Failed(f"Incident {number} went to {went}: this SOAR has no responder-{responder}, so a tag that names it falls to the default responder.")
+    raise Failed(
+        f"Incident {number} went to {went}, not responder-{responder}, though it carries the tag now. The dispatcher was "
+        "given the incident before the tag was on it: the tagging rule has to run before the ticket automation "
+        "(rehearsal_automation_rule_order in 02-content lower than automation_rule_order in the SOAR stack)."
+    )
+
+
+def rehearse(sentinel, responder, arguments, out=print, sleep=None, rules=None, now=None):
+    """One responder's rehearsal. Returns what happened, in a line."""
+    rules = sentinel.rehearsal_rules() if rules is None else rules
+    if responder not in rules:
+        have = ", ".join(sorted(rules)) or "none"
+        raise Failed(
+            f"{sentinel.estate.workspace} has no rehearsal rule for {responder} (it has: {have}). "
+            "Name the responder in rehearsal_rules and apply stacks/02-content."
+        )
+    rule = rules[responder]
+    minutes = arguments.timeout_minutes
+    now = now or (lambda: datetime.datetime.now(datetime.UTC))
+
+    room = rehearsal_room(sentinel.rehearsal_alerts(responder), now())
+    if room is not None:
+        raise Failed(
+            f"The {responder} rehearsal rule has raised too many alerts in the last {REHEARSAL_HOURS} hours for another rehearsal: "
+            f"it stops at {REHEARSAL_LIMIT}, so that a rule left on cannot flood the ticket system, and a rehearsal needs two. "
+            f"It has room again at {room.strftime('%H:%M')} UTC."
+        )
+    earlier = sentinel.incidents_of_rule(rule["id"], utc(seconds_ago=REHEARSAL_GROUPING_HOURS * 3600), open_only=True)
+    if earlier:
+        number = earlier[-1]["properties"].get("incidentNumber")
+        raise Failed(
+            f"Incident {number}, from an earlier {responder} rehearsal, is still open, and this rehearsal's alerts would join it "
+            f"and raise no incident of their own. Close it first: just incident-close {number}."
+        )
+
+    # A minute's grace, in case this machine's clock is ahead of Azure's.
+    since = utc(seconds_ago=60)
+    sentinel.switch_rule(rule, True)
+    out(f"Turned on the rule \"{rule['properties']['displayName']}\". Waiting for its incident: a rule's first alert can take ten minutes...")
+    incident = None
+    try:
+        incident = wait_for(
+            lambda: (sentinel.incidents_of_rule(rule["id"], since) or [None])[0], minutes,
+            f"the {responder} rehearsal rule to raise an incident", sleep=sleep,
+        )
+        number = incident["properties"].get("incidentNumber")
+        out(f"Incident {number}: {incident['properties'].get('title')}")
+        ticket = follow_open(sentinel, incident, minutes, out, sleep)
+        check_route(sentinel, incident, responder)
+        if REHEARSAL_LABEL not in labels_of(sentinel.read_incident(incident)):
+            raise Failed(f"Incident {number} went to responder-{responder} but does not carry the tag {REHEARSAL_LABEL}, which the same automation rule adds.")
+        out(f"It went to responder-{responder}.")
+        joined = ""
+        if not arguments.one_alert:
+            before = {run["id"] for run in sentinel.runs(incident["name"])}
+            out("Waiting for the rule's next alert to join the incident (the rule runs every five minutes)...")
+            wait_for(lambda: alerts_on(sentinel, incident, 2), minutes, f"a second alert to join incident {number}", sleep=sleep)
+            out("A second alert joined. Waiting for the ticket to be told of it...")
+            wait_for(lambda: told(sentinel, incident, before, "of the second alert"), minutes, f"ticket {ticket['number']} to be told of the second alert", sleep=sleep)
+            joined = ", was told of a second alert"
+    except Failed as failed:
+        left = f" Incident {incident['properties'].get('incidentNumber')} is left open, so what happened can be seen: close it before the next rehearsal." if incident else ""
+        raise Failed(f"{failed}{left}{switch_off(sentinel, rule, out)}", status=failed.status) from failed
+    still_on = switch_off(sentinel, rule, out)
+    if still_on:
+        raise Failed(f"The rehearsal went as it should, but its rule could not be turned off.{still_on}")
+    if arguments.keep_open:
+        out(f"Incident {number} and ticket {ticket['number']} are left open, as asked. Close the incident before the next rehearsal.")
+        return f"incident {number} went to responder-{responder} and opened ticket {ticket['number']}{joined}; both are left open"
+    close = argparse.Namespace(classification="BenignPositive", reason=None, comment="Closed by the rehearsal: every value in this incident was made up.")
+    before = do_close(sentinel, incident, close, out)
+    follow_close(sentinel, incident, before, minutes, out, sleep)
+    stages = ("opened", "closed") if arguments.one_alert else ("opened", "noted", "closed")
+    out("Waiting for the rows in SocIncidents_CL that record it (they arrive a few minutes after the runs)...")
+    rows = wait_for(lambda: recorded(sentinel, incident, stages), minutes, f"incident {number}'s rows", sleep=sleep)
+    wrong = sorted({row.get("Responder") for row in rows if row.get("Stage") == "opened" and row.get("Responder") != responder})
+    if wrong:
+        raise Failed(f"Incident {number}'s opened row names the responder {wrong[0]}, not {responder}.")
+    return f"incident {number} went to responder-{responder}, opened ticket {ticket['number']}{joined} and closed it"
+
+
+def switch_off(sentinel, rule, out=print):
+    """Turns a rehearsal rule off. Returns nothing when it is off, and what to do when it is not."""
+    try:
+        sentinel.switch_rule(rule, False)
+    except Failed as failed:
+        return (
+            f" THE RULE IS STILL ON ({failed}). Turn \"{rule['properties']['displayName']}\" off in Microsoft Sentinel, "
+            "or apply stacks/02-content, which turns it off. Left on, it raises a few alerts every two hours."
+        )
+    out("Turned the rule off again.")
+    return ""
+
+
+def together(tasks, out=print):
+    """Runs named tasks at the same time. Each is given a way to say things that puts its name
+    first, and ends as PASS with what it returned, SKIP with why it was not run, or FAIL with what
+    stopped it. One task's failure, or a fault in it, does not stop the others."""
+    lock = threading.Lock()
+
+    def say_as(name):
+        def say(line):
+            with lock:
+                out(f"[{name}] {line}")
+        return say
+
+    def one(name, task):
+        say = say_as(name)
+        try:
+            result = ("PASS", task(say) or "")
+        except Skipped as skipped:
+            result = ("SKIP", str(skipped))
+        except Failed as failed:
+            result = ("FAIL", str(failed))
+        except Exception as fault:  # noqa: BLE001  (a fault in one task is reported as its failure)
+            result = ("FAIL", f"{type(fault).__name__}: {fault}")
+        say(f"{result[0]}: {result[1]}" if result[1] else result[0])
+        return result
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(tasks))) as pool:
+        waiting = {name: pool.submit(one, name, task) for name, task in tasks.items()}
+        return {name: future.result() for name, future in waiting.items()}
+
+
+def summary(results, out=print):
+    """Prints how each task ended, and returns 1 if any failed."""
+    width = max((len(name) for name in results), default=0)
+    out("")
+    for name, (result, detail) in results.items():
+        out(f"{name.ljust(width)}  {result}  {detail}")
+    counts = {word: sum(1 for result, _ in results.values() if result == word) for word in ("PASS", "FAIL", "SKIP")}
+    out(f"{counts['PASS']} passed, {counts['FAIL']} failed, {counts['SKIP']} not run.")
+    return 1 if counts["FAIL"] else 0
+
+
+def rehearsals(sentinel, arguments, out=print, sleep=None):
+    """The rehearsals asked for: one on its own, or several at the same time. Returns the exit code."""
+    rules = sentinel.rehearsal_rules()
+    responders = sorted(rules) if arguments.responders == ["all"] else list(dict.fromkeys(arguments.responders))
+    if not responders:
+        raise Failed(f"{sentinel.estate.workspace} has no rehearsal rules. Name responders in rehearsal_rules and apply stacks/02-content.")
+    if len(responders) == 1:
+        out(f"PASS: {rehearse(sentinel, responders[0], arguments, out, sleep, rules)}.")
+        return 0
+    tasks = {responder: (lambda say, responder=responder: rehearse(sentinel, responder, arguments, say, sleep, rules)) for responder in responders}
+    return summary(together(tasks, out), out)
+
+
 def parse(argv):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--environment", default=os.environ.get("TF_WORKSPACE") or "dev", help="the environment, which is the Terraform workspace (default: TF_WORKSPACE, else dev)")
@@ -770,6 +1088,12 @@ def parse(argv):
     alerting = commands.add_parser("alert", help="send the health action group's test alert to intake, and once its ticket is closed the same alert under a new id; resolve it and wait for intake's note on the ticket")
     alerting.add_argument("--timeout-minutes", type=int, default=15, help="how long to wait for each step (default: 15)")
 
+    rehearsing = commands.add_parser("rehearse", help="turn a responder's rehearsal rule on, follow its incident to a ticket and through a second alert, turn the rule off and close the incident")
+    rehearsing.add_argument("responders", nargs="+", metavar="RESPONDER", help="the responders to rehearse, or all for every one the workspace has a rule for")
+    rehearsing.add_argument("--timeout-minutes", type=int, default=30, help="how long to wait for each step (default: 30)")
+    rehearsing.add_argument("--one-alert", action="store_true", help="do not wait for the rule's second alert to join the incident")
+    rehearsing.add_argument("--keep-open", action="store_true", help="leave the incident and its ticket open at the end")
+
     querying = commands.add_parser("query", help="run a KQL file in the workspace (reads only)")
     querying.add_argument("file", type=pathlib.Path)
     querying.add_argument("--timespan", help="an ISO 8601 duration the query is limited to, such as PT2H (default: the query's own)")
@@ -779,6 +1103,11 @@ def parse(argv):
         parser.error("--environment must be a Terraform workspace name, such as dev")
     if getattr(arguments, "responder", None) and not RESPONDER_KEY.match(arguments.responder):
         parser.error("--responder must be a responder's key, such as identity")
+    for responder in getattr(arguments, "responders", None) or []:
+        if not RESPONDER_KEY.match(responder):
+            parser.error("a responder to rehearse must be a responder's key, such as identity, or all")
+    if "all" in (getattr(arguments, "responders", None) or []) and len(arguments.responders) > 1:
+        parser.error("all rehearses every responder: name it alone")
     return arguments
 
 
@@ -807,6 +1136,8 @@ def main(argv=None, azure=None):
             e2e(sentinel, arguments)
         elif arguments.command == "alert":
             alert_e2e(sentinel, arguments)
+        elif arguments.command == "rehearse":
+            return rehearsals(sentinel, arguments)
         elif arguments.command == "query":
             print_rows(sentinel.run_query(arguments.file.read_text(encoding="utf-8"), arguments.timespan))
     except Failed as failed:

@@ -147,7 +147,7 @@ module "sentinel_alert_rule" {
 
   workspace_id = local.upstream.workspace_id
 
-  scheduled_alert_rules = {
+  scheduled_alert_rules = merge(local.rehearsal_rules, {
     (local.role_assignment_rule) = {
       name         = uuidv5("url", "${local.upstream.workspace_id}/${local.role_assignment_rule}/${time_static.role_assignment_rule.rfc3339}")
       display_name = "Role assignment by a caller not on the approved deployers watchlist"
@@ -216,7 +216,7 @@ module "sentinel_alert_rule" {
         }
       }
     }
-  }
+  })
 
   # The rule reads the watchlist, and a rule made from a solution's template needs the solution
   # installed first. Ordering the rules after both also removes the rules first on destroy.

@@ -1,0 +1,28 @@
+// Rehearsal for the default responder: one made-up alert carrying the kinds of entity an alert
+// from a product with no responder of its own might carry (an account, an address and a link), so
+// the SOAR can be run end to end for it without the product. Every value is invented: the names
+// are under example.com, which is kept for examples, and the address is from a range kept for
+// documentation. Nothing here reads a table of the product's.
+//
+// The rule is created turned off. `just rehearse default` turns it on, follows its incident to a
+// ticket, and turns it off again. It also limits itself: once it has raised four alerts in two
+// hours it raises no more, so one left on by mistake cannot flood the ticket system.
+let raised = toscalar(
+    union isfuzzy=true
+        (SecurityAlert
+        | where TimeGenerated > ago(2h)
+        | where AlertName startswith "Rehearsal (default)"
+        | summarize Alerts = dcount(SystemAlertId)),
+        (datatable(Alerts: long) [0])
+    | summarize max(Alerts));
+datatable(
+    AccountName: string, UpnSuffix: string, AccountObjectId: string,
+    IpAddress: string,
+    Url: string
+)
+[
+    "rehearsal.user", "example.com", "00000000-0000-0000-0000-000000000001",
+    "203.0.113.10",
+    "https://rehearsal.example.com/sign-in"
+]
+| where raised < 4

@@ -1,0 +1,37 @@
+// Rehearsal for the purview responder: one made-up alert carrying the kinds of entity a Microsoft
+// Purview data loss prevention or insider risk alert carries (a person, a file, a device, a
+// mailbox, a message, a link and a cloud application), so the SOAR can be run end to end for it
+// without the product. Every value is invented: the names are under example.com, which is kept
+// for examples, and no person is named and no file was read. Nothing here reads a table of the
+// product's.
+//
+// The rule is created turned off. `just rehearse purview` turns it on, follows its incident to a
+// ticket, and turns it off again. It also limits itself: once it has raised four alerts in two
+// hours it raises no more, so one left on by mistake cannot flood the ticket system.
+let raised = toscalar(
+    union isfuzzy=true
+        (SecurityAlert
+        | where TimeGenerated > ago(2h)
+        | where AlertName startswith "Rehearsal (purview)"
+        | summarize Alerts = dcount(SystemAlertId)),
+        (datatable(Alerts: long) [0])
+    | summarize max(Alerts));
+datatable(
+    AccountName: string, UpnSuffix: string, AccountObjectId: string,
+    FileName: string, FileDirectory: string,
+    HostName: string, DnsDomain: string,
+    MailboxAddress: string,
+    NetworkMessageId: string, Recipient: string, Subject: string,
+    Url: string,
+    ApplicationName: string
+)
+[
+    "rehearsal.user", "example.com", "00000000-0000-0000-0000-000000000001",
+    "rehearsal-sample.exe", @"C:\Rehearsal",
+    "rehearsal-host-01", "example.com",
+    "rehearsal.user@example.com",
+    "00000000-0000-0000-0000-000000000002", "rehearsal.user@example.com", "Rehearsal message: made up, nothing was sent",
+    "https://rehearsal.example.com/sign-in",
+    "Rehearsal application"
+]
+| where raised < 4

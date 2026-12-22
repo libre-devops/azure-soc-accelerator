@@ -1,0 +1,477 @@
+#!/usr/bin/env python3
+"""Tests for the rehearsal in scripts/soc_live.py, against the stand-in for Azure held in memory.
+
+They prove what the script asks of Azure and how it reads what comes back: that a rule is turned on
+only when a rehearsal can use it, is turned off again however the rehearsal ends, and that each way
+a rehearsal can go wrong is told apart. They do not prove how Microsoft Sentinel treats a rule or an
+automation rule: `just rehearse` against a deployment does that.
+
+Run: python3 -m unittest discover -s tests/scripts
+"""
+
+import argparse
+import copy
+import datetime
+import pathlib
+import sys
+import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent / "scripts"))
+
+import soc_live  # noqa: E402  (the path is set on the lines above)
+from test_soc_live import PREFIX, SUBSCRIPTION, TICKET, WORKFLOWS, FakeAzure, incident, main, run  # noqa: E402
+
+WORKSPACE = f"/subscriptions/{SUBSCRIPTION}/resourceGroups/rg-ldo-uks-dev-001/providers/Microsoft.OperationalInsights/workspaces/log-ldo-uks-dev-001"
+RULE_NAME = "99999999-9999-9999-9999-999999999999"
+RULE_ID = f"{WORKSPACE}/providers/Microsoft.SecurityInsights/alertRules/{RULE_NAME}"
+
+
+def sentinel_for(fake):
+    """Sentinel over the stand-in, under the names the repository's brand gives: the stand-in's names
+    are written out, and `just rebrand` rewrites those with the brand, so codes written here on their
+    own would stop matching them."""
+    return soc_live.Sentinel(fake, soc_live.Estate("dev", soc_live.read_brand()))
+
+
+def rule(responder="endpoint", name=RULE_NAME, enabled=False):
+    return {
+        "id": f"{WORKSPACE}/providers/Microsoft.SecurityInsights/alertRules/{name}",
+        "name": name,
+        "etag": '"1"',
+        "kind": "Scheduled",
+        "properties": {
+            "displayName": f"Rehearsal: the {responder} responder",
+            "enabled": enabled,
+            "query": "datatable(HostName: string) ['rehearsal-host-01']",
+            "queryFrequency": "PT5M",
+            "queryPeriod": "PT2H",
+            "severity": "Low",
+        },
+    }
+
+
+def rehearsal_incident(responder="endpoint", **properties):
+    labels = [{"labelName": "rehearsal", "labelType": "AutoAssigned"}]
+    if responder != "default":
+        labels.append({"labelName": f"route:{responder}", "labelType": "AutoAssigned"})
+    return incident(
+        title=f"Rehearsal ({responder}): a made-up alert about rehearsal-host-01",
+        relatedAnalyticRuleIds=[RULE_ID.upper()],
+        additionalData={"alertsCount": 1},
+        labels=labels,
+        createdTimeUtc="2999-01-01T00:00:00Z",
+        **properties,
+    )
+
+
+class FakeRehearsalAzure(FakeAzure):
+    """Azure as a rehearsal sees it: the workspace's analytics rules, the alerts a rehearsal rule
+    has raised, and the one incident the rule raises once it is on."""
+
+    def __init__(self, rules=None, alerts=(), workflows=None, story=(), **options):
+        super().__init__(story=story, **options)
+        self.rules = {found["name"]: found for found in ([rule()] if rules is None else rules)}
+        self.alerts = list(alerts)
+        self.switches = []
+        self.workflow_names = WORKFLOWS + ("responder-endpoint",) if workflows is None else workflows
+        self.refuse_off = False
+        self.listed = []
+
+    def arm_list(self, path, api_version, what, parameters=None):
+        self.listed.append((path, parameters))
+        if path.endswith("/alertRules"):
+            return [copy.deepcopy(found) for found in self.rules.values()]
+        if path.endswith("/incidents"):
+            wanted = parameters["$filter"]
+            since = wanted.split(" ")[2]
+            found = [self.incident] if self.incident else []
+            found = [one for one in found if one["properties"]["createdTimeUtc"] >= since]
+            if "properties/status ne 'Closed'" in wanted:
+                found = [one for one in found if one["properties"]["status"] != "Closed"]
+            return copy.deepcopy(found)
+        raise AssertionError(f"An unexpected list: {path}")
+
+    def arm(self, method, path, api_version, what, body=None, parameters=None):
+        if "/alertRules/" in path:
+            name = path.rsplit("/", 1)[1]
+            if method == "GET":
+                return copy.deepcopy(self.rules[name])
+            if method == "PUT":
+                if self.refuse_off and not body["properties"]["enabled"]:
+                    raise soc_live.Failed(f"Could not {what}: HTTP 403. Not allowed.", status=403)
+                assert body["kind"] == "Scheduled" and body["etag"] == self.rules[name]["etag"], body
+                # The whole rule is sent back, or the PUT would strip it.
+                assert body["properties"]["query"] == self.rules[name]["properties"]["query"], body
+                self.rules[name]["properties"] = body["properties"]
+                self.switches.append(body["properties"]["enabled"])
+                return copy.deepcopy(self.rules[name])
+        if method == "GET" and path.endswith("/providers/Microsoft.Logic/workflows"):
+            return {"value": [{"name": PREFIX + name} for name in self.workflow_names]}
+        return super().arm(method, path, api_version, what, body=body, parameters=parameters)
+
+    def query(self, workspace_guid, kql, what, timespan=None):
+        if kql.startswith("SecurityAlert"):
+            self.queries.append((kql, timespan))
+            return [{"SystemAlertId": str(index), "Raised": raised} for index, raised in enumerate(self.alerts)]
+        return super().query(workspace_guid, kql, what, timespan)
+
+
+def story(responder="endpoint", took=None, second_alert=True, rows=None):
+    """A rehearsal that goes as it should, one step each time the script waits."""
+    took = took or f"responder-{responder}"
+
+    def raised(fake):
+        fake.incident = rehearsal_incident(responder)
+
+    def opened(fake):
+        fake.runs = {
+            "dispatcher": [run("d1", "Succeeded")],
+            took: [run("r1", "Succeeded")],
+            "ticket-servicenow": [run("t1", "Succeeded")],
+        }
+        fake.comment(TICKET.format(name=fake.incident["name"]))
+
+    def joined(fake):
+        fake.incident["properties"]["additionalData"] = {"alertsCount": 2}
+
+    def looked(fake):
+        # Watch's look, which finds nothing new: a run of sync that tells the ticket nothing.
+        fake.runs["dispatcher"].append(run("d2", "Succeeded"))
+        fake.runs["sync"] = [run("s1", "Succeeded")]
+
+    def told(fake):
+        fake.runs["dispatcher"].append(run("d3", "Succeeded"))
+        fake.runs["sync"].append(run("s2", "Succeeded"))
+        fake.runs["ticket-servicenow"].append(run("t2", "Succeeded"))
+
+    def closed(fake):
+        fake.runs["dispatcher"].append(run("d4", "Succeeded"))
+        fake.runs.setdefault("sync", []).append(run("s3", "Succeeded"))
+        fake.runs["ticket-servicenow"].append(run("t3", "Succeeded"))
+        stages = ("received", "dispatched", "opened", "noted", "closed") if second_alert else ("received", "dispatched", "opened", "closed")
+        fake.rows = rows if rows is not None else [{"Stage": stage, "Responder": responder, "Detail": ""} for stage in stages]
+
+    return [raised, opened, joined, looked, told, closed] if second_alert else [raised, opened, closed]
+
+
+class RehearseTests(unittest.TestCase):
+    def test_a_rehearsal_runs_from_its_rule_to_a_closed_ticket(self):
+        fake = FakeRehearsalAzure(story=story())
+        code, out, err = main(fake, "rehearse", "endpoint")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(fake.switches, [True, False])
+        self.assertIn('Turned on the rule "Rehearsal: the endpoint responder".', out)
+        self.assertIn("Incident 7: Rehearsal (endpoint): a made-up alert about rehearsal-host-01", out)
+        self.assertIn("It went to responder-endpoint.", out)
+        self.assertIn("A second alert joined.", out)
+        self.assertIn("Turned the rule off again.", out)
+        self.assertIn("PASS: incident 7 went to responder-endpoint, opened ticket SIR0010001, was told of a second alert and closed it.", out)
+        self.assertEqual(fake.puts[-1]["properties"]["status"], "Closed")
+        self.assertIn("every value in this incident was made up", fake.puts[-1]["properties"]["classificationComment"])
+        # The rule is off before the incident is closed, so no alert can raise another.
+        self.assertLess(out.index("Turned the rule off again."), out.index("Closed incident 7"))
+
+    def test_the_rules_alerts_are_counted_by_the_name_the_rule_gives_them(self):
+        fake = FakeRehearsalAzure(story=story())
+        main(fake, "rehearse", "endpoint")
+        counted = next(kql for kql, _ in fake.queries if kql.startswith("SecurityAlert"))
+        self.assertIn("| where TimeGenerated > ago(2h)", counted)
+        self.assertIn("| where AlertName startswith 'Rehearsal (endpoint)'", counted)
+
+    def test_the_incident_is_found_by_the_rule_that_raised_it_whatever_the_case_of_its_id(self):
+        fake = FakeRehearsalAzure(story=story())
+        code, _, err = main(fake, "rehearse", "endpoint")
+        self.assertEqual(code, 0, err)
+        path, parameters = fake.listed[-1]
+        self.assertTrue(path.endswith("/providers/Microsoft.SecurityInsights/incidents"))
+        self.assertRegex(parameters["$filter"], r"^properties/createdTimeUtc ge \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+
+    def test_one_alert_does_not_wait_for_a_second(self):
+        fake = FakeRehearsalAzure(story=story(second_alert=False))
+        code, out, err = main(fake, "rehearse", "endpoint", "--one-alert")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("second alert", out)
+        self.assertIn("PASS: incident 7 went to responder-endpoint, opened ticket SIR0010001 and closed it.", out)
+
+    def test_keep_open_turns_the_rule_off_and_closes_nothing(self):
+        fake = FakeRehearsalAzure(story=story())
+        code, out, err = main(fake, "rehearse", "endpoint", "--keep-open")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(fake.switches, [True, False])
+        self.assertEqual(fake.puts, [])
+        self.assertIn("both are left open", out)
+        self.assertEqual(fake.incident["properties"]["status"], "New")
+
+    def test_the_default_rehearsal_reaches_the_default_responder_with_no_route_tag(self):
+        fake = FakeRehearsalAzure(rules=[rule("default")], story=story("default"))
+        code, out, err = main(fake, "rehearse", "default")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(soc_live.labels_of(rehearsal_incident("default")), ["rehearsal"])
+        self.assertIn("went to responder-default", out)
+
+    def test_a_responder_with_no_rule_is_said_so_and_nothing_is_turned_on(self):
+        fake = FakeRehearsalAzure(rules=[rule("identity")])
+        code, _, err = main(fake, "rehearse", "endpoint")
+        self.assertEqual(code, 1)
+        self.assertIn("has no rehearsal rule for endpoint (it has: identity)", err)
+        self.assertIn("rehearsal_rules", err)
+        self.assertEqual(fake.switches, [])
+
+    def test_a_rule_of_another_kind_or_name_is_not_a_rehearsal_rule(self):
+        other = rule(name="88888888-8888-8888-8888-888888888888")
+        other["properties"]["displayName"] = "Rehearsal: the endpoint responder (copy)"
+        nrt = rule("identity", name="77777777-7777-7777-7777-777777777777")
+        nrt["kind"] = "NRT"
+        sentinel = sentinel_for(FakeRehearsalAzure(rules=[other, nrt, rule("email")]))
+        self.assertEqual(sorted(sentinel.rehearsal_rules()), ["email"])
+
+    def test_a_rule_near_its_limit_is_not_turned_on(self):
+        now = datetime.datetime.now(datetime.UTC)
+        alerts = [(now - datetime.timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%S.0000000Z") for minutes in (90, 60, 30)]
+        fake = FakeRehearsalAzure(alerts=alerts)
+        code, _, err = main(fake, "rehearse", "endpoint")
+        self.assertEqual(code, 1)
+        self.assertIn("has raised too many alerts in the last 2 hours", err)
+        leaves = now - datetime.timedelta(minutes=90) + datetime.timedelta(hours=2)
+        self.assertIn(f"It has room again at {leaves.strftime('%H:%M')} UTC.", err)
+        self.assertEqual(fake.switches, [])
+
+    def test_an_open_incident_from_an_earlier_rehearsal_stops_the_next(self):
+        fake = FakeRehearsalAzure(incident=rehearsal_incident())
+        code, _, err = main(fake, "rehearse", "endpoint")
+        self.assertEqual(code, 1)
+        self.assertIn("Incident 7, from an earlier endpoint rehearsal, is still open", err)
+        self.assertIn("just incident-close 7", err)
+        self.assertEqual(fake.switches, [])
+        self.assertIn("properties/status ne 'Closed'", fake.listed[-1][1]["$filter"])
+
+    def test_a_closed_incident_from_an_earlier_rehearsal_does_not(self):
+        # Only the open check sees it; the new incident is looked for from a minute before the rule is turned on.
+        fake = FakeRehearsalAzure(incident=rehearsal_incident(status="Closed"), story=[])
+        fake.incident["properties"]["createdTimeUtc"] = "2000-01-01T00:00:00Z"
+        code, _, err = main(fake, "rehearse", "endpoint", "--timeout-minutes", "0")
+        self.assertEqual(code, 1)
+        self.assertIn("Gave up after 0 minutes waiting for the endpoint rehearsal rule to raise an incident.", err)
+        self.assertEqual(fake.switches, [True, False])
+
+    def test_the_rule_is_turned_off_when_the_rehearsal_fails(self):
+        def raised(fake):
+            fake.incident = rehearsal_incident()
+
+        def failed(fake):
+            fake.runs = {"dispatcher": [run("d1", "Succeeded")], "responder-endpoint": [run("r1", "Failed", error="The ticket system refused the call")]}
+
+        fake = FakeRehearsalAzure(story=[raised, failed])
+        code, out, err = main(fake, "rehearse", "endpoint")
+        self.assertEqual(code, 1)
+        self.assertEqual(fake.switches, [True, False])
+        self.assertIn("ended Failed (The ticket system refused the call)", err)
+        self.assertIn("Incident 7 is left open, so what happened can be seen: close it before the next rehearsal.", err)
+        self.assertIn("Turned the rule off again.", out)
+        self.assertEqual(fake.puts, [])
+
+    def test_a_rule_that_cannot_be_turned_off_is_said_loudly(self):
+        fake = FakeRehearsalAzure(story=story())
+        fake.refuse_off = True
+        code, _, err = main(fake, "rehearse", "endpoint")
+        self.assertEqual(code, 1)
+        self.assertIn("THE RULE IS STILL ON", err)
+        self.assertIn('Turn "Rehearsal: the endpoint responder" off in Microsoft Sentinel', err)
+        # Nothing is closed while the rule could still raise alerts into a new incident.
+        self.assertEqual(fake.puts, [])
+
+    def test_an_incident_the_tagging_rule_missed_says_so(self):
+        def untagged(fake):
+            fake.incident = rehearsal_incident()
+            fake.incident["properties"]["labels"] = []
+
+        steps = story(took="responder-default")
+        fake = FakeRehearsalAzure(story=[untagged, *steps[1:]])
+        code, _, err = main(fake, "rehearse", "endpoint")
+        self.assertEqual(code, 1)
+        self.assertIn("went to responder-default, not responder-endpoint: it does not carry the tag route:endpoint", err)
+        self.assertEqual(fake.switches, [True, False])
+
+    def test_an_incident_tagged_after_the_dispatcher_read_it_says_so(self):
+        fake = FakeRehearsalAzure(story=story(took="responder-default"))
+        code, _, err = main(fake, "rehearse", "endpoint")
+        self.assertEqual(code, 1)
+        self.assertIn("though it carries the tag now", err)
+        self.assertIn("rehearsal_automation_rule_order in 02-content lower than automation_rule_order", err)
+
+    def test_a_soar_without_the_responder_says_so(self):
+        fake = FakeRehearsalAzure(workflows=WORKFLOWS, story=story(took="responder-default"))
+        code, _, err = main(fake, "rehearse", "endpoint")
+        self.assertEqual(code, 1)
+        self.assertIn("this SOAR has no responder-endpoint", err)
+
+    def test_a_row_that_names_another_responder_fails(self):
+        rows = [{"Stage": stage, "Responder": "default", "Detail": ""} for stage in ("opened", "noted", "closed")]
+        fake = FakeRehearsalAzure(story=story(rows=rows))
+        code, _, err = main(fake, "rehearse", "endpoint")
+        self.assertEqual(code, 1)
+        self.assertIn("opened row names the responder default, not endpoint", err)
+
+    def test_all_names_every_rule_and_is_named_alone(self):
+        code, _, err = main(FakeRehearsalAzure(), "rehearse", "all", "endpoint")
+        self.assertEqual(code, 2)
+        self.assertIn("name it alone", err)
+        code, _, err = main(FakeRehearsalAzure(rules=[]), "rehearse", "all")
+        self.assertEqual(code, 1)
+        self.assertIn("has no rehearsal rules", err)
+
+    def test_a_responder_that_is_not_a_key_is_refused(self):
+        code, _, err = main(FakeRehearsalAzure(), "rehearse", "Endpoint'; drop")
+        self.assertEqual(code, 2)
+        self.assertIn("must be a responder's key", err)
+
+
+class RoomTests(unittest.TestCase):
+    NOW = datetime.datetime(2026, 12, 22, 12, 0, tzinfo=datetime.UTC)
+
+    def at(self, *minutes_ago):
+        return [(self.NOW - datetime.timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%S.1234567Z") for minutes in minutes_ago]
+
+    def test_two_alerts_or_fewer_leave_room_for_a_rehearsals_two(self):
+        self.assertIsNone(soc_live.rehearsal_room([], self.NOW))
+        self.assertIsNone(soc_live.rehearsal_room(self.at(100, 10), self.NOW))
+
+    def test_three_wait_for_the_earliest_to_leave_the_window(self):
+        self.assertEqual(soc_live.rehearsal_room(self.at(100, 50, 10), self.NOW).strftime("%H:%M"), "12:20")
+
+    def test_four_wait_for_the_second_earliest(self):
+        self.assertEqual(soc_live.rehearsal_room(self.at(100, 50, 20, 10), self.NOW).strftime("%H:%M"), "13:10")
+
+
+class ToldTests(unittest.TestCase):
+    def sentinel(self, fake):
+        return sentinel_for(fake)
+
+    def test_a_sync_that_told_the_ticket_nothing_is_not_the_end_of_the_wait(self):
+        fake = FakeAzure(incident())
+        fake.runs = {"dispatcher": [run("d1", "Succeeded"), run("d2", "Succeeded")], "sync": [run("s1", "Succeeded")]}
+        self.assertIsNone(soc_live.told(self.sentinel(fake), fake.incident, {"d1"}, "of the change"))
+
+    def test_a_run_still_going_is_waited_for(self):
+        fake = FakeAzure(incident())
+        fake.runs = {"sync": [run("s1", "Running")], "ticket-servicenow": [run("t1", "Succeeded")]}
+        self.assertIsNone(soc_live.told(self.sentinel(fake), fake.incident, set(), "of the change"))
+
+    def test_the_runs_are_given_once_the_ticket_logic_app_has_succeeded(self):
+        fake = FakeAzure(incident())
+        fake.runs = {"dispatcher": [run("d1", "Succeeded")], "sync": [run("s1", "Succeeded")], "ticket-servicenow": [run("t0", "Succeeded"), run("t1", "Succeeded")]}
+        found = soc_live.told(self.sentinel(fake), fake.incident, {"t0"}, "of the change")
+        self.assertEqual(sorted(one["id"] for one in found), ["d1", "s1", "t1"])
+
+    def test_a_broken_run_fails_and_says_what_was_not_told(self):
+        fake = FakeAzure(incident())
+        fake.runs = {"sync": [run("s1", "Failed", error="The ledger refused the write")]}
+        with self.assertRaisesRegex(soc_live.Failed, "The ledger refused the write.*so the ticket was not told of the change"):
+            soc_live.told(self.sentinel(fake), fake.incident, set(), "of the change")
+
+
+class UpdateTests(unittest.TestCase):
+    def sentinel(self, fake):
+        return sentinel_for(fake)
+
+    def test_a_change_keeps_the_status_and_the_rest_of_the_incident(self):
+        fake = FakeAzure(incident(status="Active"))
+        self.sentinel(fake).update_incident(fake.incident, {"severity": "High"}, "change the severity of")
+        self.assertEqual(fake.puts[0]["properties"], {"title": "Something happened", "description": "What happened", "severity": "High", "status": "Active"})
+        self.assertEqual(fake.puts[0]["etag"], '"7"')
+
+    def test_a_change_to_a_closed_incident_keeps_how_it_was_closed(self):
+        closed = incident(status="Closed", classification="BenignPositive", classificationReason="SuspiciousButExpected", classificationComment="Checked.")
+        fake = FakeAzure(closed)
+        self.sentinel(fake).update_incident(fake.incident, {"severity": "High"}, "change the severity of")
+        sent = fake.puts[0]["properties"]
+        self.assertEqual((sent["status"], sent["classification"], sent["classificationReason"], sent["classificationComment"]), ("Closed", "BenignPositive", "SuspiciousButExpected", "Checked."))
+
+    def test_a_reopened_incident_is_sent_without_how_it_was_closed(self):
+        closed = incident(status="Closed", classification="BenignPositive", classificationReason="SuspiciousButExpected", classificationComment="Checked.")
+        fake = FakeAzure(closed)
+        self.sentinel(fake).update_incident(fake.incident, {"status": "Active"}, "reopen")
+        sent = fake.puts[0]["properties"]
+        self.assertEqual(sent["status"], "Active")
+        self.assertFalse({"classification", "classificationReason", "classificationComment"} & set(sent))
+
+
+class AzureTests(unittest.TestCase):
+    def test_a_token_is_asked_for_again_once_it_is_four_minutes_old(self):
+        asked = []
+        clock = [0.0]
+
+        def cli(arguments, **_):
+            asked.append(arguments)
+            return argparse.Namespace(returncode=0, stdout=f"token-{len(asked)}\n", stderr="")
+
+        azure = soc_live.Azure(run=cli, clock=lambda: clock[0])
+        self.assertEqual(azure.token(soc_live.ARM), "token-1")
+        clock[0] = 200.0
+        self.assertEqual(azure.token(soc_live.ARM), "token-1")
+        clock[0] = 241.0
+        self.assertEqual(azure.token(soc_live.ARM), "token-2")
+        self.assertEqual(len(asked), 2)
+        self.assertNotIn("token-1", " ".join(asked[0]))
+
+    def test_a_list_follows_its_pages_and_sends_no_token_elsewhere(self):
+        azure = soc_live.Azure(run=None)
+        pages = {
+            "first": {"value": [1, 2], "nextLink": f"{soc_live.ARM}/next?page=2"},
+            f"{soc_live.ARM}/next?page=2": {"value": [3], "nextLink": "https://example.com/next?page=3"},
+        }
+        called = []
+
+        def call(method, url, resource, body, what):
+            called.append(url)
+            return pages["first"] if "api-version" in url else pages[url]
+
+        azure.call = call
+        with self.assertRaisesRegex(soc_live.Failed, "the next page is at another address"):
+            azure.arm_list("/things", "2025-09-01", "list the things")
+        self.assertEqual(called[1:], [f"{soc_live.ARM}/next?page=2"])
+        pages[f"{soc_live.ARM}/next?page=2"] = {"value": [3]}
+        self.assertEqual(azure.arm_list("/things", "2025-09-01", "list the things"), [1, 2, 3])
+
+
+class TogetherTests(unittest.TestCase):
+    def test_each_task_ends_as_a_pass_a_failure_or_not_run_and_none_stops_another(self):
+        def passes(say):
+            say("working")
+            return "did the thing"
+
+        def fails(_say):
+            raise soc_live.Failed("the ticket did not open")
+
+        def skipped(_say):
+            raise soc_live.Skipped("needs the ticket system's sign-in")
+
+        def faulty(_say):
+            raise KeyError("ticketNumber")
+
+        lines = []
+        results = soc_live.together({"one": passes, "two": fails, "three": skipped, "four": faulty}, lines.append)
+        self.assertEqual(
+            results,
+            {
+                "one": ("PASS", "did the thing"),
+                "two": ("FAIL", "the ticket did not open"),
+                "three": ("SKIP", "needs the ticket system's sign-in"),
+                "four": ("FAIL", "KeyError: 'ticketNumber'"),
+            },
+        )
+        self.assertIn("[one] working", lines)
+        self.assertIn("[one] PASS: did the thing", lines)
+        self.assertIn("[two] FAIL: the ticket did not open", lines)
+
+    def test_the_summary_fails_when_anything_failed_and_not_for_what_was_not_run(self):
+        lines = []
+        self.assertEqual(soc_live.summary({"one": ("PASS", "ok"), "three": ("SKIP", "why")}, lines.append), 0)
+        self.assertIn("1 passed, 0 failed, 1 not run.", lines)
+        self.assertEqual(soc_live.summary({"one": ("PASS", "ok"), "two": ("FAIL", "why")}, lines.append), 1)
+        self.assertIn("two  FAIL  why", lines)
+
+
+if __name__ == "__main__":
+    unittest.main()

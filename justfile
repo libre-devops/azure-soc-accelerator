@@ -11,8 +11,9 @@
 # plan, apply and destroy change the estate. They need PowerShell 7, the LibreDevOpsHelpers module
 # (`just update-ldo-pwsh`) and the Azure CLI, signed in. The "prove it" recipes work in a deployed
 # environment as the Azure CLI's account: e2e, incident-raise and incident-close raise or close
-# incidents, and so real tickets; incident-delete deletes a test incident; incident-trace and query
-# only read. The servicenow recipes reach the ServiceNow instance.
+# incidents, and so real tickets; rehearse turns a rehearsal rule on and off, and its incident
+# raises a real ticket; incident-delete deletes a test incident; incident-trace and query only
+# read. The servicenow recipes reach the ServiceNow instance.
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
@@ -333,6 +334,19 @@ e2e *args:
 [positional-arguments]
 alert-e2e *args:
     python3 scripts/soc_live.py --environment "{{ workspace }}" alert "$@"
+
+# Turns on the rehearsal rule 02-content keeps for a responder (its rehearsal_rules), which raises a
+# made-up alert carrying the kinds of entity that responder reads. Waits for the incident and its
+# ticket, checks the incident went to that responder, waits for the rule's next alert to join it and
+# for the ticket to be told, turns the rule off again, and closes the incident, which closes the
+# ticket. `all` rehearses every responder the workspace has a rule for, at the same time. Each
+# rehearsal raises and closes one real ticket, and takes about twenty minutes. --one-alert does not
+# wait for the second alert; --keep-open leaves the incident and its ticket open.
+[doc('Run a responder end to end with an incident Sentinel raises itself. Example: just rehearse endpoint')]
+[group('prove it')]
+[positional-arguments]
+rehearse *args:
+    python3 scripts/soc_live.py --environment "{{ workspace }}" rehearse "$@"
 
 # Creates an incident in the environment's Sentinel workspace, which raises a real ticket, and
 # follows it until the ticket is open. --responder <key> and --severity <level> as for e2e.
