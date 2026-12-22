@@ -201,4 +201,3 @@ sentinel_workspaces:
 # Strings seen in Microsoft's examples that no key is matched to yet.
 unplaced_hints:
   - "microsoft.xdr/secops/rawdata/huntingschema/read"
-  - "microsoft.xdr/securityposture/read"

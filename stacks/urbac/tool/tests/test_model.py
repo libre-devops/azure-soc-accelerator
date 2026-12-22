@@ -11,15 +11,16 @@ from urbac_model.rules import lint
 
 from .conftest import STACK, WORKSPACE
 
-# The only strings the catalogue may hold before anything is confirmed: six seen in Microsoft's own
+# The only strings the catalogue may hold before anything is confirmed: five seen in Microsoft's own
 # examples. Anything else would be an invented action string, so a hint from anywhere else fails here.
+# A sixth example, microsoft.xdr/securityposture/read, was dropped: Microsoft Graph refuses it as not
+# a valid permission when it is sent in a role definition (22 December 2026).
 KNOWN_HINTS = {
     "microsoft.xdr/secops/securitydata/alerts/manage",
     "microsoft.xdr/secops/securitydata/response/manage",
     "microsoft.xdr/secops/rawdata/huntingschema/read",
     "microsoft.xdr/configuration/security/read",
     "microsoft.xdr/configuration/security/manage",
-    "microsoft.xdr/securityposture/read",
 }
 
 
