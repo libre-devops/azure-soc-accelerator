@@ -435,7 +435,7 @@ class Demo:
                 error = json.loads(said).get("error") or {}
                 said = ((error.get("innererror") or {}).get("innererror") or {}).get("message") or (error.get("innererror") or {}).get("message") or error.get("message") or said
             except ValueError:
-                pass
+                pass  # Not JSON: the answer is reported as it came.
             raise Failed(f"The demonstration workspace would not run the query ({refused.code}): {said[:600]}") from refused
         except (urllib.error.URLError, TimeoutError, ValueError) as lost:
             raise Failed(f"The demonstration workspace could not be asked: {lost}") from lost

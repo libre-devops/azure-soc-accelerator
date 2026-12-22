@@ -34,7 +34,6 @@ class GraphError(Exception):
 class Transport(Protocol):
     def get(self, url: str, headers: Mapping[str, str]) -> tuple[int, bytes]:
         """GET a URL. Returns the HTTP status and the body."""
-        ...
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):

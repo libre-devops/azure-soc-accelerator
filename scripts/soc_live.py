@@ -409,6 +409,7 @@ class Sentinel:
             except Failed as error:
                 if error.status != 409 or attempt == attempts:
                     raise
+        raise ValueError(f"attempts is {attempts}: it has to be 1 or more")
 
     def close_incident(self, incident, classification, reason, comment, attempts=3):
         changes = {"status": "Closed", "classification": classification, "classificationComment": comment}
@@ -510,6 +511,7 @@ class Sentinel:
             except Failed as error:
                 if error.status != 409 or attempt == attempts:
                     raise
+        raise ValueError(f"attempts is {attempts}: it has to be 1 or more")
 
     def rehearsal_alerts(self, responder):
         """When each alert a rehearsal rule raised in the hours its limit counts was raised, oldest first."""

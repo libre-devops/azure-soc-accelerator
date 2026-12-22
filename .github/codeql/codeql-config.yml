@@ -1,0 +1,10 @@
+# What CodeQL leaves out, each with its reason. Everything else in security-and-quality applies.
+name: azure-soc-accelerator
+
+query-filters:
+  # A module imported both as `import x` and as `from x import y`. The tests do it with
+  # `import unittest` beside `from unittest import mock`, which is the standard library's own
+  # idiom, and two scripts import the module beside them the same way. It is a style note, and
+  # rewriting the idiom to satisfy it would make the tests harder to read.
+  - exclude:
+      id: py/import-and-import-from

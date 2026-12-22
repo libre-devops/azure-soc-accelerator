@@ -745,7 +745,7 @@ def deleted(bench, case):
             bench.desk.close_by_hand(number, "Closed by the suite: the test incident this ticket was raised for was deleted, so nothing else will close it.")
             end = "and the suite then closed the ticket by hand"
         except Skipped:
-            pass
+            pass  # The desk cannot close this ticket: it stays open, as the result says.
     return f"ticket {number} was told once that its incident was deleted, {end}"
 
 
@@ -888,7 +888,7 @@ def alert(bench, case):
             bench.desk.close_by_hand(number, "Closed by the suite: the ticket of its test alert.")
             end = "then closed by hand by the suite"
         except Skipped:
-            pass
+            pass  # The desk cannot close this ticket: it stays open, as the result says.
     return f"a test alert raised ticket {number} through intake, its resolving was noted, and the ticket was {end}"
 
 

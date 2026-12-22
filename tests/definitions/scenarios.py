@@ -36,6 +36,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
 DEFINITIONS = ROOT / "build" / "definitions"
@@ -1090,7 +1091,7 @@ scenario("skipped: takes the incident, comments on it, writes the skipped row an
     ("the ledger is marked skipped, with the products", lambda run: same({key: run.body("HTTP_-_Record_skip_on_ledger")[key] for key in ("State", "SkippedProducts")}, {"State": "skipped", "SkippedProducts": MDA.lower()})),
     ("only with the row version this run confirmed", lambda run: same(run.sent("HTTP_-_Record_skip_on_ledger")["headers"]["If-Match"], 'W/"h1"')),
     ("everything it called", lambda run: same(called(run), sorted(SKIP_RECORDED))),
-    ("the incident is not changed: the only call to Microsoft Sentinel is the comment", lambda run: same([name for name in called(run) if "management.azure.com" in str(run.sent(name).get("uri", ""))], ["HTTP_-_Comment_on_incident"])),
+    ("the incident is not changed: the only call to Microsoft Sentinel is the comment", lambda run: same([name for name in called(run) if urllib.parse.urlsplit(str(run.sent(name).get("uri", ""))).hostname == "management.azure.com"], ["HTTP_-_Comment_on_incident"])),
     ("no fault", lambda run: same(run.gave("Compose_-_Run_result"), "ok")),
 ])
 
