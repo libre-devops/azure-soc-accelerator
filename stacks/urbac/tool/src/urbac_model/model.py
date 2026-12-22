@@ -249,9 +249,9 @@ CATALOGUE_HEADER = """\
 # The Microsoft Graph strings behind each permission key in role-model.yaml, and the identifiers
 # behind each data source and Microsoft Sentinel workspace. Nothing is confirmed until it has been
 # read from a tenant (README.md, The first run in a tenant), and the stack refuses to deploy a role
-# that uses anything unconfirmed. A hint is a string seen in Microsoft's own examples: a place to
-# start looking, never deployed. `just discover --write` rewrites this file, so keep notes in the
-# README rather than in comments here.
+# that uses anything unconfirmed. A hint is a string seen in Microsoft's own examples, under the name
+# Microsoft Graph stores it by: a place to start looking, never deployed. `just discover --write`
+# rewrites this file, so keep notes in the README rather than in comments here.
 """
 
 

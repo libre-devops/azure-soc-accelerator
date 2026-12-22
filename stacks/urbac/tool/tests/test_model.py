@@ -15,12 +15,14 @@ from .conftest import STACK, WORKSPACE
 # examples. Anything else would be an invented action string, so a hint from anywhere else fails here.
 # A sixth example, microsoft.xdr/securityposture/read, was dropped: Microsoft Graph refuses it as not
 # a valid permission when it is sent in a role definition (22 December 2026).
+# The last two are held under the name Microsoft Graph stores them by. The examples give them
+# without "core", and a role created with that spelling is read back with it (22 December 2026).
 KNOWN_HINTS = {
     "microsoft.xdr/secops/securitydata/alerts/manage",
     "microsoft.xdr/secops/securitydata/response/manage",
     "microsoft.xdr/secops/rawdata/huntingschema/read",
-    "microsoft.xdr/configuration/security/read",
-    "microsoft.xdr/configuration/security/manage",
+    "microsoft.xdr/configuration/security/core/read",
+    "microsoft.xdr/configuration/security/core/manage",
 }
 
 

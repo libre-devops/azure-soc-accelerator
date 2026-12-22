@@ -50,10 +50,17 @@ module "groups" {
 # The roles and their assignments. Every permission is a confirmed action string from the catalogue,
 # each once; every assignment names its data sources, and never asks for all of them.
 module "urbac" {
+  # 5.1.0 is the first release that can create a role assignment, and 5.2.0 the first that takes
+  # additional_known_permissions.
   source  = "libre-devops/xdr-urbac-role-assignment/msgraph"
-  version = "~> 5.0"
+  version = "~> 5.2"
 
   check_principals = var.check_principals
+
+  # The module warns about a permission that is not on its own list, which is how it catches a
+  # mistyped one. Every permission here has been read from the tenant and confirmed in the
+  # catalogue, a stronger check than the list, so each is named as known.
+  additional_known_permissions = distinct(flatten([for definition in values(local.role_definitions) : definition.permissions]))
 
   role_definitions = local.role_definitions
   role_assignments = local.role_assignments

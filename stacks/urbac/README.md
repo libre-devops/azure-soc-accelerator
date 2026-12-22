@@ -151,7 +151,10 @@ For both reasons, `permission-catalogue.yaml` starts with no confirmed entries:
 
 - each permission key has an empty `actions` list and `confirmed: false`;
 - a few keys have a `hint`, a string seen in Microsoft's own examples. A hint is a starting point
-  for discovery and is never deployed;
+  for discovery and is never deployed. Two hints are held under the name Microsoft Graph stores
+  them by (`.../configuration/security/core/read` and `.../core/manage`), which differs from the
+  examples. The module's README lists what the beta API refuses, renames and drops
+  ([What the beta API does](https://github.com/libre-devops/terraform-msgraph-xdr-urbac-role-assignment#what-the-beta-api-does));
 - each data source (`endpoint`, `identity`, `office365`, `cloud_apps`) has a hint (`Mde`, `Mdi`,
   `Mdo`, `Mda`), and each Sentinel workspace has an empty `app_scope_id`.
 
