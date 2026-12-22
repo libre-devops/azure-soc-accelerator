@@ -381,49 +381,50 @@ took, by product" lists any that no route names.
 
 ### Microsoft Defender XDR, component by component
 
-Every part of Microsoft Defender XDR that raises alerts has a route, so each one can be given to a
-responder of its kind, or left without a ticket by naming it in `skipped.products`. Most alerts
-still carry the name their product had years ago, so a route lists that name first and the name the
-product goes by now beside it, in case a rename reaches the alerts. `tests/plan.tftest.hcl` holds
-this table too, and fails when a name is taken off its route.
+Every Defender XDR component that raises alerts is covered. Each one either has a route to a
+responder or goes to the default responder, and any of them can be excluded from ticketing by adding
+its product name to `skipped.products`.
 
-| Component | The name its alerts carry | Also on the route | Responder |
-| --- | --- | --- | --- |
-| Microsoft Defender for Endpoint | `Microsoft Defender Advanced Threat Protection` | `Microsoft Defender for Endpoint` | `endpoint` |
-| Microsoft Defender for IoT | `Azure Security Center for IoT` | `Microsoft Defender for IoT` | `endpoint` |
-| Microsoft Defender for Office 365 | `Office 365 Advanced Threat Protection` | `Microsoft Defender for Office 365` | `email` |
-| Microsoft Defender for Identity | `Azure Advanced Threat Protection` | `Microsoft Defender for Identity` | `identity` |
-| Microsoft Entra ID Protection | `Azure Active Directory Identity Protection` | `Microsoft Entra ID Protection` | `identity` |
-| Microsoft Defender for Cloud Apps | `Microsoft Cloud App Security` | `Microsoft Defender for Cloud Apps` | `cloud` |
-| App governance | `Microsoft Application Protection` | | `cloud` |
-| Microsoft Defender for Cloud | `Azure Security Center` | `Microsoft Defender for Cloud` | `cloud` |
-| Microsoft Purview Data Loss Prevention | `Microsoft Data Loss Prevention` | `Microsoft Purview Data Loss Prevention` | `purview` |
-| Microsoft Purview Insider Risk Management | `Microsoft 365 Insider Risk Management` | `Microsoft Purview Insider Risk Management`, `Microsoft Insider Risk Management`, `Insider Risk Management` | `purview` |
-| Microsoft Defender XDR's own detections | `Microsoft 365 Defender`, `Microsoft Defender XDR` | | `xdr` |
-| Microsoft Sentinel's analytics rules | `Azure Sentinel` | | `default_responder`, by design |
+Most alerts still use the name their product had years ago. Each route therefore matches that name
+and the product's current name as well, in case Microsoft renames it on the alerts.
+`tests/plan.tftest.hcl` checks the routed rows of this table and fails if a name is removed from its
+route.
 
-How far each name can be relied on:
+| Component | Product name on its alerts | Also matched (unconfirmed rename) | Responder | Source of the name |
+| --- | --- | --- | --- | --- |
+| Microsoft Defender for Endpoint | `Microsoft Defender Advanced Threat Protection` | `Microsoft Defender for Endpoint` | `endpoint` | Defender XDR data connector |
+| Microsoft Defender for IoT | `Azure Security Center for IoT` | `Microsoft Defender for IoT` | `endpoint` | Microsoft Sentinel API reference |
+| Microsoft Defender for Office 365 | `Office 365 Advanced Threat Protection` | `Microsoft Defender for Office 365` | `email` | Defender XDR data connector |
+| Microsoft Defender for Identity | `Azure Advanced Threat Protection` | `Microsoft Defender for Identity` | `identity` | Microsoft Sentinel API reference |
+| Microsoft Entra ID Protection | `Azure Active Directory Identity Protection` | `Microsoft Entra ID Protection` | `identity` | Microsoft Sentinel API reference |
+| Microsoft Defender for Cloud Apps | `Microsoft Cloud App Security` | `Microsoft Defender for Cloud Apps` | `cloud` | Microsoft Sentinel API reference |
+| App governance | `Microsoft Application Protection` | | `cloud` | Community reports only |
+| Microsoft Defender for Cloud | `Azure Security Center` | `Microsoft Defender for Cloud` | `cloud` | Microsoft Sentinel API reference |
+| Microsoft Purview Data Loss Prevention | `Microsoft Data Loss Prevention` | `Microsoft Purview Data Loss Prevention` | `purview` | Community reports only |
+| Microsoft Purview Insider Risk Management | `Microsoft 365 Insider Risk Management` | `Microsoft Purview Insider Risk Management`, `Microsoft Insider Risk Management`, `Insider Risk Management` | `purview` | Insider risk data connector |
+| Microsoft Defender XDR's own detections | `Microsoft 365 Defender`, `Microsoft Defender XDR` | | `xdr` | Defender XDR data connector |
+| Microsoft Sentinel analytics rules | `Azure Sentinel` | | `default_responder`, intentionally | Observed in a deployment |
+| Microsoft Threat Intelligence | Not known | | `default_responder` | No name published |
+| Microsoft Security Copilot detections | Not known | | `default_responder` | No name published |
+| Defender for AI services | Not known | | `default_responder` | No name published |
+| Alerts Defender XDR ingests from another vendor's product | Not known | | `default_responder` | No name published |
 
-- **On record with Microsoft.** The Microsoft Sentinel API's own list of products
-  (`MicrosoftSecurityProductName`) holds `Microsoft Cloud App Security`, `Azure Security Center`,
-  `Azure Advanced Threat Protection`, `Azure Active Directory Identity Protection` and
-  `Azure Security Center for IoT`. Microsoft's Defender XDR data connector filters `SecurityAlert`
-  on `Microsoft Defender Advanced Threat Protection`, `Office 365 Advanced Threat Protection`,
-  `Microsoft 365 Defender` and `Microsoft Defender XDR`, and its insider risk connector on
-  `Microsoft 365 Insider Risk Management`.
-- **Seen here.** `Azure Sentinel` is what an incident from a scheduled rule carried in a
-  deployment of this module.
-- **Reported by others, on no Microsoft page.** `Microsoft Data Loss Prevention` and
-  `Microsoft Application Protection`, each seen in other people's workspaces.
-- **A guess at a rename.** Every name in the third column: none has been seen on an alert. They
-  cost nothing while they are wrong, and keep a product on its route if Microsoft renames it.
+Defender Vulnerability Management and Security Exposure Management are not in Microsoft's list of
+alert sources, so they have no row.
 
-Parts with no name on record are on no route: Microsoft Threat Intelligence, the detections of
-Microsoft Security Copilot, Defender for AI services, and alerts Defender XDR takes in from another
-vendor's product. Their incidents go to the default responder, so each still gets a ticket, and
-the dashboard's tile shows the name each one carried: that is the name to put on a route or in
-`skipped.products`. Defender Vulnerability Management and Security Exposure Management are not
-among the sources Microsoft lists for alerts. To see every name a workspace really holds:
+How much each source can be relied on:
+
+| Source of the name | What it means |
+| --- | --- |
+| Microsoft Sentinel API reference | The name is in the API's list of products, `MicrosoftSecurityProductName`. |
+| Defender XDR data connector | Microsoft's Defender XDR data connector filters `SecurityAlert` on the name. |
+| Insider risk data connector | Microsoft's insider risk data connector filters `SecurityAlert` on the name. |
+| Observed in a deployment | An incident from a scheduled analytics rule had this name in a deployment of this module. |
+| Community reports only | Seen in other people's workspaces. No Microsoft page lists the name. |
+| Unconfirmed rename (third column) | A guess at the name a rename would produce. None has been seen on an alert. A wrong guess matches nothing, and a right one keeps the product on its route after a rename. |
+| No name published | Microsoft documents no product name. The incident goes to the default responder, so it still gets a ticket. The `03-observability` tile "Incidents the default responder took, by product" shows the name it had, which is the name to add to a route or to `skipped.products`. |
+
+To list every product name a workspace has received:
 
 ```kusto
 SecurityAlert
@@ -431,20 +432,12 @@ SecurityAlert
 | summarize Alerts = count() by ProductName, ProviderName
 ```
 
-Two things Microsoft does decide which of these incidents arrive at all:
+Two Microsoft behaviours decide whether Microsoft Purview incidents arrive in the first place:
 
-- **Data loss prevention.** Since 12 October 2026 a built-in alert tuning rule in the Defender
-  portal, "Set-As-Behavior - Data Loss Prevention (DLP) Alerts", records a policy match as a
-  behaviour: no alert, so no incident and no ticket. `purview` sees data loss prevention again
-  once that rule is disabled (System, Settings, Microsoft Defender XDR, Alert tuning), from that
-  moment on.
-- **Insider risk.** Microsoft says an insider risk incident that Defender XDR shares with
-  Microsoft Sentinel holds no alerts. An incident with no alerts names no product, so no route
-  takes it: it would go to the default responder as an ordinary ticket, not a confidential one.
-  Microsoft recommends its Microsoft Purview Insider Risk Management data connector for Microsoft
-  Sentinel instead, whose alerts carry the name `purview` takes. Until this is proven on a tenant
-  that has the product ([Not yet proven in Azure](#not-yet-proven-in-azure)), bring insider risk
-  in through that connector and turn off its sharing with Defender XDR.
+| Product | What Microsoft does | Effect | What to do |
+| --- | --- | --- | --- |
+| Microsoft Purview Data Loss Prevention | Since 12 October 2026, a built-in alert tuning rule in the Defender portal, "Set-As-Behavior - Data Loss Prevention (DLP) Alerts", records a policy match as a behaviour. | No alert is raised, so there is no incident and no ticket. | Disable the rule (System, Settings, Microsoft Defender XDR, Alert tuning). `purview` receives data loss prevention incidents from then on. |
+| Microsoft Purview Insider Risk Management | Microsoft says an insider risk incident that Defender XDR shares with Microsoft Sentinel has no alerts. | An incident with no alerts has no product name, so no route matches. It would go to the default responder as an ordinary ticket, not a confidential one. | Use Microsoft's Purview Insider Risk Management data connector for Microsoft Sentinel, whose alerts have the name `purview` matches, and turn off insider risk sharing with Defender XDR. This is untested on a tenant with the product: see [Not yet proven in Azure](#not-yet-proven-in-azure). |
 
 ### What every ticket carries
 
@@ -520,23 +513,29 @@ skipped = {
 }
 ```
 
-`skipped` is the responder that raises no ticket: a Logic App of its own, always deployed, that
-does nothing until a product is named for it or an incident is labelled for it. The rule is
-narrow on purpose:
+`skipped` is the responder that raises no ticket. It is a separate Logic App and is always deployed,
+but it does nothing until a product is listed for it or an incident is labelled for it. The
+dispatcher decides as follows, and the first row that applies wins:
 
-- An incident is left without a ticket only when it has alert products and **every one** of them
-  is named. One alert from any other product, on a route or not, and the incident is routed over
-  all its products as if nothing were named. Defender XDR joins alerts from several products into
-  one incident, and an alert that is noise alone is evidence beside another: an incident holding a
-  Defender for Cloud Apps alert and an endpoint alert goes to `endpoint`, and its ticket lists
-  both.
-- So a product can be on a route and be named here at once. Leave it on its route: that is what
-  decides for the incident that holds something else too.
-- A label decides before either. `route:skipped` leaves any incident without a ticket, and a label
-  that names a responder tickets an incident whose products are all named here.
-- An incident with no alert products is never left: nothing says where it came from.
-- Names are compared whole and whatever the case, as a route's are. Give both the name the alerts
-  carry and the product's name today ([the table above](#microsoft-defender-xdr-component-by-component)).
+| Incident | Result |
+| --- | --- |
+| Has the label `route:skipped` | Skipped, regardless of its products. |
+| Has the label `route:<key>` for a responder | Sent to that responder, even if every one of its products is in `skipped.products`. |
+| Has no alert products | Routed as normal. An incident is not skipped when nothing shows where it came from. |
+| Every alert product is in `skipped.products` | Skipped. |
+| At least one alert product is not in `skipped.products` | Routed as normal, across all of its products. The ticket lists every alert, including those from listed products. |
+
+Three points follow from the table:
+
+- A single alert from an unlisted product is enough to raise a ticket, whether or not that product
+  has a route. Defender XDR correlates alerts from several products into one incident, and an alert
+  that is noise on its own can be evidence next to another. An incident with a Defender for Cloud
+  Apps alert and an endpoint alert goes to `endpoint`, and its ticket lists both.
+- A product can be on a route and in `skipped.products` at the same time. Leave it on its route,
+  because the route still decides where a mixed incident goes.
+- Matching is exact and case-insensitive, as it is for routes. List both the name the alerts use and
+  the product's current name: see
+  [the table above](#microsoft-defender-xdr-component-by-component).
 
 Nothing is dropped silently. The dispatcher claims the incident and calls `skipped` as it would a
 responder, and `skipped` takes the claim and then:

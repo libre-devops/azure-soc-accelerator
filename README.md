@@ -171,6 +171,35 @@ in `dev`, the platform's resource group is `rg-ldo-uks-dev-001` and the Sentinel
 
 ![Libre DevOps - SOC Stacks Diagram](docs/diagrams/export/soc-accelerator-Stacks.svg)
 
+## Defender XDR coverage
+
+Every Microsoft Defender XDR component that raises alerts is routed to a responder. Routing matches
+the product name on the incident's alerts, so the last column shows whether Microsoft documents
+that name.
+
+| Component | Responder | Product name documented by Microsoft |
+| --- | --- | --- |
+| Microsoft Defender for Endpoint | `endpoint` | Yes |
+| Microsoft Defender for IoT | `endpoint` | Yes |
+| Microsoft Defender for Office 365 | `email` | Yes |
+| Microsoft Defender for Identity | `identity` | Yes |
+| Microsoft Entra ID Protection | `identity` | Yes |
+| Microsoft Defender for Cloud Apps | `cloud` | Yes |
+| App governance | `cloud` | No, community reports only |
+| Microsoft Defender for Cloud | `cloud` | Yes |
+| Microsoft Purview Data Loss Prevention | `purview`, confidential tickets | No, community reports only |
+| Microsoft Purview Insider Risk Management | `purview`, confidential tickets | Yes |
+| Microsoft Defender XDR's own detections | `xdr` | Yes |
+| Microsoft Sentinel analytics rules | `default` | No, observed in a deployment |
+| Microsoft Threat Intelligence, Microsoft Security Copilot detections, Defender for AI services, alerts from another vendor's product | `default` | No name published |
+
+An incident no route matches goes to the default responder, so it still gets a ticket. To stop
+raising tickets for a product, add its name to `skipped.products`: an incident is skipped only when
+every one of its products is listed. Before relying on the `purview` route, read the two Microsoft
+behaviours that can keep data loss prevention and insider risk incidents from arriving.
+[The module's README](modules/soar/README.md#microsoft-defender-xdr-component-by-component) has the
+exact product names, the source of each, and both behaviours.
+
 ## Defender unified RBAC
 
 `stacks/urbac` gives the people in the SOC their access to Microsoft Defender XDR and Microsoft
