@@ -801,4 +801,5 @@ def main(argv=None, azure=None, environ=None, desk=None, out=print, sleep=None):
 
 
 if __name__ == "__main__":
+    soc_live.show_progress()
     sys.exit(main())

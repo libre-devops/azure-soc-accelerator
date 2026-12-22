@@ -653,7 +653,8 @@ class SignedInTests(unittest.TestCase):
         return soc_live.Azure(run=lambda *arguments, **options: done)
 
     def test_the_owner_is_whoever_is_signed_in_by_id_and_by_name(self):
-        found = self.azure("66666666-6666-6666-6666-666666666666\tsam@example.com\tSam Example\n").signed_in_user()
+        # As `az ... --query "[a, b, c]" --output tsv` writes them: one value to a line.
+        found = self.azure("66666666-6666-6666-6666-666666666666\nsam@example.com\nSam Example\n").signed_in_user()
         self.assertEqual(found, PERSON)
 
     def test_a_service_principal_is_nobody_to_give_an_incident_to(self):

@@ -155,6 +155,20 @@ def main(fake, *arguments):
     return code, out.getvalue(), err.getvalue()
 
 
+class ProgressTests(unittest.TestCase):
+    def test_a_line_reaches_a_pipe_as_it_is_written(self):
+        piped = io.BytesIO()
+        stream = io.TextIOWrapper(piped, encoding="utf-8")
+        stream.write("before\n")
+        self.assertEqual(piped.getvalue(), b"", "a pipe is given nothing until the buffer fills")
+        soc_live.show_progress(stream)
+        stream.write("Raised incident 1.\n")
+        self.assertEqual(piped.getvalue(), b"before\nRaised incident 1.\n")
+
+    def test_a_stream_that_cannot_be_changed_is_left_alone(self):
+        soc_live.show_progress(io.StringIO())
+
+
 class NamesTests(unittest.TestCase):
     def test_the_names_are_the_ones_the_stacks_give(self):
         # A made-up organisation and region, and the names built from them here: `just rebrand`

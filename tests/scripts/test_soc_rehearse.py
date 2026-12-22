@@ -51,6 +51,9 @@ def rule(responder="endpoint", name=RULE_NAME, enabled=False):
             "queryFrequency": "PT5M",
             "queryPeriod": "PT2H",
             "severity": "Low",
+            # As Sentinel returns a rule: with what it sets itself, and a template name of nothing.
+            "alertRuleTemplateName": None,
+            "lastModifiedUtc": "2026-12-22T01:37:43.442522Z",
         },
     }
 
@@ -105,9 +108,16 @@ class FakeRehearsalAzure(FakeAzure):
                 if self.refuse_off and not body["properties"]["enabled"]:
                     raise soc_live.Failed(f"Could not {what}: HTTP 403. Not allowed.", status=403)
                 assert body["kind"] == "Scheduled" and body["etag"] == self.rules[name]["etag"], body
+                # Sentinel's own answer to a rule sent back as it was read, read-only property and all.
+                if "lastModifiedUtc" in body["properties"]:
+                    raise soc_live.Failed(
+                        f"Could not {what}: HTTP 400. Read-only property 'lastModifiedUtc' cannot be assigned. Path 'properties.lastModifiedUtc'",
+                        status=400,
+                    )
                 # The whole rule is sent back, or the PUT would strip it.
                 assert body["properties"]["query"] == self.rules[name]["properties"]["query"], body
-                self.rules[name]["properties"] = body["properties"]
+                assert "alertRuleTemplateName" in body["properties"], body
+                self.rules[name]["properties"] = {**body["properties"], "lastModifiedUtc": "2026-12-22T02:00:00Z"}
                 self.switches.append(body["properties"]["enabled"])
                 return copy.deepcopy(self.rules[name])
         if method == "GET" and path.endswith("/providers/Microsoft.Logic/workflows"):

@@ -111,6 +111,8 @@ TEST_DESCRIPTION = (
 # What stacks/02-content names a responder's rehearsal rule and that rule's alerts (rehearsal.tf),
 # and the limit each rule's query puts on itself (rules/rehearsal): four alerts in two hours.
 REHEARSAL_RULE = "Rehearsal: the {responder} responder"
+# What Sentinel sets on an analytics rule itself, and refuses to be sent back.
+RULE_READ_ONLY = ("lastModifiedUtc",)
 REHEARSAL_ALERT = "Rehearsal ({responder})"
 REHEARSAL_LABEL = "rehearsal"
 REHEARSAL_LIMIT = 4
@@ -187,7 +189,8 @@ class Azure:
         """Whoever the Azure CLI is signed in as, when that is a person, as the owner of an incident
         is written. Sentinel is given the name as well as the id, so the owner reads the same
         whether or not it looks the person up."""
-        found = self.cli("ad", "signed-in-user", "show", "--query", "[id, userPrincipalName, displayName]").split("\t")
+        # The CLI writes a list of three values as three lines, and a name can hold a space.
+        found = [value.strip() for value in self.cli("ad", "signed-in-user", "show", "--query", "[id, userPrincipalName, displayName]").splitlines()]
         if len(found) != 3 or not found[0]:
             raise Failed("The Azure CLI did not say who is signed in.")
         return {"objectId": found[0], "userPrincipalName": found[1], "assignedTo": found[2]}
@@ -451,12 +454,14 @@ class Sentinel:
 
     def switch_rule(self, rule, enabled, attempts=3):
         """Turns an analytics rule on or off, as it stands now: a PUT replaces the rule, so what it
-        holds is read and sent back with the one change."""
+        holds is read and sent back with the one change. What Sentinel sets itself is left out:
+        it refuses a rule that carries its own read-only properties back (HTTP 400)."""
         path = f"{self.rules_path}/{rule['name']}"
         name = (rule.get("properties") or {}).get("displayName") or rule["name"]
         for attempt in range(1, attempts + 1):
             latest = self.azure.arm("GET", path, SENTINEL_API, f"read the rule {name}")
-            body = {"kind": latest["kind"], "properties": {**latest["properties"], "enabled": enabled}}
+            kept = {key: value for key, value in latest["properties"].items() if key not in RULE_READ_ONLY}
+            body = {"kind": latest["kind"], "properties": {**kept, "enabled": enabled}}
             if latest.get("etag"):
                 body["etag"] = latest["etag"]
             try:
@@ -1198,6 +1203,17 @@ def parse(argv):
     return arguments
 
 
+def show_progress(stream=None):
+    """Has each line shown as it is written, even when the output goes to a file or through a pipe.
+
+    A run takes minutes, and Python otherwise keeps what it writes to a pipe until the run ends, so
+    whoever follows a log would see nothing until it was over.
+    """
+    stream = stream or sys.stdout
+    if hasattr(stream, "reconfigure"):
+        stream.reconfigure(line_buffering=True)
+
+
 def main(argv=None, azure=None):
     arguments = parse(sys.argv[1:] if argv is None else argv)
     sentinel = Sentinel(azure or Azure(), Estate(arguments.environment, read_brand()))
@@ -1234,4 +1250,5 @@ def main(argv=None, azure=None):
 
 
 if __name__ == "__main__":
+    show_progress()
     sys.exit(main())
