@@ -427,9 +427,26 @@ and ran without them.
 1. `just soar=jira destroy soar` (or `destroy all`) removes the Logic Apps and the ticket identity.
    After that the app accepts no caller, because the only object id it accepts no longer exists.
 2. `just soar=jira destroy prerequisites` deletes the app registration.
-3. `forge uninstall` in `apps/jira` removes the app from the site. Delete the app itself in the
-   Atlassian developer console. Neither step changes the issues, which stay, with their correlation
-   ids.
+3. Delete the web trigger's URL and uninstall the app from the site, from `apps/jira`:
+
+   ```sh
+   forge webtrigger list --site <your-site>.atlassian.net --product Jira --environment production
+   forge webtrigger delete --webtriggerId <the ID listed> \
+     --site <your-site>.atlassian.net --product Jira --environment production
+   forge uninstall --site <your-site>.atlassian.net --product Jira --environment production
+   forge install list        # should report that the app is not installed anywhere
+   ```
+
+4. Delete the app itself in the Atlassian developer console. The Forge CLI has no command for it.
+   To keep the app registered for a later deployment instead, remove its settings:
+
+   ```sh
+   for key in ENTRA_TENANT_ID ENTRA_AUDIENCE ENTRA_ALLOWED_OBJECT_IDS JIRA_ALLOWED_PROJECTS; do
+     forge variables unset "$key" --environment production
+   done
+   ```
+
+None of these steps changes the issues, which stay, with their correlation ids.
 
 ## Developing the app
 
