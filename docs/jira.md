@@ -208,12 +208,16 @@ begins "The ticket already existed for this correlation id".
 
 ## Request handling
 
+In this guide, "the Jira workflow" is the project's own workflow in Jira: the statuses an issue can
+have and the transitions between them, which a Jira administrator sets in the project's settings.
+It is not a Logic App.
+
 | Asked to | What happens in Jira |
 | --- | --- |
 | `open` | The app searches the project for issues whose `socIncident` property has the correlation id. If it finds any, it creates nothing and returns the oldest that is still open or, if none is open, the oldest. Otherwise it creates an issue with the ticket's title as the summary (one line, 255 characters at most), a description built from the ticket, the priority mapped from the severity, the labels, and the correlation id, set as an issue property in the same request. If Jira does not accept that priority, the issue is raised without one (see [Limitations](#limitations)). |
 | `note` | The note is added as a comment, regardless of the issue's status. With `carryOnIfClosed`, which `sync` sends while the incident is open, an issue that someone has closed is first handled as a `reopen` would handle it. |
-| `close` | The issue is moved with one workflow transition, then the resolution is added as a comment. An issue that is already closed is left unchanged, with no comment. If Jira does not allow the transition, the issue stays open and the response says why. |
-| `reopen` | A closed issue is moved back with one workflow transition, then the note is added as a comment. An issue that is already open is left unchanged, with no comment. If Jira does not allow the transition, the incident is continued in a new issue. |
+| `close` | The issue is moved with one transition of the Jira workflow, then the resolution is added as a comment. An issue that is already closed is left unchanged, with no comment. If Jira does not allow the transition, the issue stays open and the response says why. |
+| `reopen` | A closed issue is moved back with one transition of the Jira workflow, then the note is added as a comment. An issue that is already open is left unchanged, with no comment. If Jira does not allow the transition, the incident is continued in a new issue. |
 
 - The correlation id is stored on the issue, as the issue property `socIncident` with one value,
   `correlationId`. The app's manifest asks Jira to index it, so the app can find the issue again
@@ -222,10 +226,10 @@ begins "The ticket already existed for this correlation id".
   first and continue only if it has the request's correlation id, regardless of the issue id that
   was sent.
 - An issue counts as closed when its status is in the Done category, regardless of what the status
-  is called. To close, the app uses the first transition the workflow offers into a status in that
-  category, or the transition into `jira_close_status` when that is set. To reopen, it uses the
-  first transition into the In Progress category or, if there is none, the To Do category, or the
-  transition into `jira_reopen_status` when that is set.
+  is called. To close, the app uses the first transition the Jira workflow offers into a status in
+  that category, or the transition into `jira_close_status` when that is set. To reopen, it uses
+  the first transition into the In Progress category or, if there is none, the To Do category, or
+  the transition into `jira_reopen_status` when that is set.
 - The transition comes first and the comment second. If the workflow rejects the transition, the
   issue is not left with a comment saying it was closed.
 - A close Jira does not allow is a normal response, not a failure. The workflow may offer no
@@ -267,9 +271,9 @@ In `stacks/soar-jira`:
 | `jira_issue_type` | `Task` | The issue type, by name. |
 | `jira_priority_map` | High `High`, Medium `Medium`, Low `Low`, Informational `Lowest` | The priority, by name, for each Microsoft Sentinel severity. A severity that is not listed sets no priority, and Jira gives the issue its default. |
 | `jira_labels` | `["sentinel-incident"]` | Labels set on every issue. A Jira label cannot contain a space. |
-| `jira_close_status` | `""` | The status an issue is moved to when its incident is closed. Empty means the first transition the workflow offers into a status in the Done category. |
+| `jira_close_status` | `""` | The status an issue is moved to when its incident is closed. Empty means the first transition the Jira workflow offers into a status in the Done category. |
 | `jira_reopen_status` | `""` | The status a closed issue is moved to when its incident is reopened. Empty means the first transition into a status in the In Progress category or, if there is none, a To Do one. |
-| `jira_close_resolution` | `""` | A resolution, by name, sent with the close. Set it only for a workflow whose close transition requires one. |
+| `jira_close_resolution` | `""` | A resolution, by name, sent with the close. Set it only for a Jira workflow whose close transition requires one. |
 
 The project, issue type, priorities, labels, statuses and resolution are sent to the app with each
 request, so changing one is a Terraform change, not a new version of the app.
@@ -356,7 +360,7 @@ One failure does not reach the app:
   priority. The issue is raised with Jira's default priority or none, and the app's log records it
   (`forge logs`). To get priorities in such a project, add the Priority field to the issue type,
   or use the site's own priority names in `jira_priority_map`.
-- One transition closes an issue and one reopens it. If a workflow needs two transitions to get
+- One transition closes an issue and one reopens it. If a Jira workflow needs two transitions to get
   from the issue's current status to a closed status, the app cannot close the issue. The issue is
   held open, and the response lists the statuses the workflow offers from there.
 - An issue that Jira does not reopen is continued in a new one, as a closed ServiceNow security

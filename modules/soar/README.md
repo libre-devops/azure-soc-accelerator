@@ -1171,15 +1171,15 @@ therefore produced on the Jira deployment by applying the stack with a setting t
 | Case | Setting | Result |
 | --- | --- | --- |
 | Jira rejects the priority | `jira_priority_map` named a priority the site does not have | Jira answered 400. The issue was raised without a priority and the app logged a warning |
-| Jira rejects the close | `jira_close_resolution` set, for a workflow whose close transition has no resolution field | Jira answered 400. `sync` wrote a `held` row and one comment on the issue, and the issue stayed open. After the setting was removed, the sweep's next scheduled run retried the close and the issue closed |
-| A closed issue cannot be moved back | `jira_reopen_status` named a status the workflow does not have | The incident was continued in a new issue, for a reopened incident and for an issue closed in Jira while its incident was open. The closed issue got a comment naming the new one |
+| Jira rejects the close | `jira_close_resolution` set, for a Jira workflow whose close transition has no resolution field | Jira answered 400. `sync` wrote a `held` row and one comment on the issue, and the issue stayed open. After the setting was removed, the sweep's next scheduled run retried the close and the issue closed |
+| A closed issue cannot be moved back | `jira_reopen_status` named a status the Jira workflow does not have | The incident was continued in a new issue, for a reopened incident and for an issue closed in Jira while its incident was open. The closed issue got a comment naming the new one |
 | Named statuses | `jira_close_status` set to `Done` and `jira_reopen_status` to `To Do` | The reopen moved the issue to To Do. With the setting empty it moved to In Progress |
 
 The points below are still checked offline only, each because it needs something those deployments
 did not have:
 
-- Two parts of the Jira path: `jira_close_resolution` on a workflow whose close transition requires
-  a resolution, and `JIRA_ALLOWED_PROJECTS` rejecting a request for another project.
+- Two parts of the Jira path: `jira_close_resolution` on a Jira workflow whose close transition
+  requires a resolution, and `JIRA_ALLOWED_PROJECTS` rejecting a request for another project.
 - Microsoft's own products, which the rehearsal rules substitute for with alerts that Sentinel
   reports as its own:
   - the product names on real incidents, and therefore whether each route matches its product;

@@ -74,7 +74,7 @@ for the project.
 | `correlationId` | all | The incident's correlation id: 1 to 128 letters, digits, dots, colons, underscores and hyphens. It is stored on the issue and used to search for it. |
 | `jira.project` | all | The project key. The only required member of `jira`. |
 | `jira.issueType`, `jira.priorityMap`, `jira.labels` | `open` | The issue type (`Task` if omitted), the priority for each severity, and the labels. |
-| `jira.closeStatus`, `jira.closeResolution` | `close` | A status to close into and a resolution to send, used in place of the workflow's own. |
+| `jira.closeStatus`, `jira.closeResolution` | `close` | A status to close into and a resolution to send, used in place of the Jira workflow's own. |
 | `jira.reopenStatus` | `reopen`, and a `note` with `carryOnIfClosed` | A status to reopen into. |
 | `ticket` | `open` | The ticket, in a form that is not specific to any ticket system. The app reads only the members shown. |
 | `ticketId` | `note`, `close`, `reopen` | The issue's id or its key. |
@@ -112,7 +112,7 @@ no Priority or the site has no priority of that name. Any other rejection is ret
 
 | Member | When it is present | What it means |
 | --- | --- | --- |
-| `refused` | A `close` that Jira would not perform. | The reason, in a sentence. Either the workflow offers no transition to a closed status from the issue's current status (the sentence lists what it does offer), or Jira rejected the transition itself with a 400, a 403 or a 422 (a validator, a field the transition's screen requires, a permission, or a misconfigured workflow), in which case the sentence includes Jira's status and reason. `state` is `open`, no closing comment is added to the issue, and retrying later is safe. |
+| `refused` | A `close` that Jira would not perform. | The reason, in a sentence. Either the Jira workflow offers no transition to a closed status from the issue's current status (the sentence lists what it does offer), or Jira rejected the transition itself with a 400, a 403 or a 422 (a validator, a field the transition's screen requires, a permission, or a misconfigured workflow), in which case the sentence includes Jira's status and reason. `state` is `open`, no closing comment is added to the issue, and retrying later is safe. |
 | `reopened` | A `reopen`, or a `note` with `carryOnIfClosed`, for an issue that was closed and is now open again. | `true`. |
 | `continues` | A `reopen`, or a `note` with `carryOnIfClosed`, for a closed issue that Jira would not reopen. | The key of the closed issue. The six members then describe the issue that continues the incident, and `created` shows whether this request created it. |
 
@@ -126,7 +126,7 @@ Both a `reopen` and a `note` with `carryOnIfClosed` act on a closed issue as fol
 
 1. The issue is moved to an open status, then a comment explains why. The comment is the note,
    under a line saying the incident is still open when a note caused the reopen.
-2. If the workflow offers no transition to an open status, or Jira rejects the transition, the
+2. If the Jira workflow offers no transition to an open status, or Jira rejects the transition, the
    incident continues in a new issue. The new issue is created in the project and issue type from
    the request, copies the closed issue's summary and priority, and has the same correlation id. Its
    description links to the closed issue, gives Jira's reason for not reopening it, then repeats the

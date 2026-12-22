@@ -40,11 +40,11 @@ variable "jira" {
                         not listed sets none, and Jira gives the issue its default.
       labels            Labels put on every issue created.
       close_status      The status an issue is moved to on close. Empty takes the first transition
-                        the workflow offers into a status in the Done category.
+                        the Jira workflow offers into a status in the Done category.
       reopen_status     The status an issue is moved to on reopen. Empty takes the first transition
                         into a status in the In Progress category, or failing that a To Do one.
-      close_resolution  The resolution set on close, for a workflow whose closing transition asks
-                        for one. Empty sets none.
+      close_resolution  The resolution set on close, for a Jira workflow whose closing transition
+                        asks for one. Empty sets none.
   EOT
   type = object({
     web_trigger_url  = string

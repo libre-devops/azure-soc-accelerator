@@ -51,9 +51,9 @@ lists the product name on each product's alerts.
 
 Once the issue exists, `sync` applies later changes to it: a change of status, severity or owner, or
 an alert added to the incident. The sweep picks up any incident whose issue is missing or out of
-sync. If the workflow rejects a close, the refusal is noted on the issue once and the close is
+sync. If the Jira workflow rejects a close, the refusal is noted on the issue once and the close is
 retried later. If someone closes an issue while its incident is still open, the issue is reopened.
-Where the workflow offers no way back, the incident continues in a new issue.
+Where the Jira workflow offers no way back, the incident continues in a new issue.
 [How sync handles a change](../../modules/soar/README.md#how-sync-handles-a-change) covers
 each case:
 

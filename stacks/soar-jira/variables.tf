@@ -76,13 +76,13 @@ variable "jira_audience" {
 }
 
 variable "jira_close_resolution" {
-  description = "The resolution set on an issue when it is closed, for a workflow whose closing transition asks for one. Empty sets none."
+  description = "The resolution set on an issue when it is closed, for a Jira workflow whose closing transition asks for one. Empty sets none."
   type        = string
   default     = ""
 }
 
 variable "jira_close_status" {
-  description = "The status an issue is moved to when its incident is closed. Empty takes the first transition the issue's workflow offers into a status in the Done category."
+  description = "The status an issue is moved to when its incident is closed. Empty takes the first transition the issue's Jira workflow offers into a status in the Done category."
   type        = string
   default     = ""
 }
@@ -117,7 +117,7 @@ variable "jira_project" {
 }
 
 variable "jira_reopen_status" {
-  description = "The status an issue is moved to when its incident is opened again. Empty takes the first transition the issue's workflow offers into a status in the In Progress category, or failing that a To Do one."
+  description = "The status an issue is moved to when its incident is opened again. Empty takes the first transition the issue's Jira workflow offers into a status in the In Progress category, or failing that a To Do one."
   type        = string
   default     = ""
 }
