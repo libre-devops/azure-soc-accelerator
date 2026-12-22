@@ -198,17 +198,21 @@ entities it reads, and a query beside the others that gives those entities' colu
 warns at plan if a rule maps a column its query does not give, or counts its alerts by another
 name than the rule gives them.
 
-**Not yet proven in Azure.** The rules are planned and tested offline. A first rehearsal settles:
+**What a rehearsal has shown in Azure.** `just rehearse all` has run against a deployment whose
+workspace is in the Microsoft Defender portal. Microsoft Sentinel took every rule, with its row
+from a `datatable`, and mapped each kind of entity from it. A rule that is turned on runs at once,
+as a new rule does, and not at its next interval. The dispatcher is given the incident with the
+tag the earlier automation rule added, which Microsoft's pages do not say. An alert that joins by
+the rule's grouping starts the SOAR's rule for a changed incident, and the ticket is told of it.
+One thing is still to be seen: a rule left on reaching its limit and raising nothing more. The
+count the limit reads from `SecurityAlert` is as the rule expects.
 
-- Microsoft Sentinel accepting a rule whose row comes from a `datatable`, and mapping each kind of
-  entity from it;
-- a rule that is turned on running at once, as a new rule does, and not at its next interval;
-- the dispatcher being given the incident with the tag an earlier automation rule added: Microsoft
-  documents that a later rule's conditions see what an earlier rule changed, and says nothing of
-  what a playbook the later rule runs is given. `just rehearse` tells the two failures apart: an
-  incident never tagged, and one tagged after the dispatcher read it;
-- an alert that joins by the rule's grouping starting the SOAR's rule for a changed incident;
-- the limit counting alerts as `SecurityAlert` names them.
+Two things Microsoft Sentinel does that the rules and `just rehearse` allow for:
+
+- Its stable API versions refuse a rule with more than five entity mappings, though a rule can
+  hold ten, so a rule of seven is read and written back through a preview version, as Terraform's
+  provider writes it.
+- It refuses a rule sent back with the time it was last changed, so that is left out.
 
 ## Not in this stack
 

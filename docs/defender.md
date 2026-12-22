@@ -74,13 +74,17 @@ The SOAR stacks create their automation rules through the Microsoft Sentinel API
 rules, which run in both portals.
 
 Once one workspace in a tenant is connected to the Defender portal, new workspaces in that tenant
-are connected too. An incident created through the API then does not appear in the Defender portal,
-and does not run automation rules. A test of the whole path raises its incident from an analytics
-rule, not with an API call.
+are connected too. An incident created through the API then does not appear in the Defender portal.
+It does run automation rules: Microsoft Sentinel provides it, under its own number, and the SOAR
+raises its ticket with a link to the Azure portal. `just e2e` and most of `just suite` raise their
+incidents that way. An incident a rule or a product raises is provided by Microsoft Defender XDR,
+which gives it a number of its own and can merge it with others, so `just rehearse` raises its
+incidents from analytics rules to prove that path as well.
 
 ## Not yet proven
 
-None of this has been run against a tenant yet:
+The SOAR has run in a workspace that is in the Defender portal, with both roles granted. Two
+points are still not settled:
 
 - whether Logic App Contributor alone clears the Defender portal's missing permissions warning, on
   a resource group of Consumption Logic Apps;

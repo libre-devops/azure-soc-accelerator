@@ -120,6 +120,10 @@ after the ticket is open; entities in particular arrive late. Two things carry t
   reads one window of time for each offset, as long as the timer's interval; the windows of one run
   follow on from the last run's, so a ticket is sent through once for each offset (two offsets
   closer together than the interval can fall in one run, which sends it through once for both).
+  The windows are set half an interval back from each run, so that a run starting a little early
+  or late reads the same ones: a look comes between half an interval and an interval and a half
+  after its offset, which with the defaults puts the first between 7.5 and 12.5 minutes after the
+  ticket opened.
   Watch writes no row, never touches the ledger and decides nothing: the dispatcher and `sync` runs
   it starts record what they did.
 
@@ -810,8 +814,9 @@ What to expect once a workspace is onboarded to the Defender portal:
   one incident rewrites its one failure comment, so the Defender portal may show the first.
 - An incident created by hand or through the API in the Azure portal does not appear in the
   Defender portal.
-- Incidents reach ticketing integrations without their description. When one has none, the ticket's
-  summary lists the incident's first five alerts instead.
+- Microsoft says incidents reach ticketing integrations without their description. An incident a
+  scheduled rule raised arrived with its alert's. When one has none, the ticket's summary lists
+  the incident's first five alerts instead.
 - When Defender merges an incident into another, it closes the merged one and tags it Redirected.
   `sync` closes that incident's ticket as merged, not as resolved: the work goes on under the other
   incident and its ticket.
@@ -956,71 +961,37 @@ just test-app    # the Jira app's own tests
 
 ## Not yet proven in Azure
 
-Everything above is checked offline. These are the points only a deployment settles, and the first
-one is where each will be confirmed or corrected:
+`just suite` and the rehearsals have run against a deployment: Consumption Logic Apps, ServiceNow,
+and a workspace in the Microsoft Defender portal. What each scenario proves is listed with it in
+the [root README](../../README.md#proving-it-works). These points are still checked offline only,
+each because it needs something that deployment did not have:
 
-- the ledger claim through the Table storage REST API with a managed identity, let in by the
-  firewall's resource instance rule naming the Logic App, called from the same region;
+- everything about Jira: the sign-in, the Forge app checking a managed identity's token, the issue
+  fields, workflow transitions and search, and a closed issue being carried on;
+- Microsoft's own products, which the rehearsal rules stand in for with alerts Sentinel says are
+  its own: the product names real incidents carry, and so whether each route catches its product;
+  a data loss prevention or insider risk alert joining an incident that has an ordinary ticket,
+  the product name it carries then, and its detail staying off that ticket; a data loss prevention
+  alert being named after the policy and rule that matched, and an insider risk alert's
+  description holding its indicators; a Microsoft Purview alert's time, link and description
+  arriving with it;
+- an entity that arrives on its own being named on the ticket by a run watch started. Watch
+  starting its runs, and `sync` naming an alert that arrived late, are proven;
 - the Defender portal accepting Logic App Contributor alone for UnifiedActions on Consumption Logic
   Apps, and where its calls to a playbook come from;
-- the correlation id as the client tracking id of a run started by the Sentinel trigger;
-- the sweep asking Sentinel to run the dispatcher as a managed identity;
-- watch doing the same, and the run it starts carrying the incident with the alerts and entities
-  that have arrived since the ticket opened;
-- the automation rule for a changed incident, one condition that is any of four, firing on each
-  of them and once for a change that is two: status and severity as `PropertyChanged` to any of
-  their values, an alert added as `PropertyArrayChanged` on `Alerts` (when Microsoft Defender
-  correlates a new alert into an incident), and the owner as `PropertyChanged` on `IncidentOwner`
-  naming no values. The owner condition is written from the API's published definition, which
-  lists the property and requires no values, and is the least certain of the four;
-- `sync`'s lease on the ledger row: two runs started together for one incident, one waiting for
-  the other, and a lease left by a failed run being taken once it runs out;
-- a close ServiceNow holds (a security incident with an open response task) ending as a `held`
-  row and one note, and going through on a later sweep once the task is closed;
-- a ticket closed by hand while its incident is open being carried on at the incident's next
-  change, in ServiceNow (a new ticket that continues the closed one) and in Jira;
-- the last row `SecurityIncident` keeps for a deleted incident carrying its title, number and
-  severity, which the sweep hands to `sync`, and the workspace id Terraform gives matching, letter
-  for letter, the one Microsoft Sentinel sends with an incident, since it is the ledger's
-  partition key and the sweep is the one caller that takes it from Terraform;
-- a data loss prevention or insider risk alert joining an incident that has an ordinary ticket,
-  with the product name it carries then, and its detail staying off that ticket;
-- the `Confidential` column reaching the table as true or false, and never as text or as nothing,
-  through the data collection rule from each of the four Logic Apps that write rows, and a table
-  and a rule that already exist taking the new column in place;
-- `ingestion_time()` on `SocIncidents_CL` rows, which watch's windows are timed by, and how long
-  those rows take to arrive;
-- the keys `sync` and the responders give alerts and entities staying the same from one payload to
-  the next: each alert's `systemAlertId`, and the properties that identify each kind of entity;
+- the automation rule for a changed incident running once for a change that is two of its four
+  conditions at the same time;
+- a lease `sync` left on a ledger row when its run failed being taken once it runs out;
 - the failure comment being replaced, not repeated, when a run fails twice;
-- the Defender incident number and link arriving in the trigger's payload;
-- the trigger's payload, and not only the `SecurityIncident` table, coming without the description
-  once the workspace is in the Defender portal;
-- a merged incident's close reaching `sync` with the Redirected tag on it;
-- the ServiceNow sign-in and field values, against a real instance;
-- the Jira sign-in, the Forge app checking a managed identity's token, and the issue fields,
-  workflow transitions and search, against a real site;
-- the ticket identity's regional isolation and assignment restriction on a Logic App, and Azure
-  refusing it on another kind of resource;
-- intake's trigger telling a ticket request from an alert (its schema's `anyOf`), and refusing a
-  request that is neither (Azure's validation accepts the schema; the refusal itself is untested);
-- an action group's call reaching intake in the common alert schema, with the alert rule's
-  `destination` custom property in it;
-- an alert from a rule split by a column carrying the column's value in
-  `data.alertContext.condition.allOf[0].dimensions`, as Microsoft's common alert schema documents
-  for a log search alert, when it fires and when it resolves, and each value having an alert id of
-  its own;
-- the portal link intake builds for an alert that gives no link of its own;
-- the alert product names real incidents carry, and so whether each route catches its product (the
-  names `purview` and `xdr` list as likely above);
-- the Defender incident's link arriving in `additionalData`, where Microsoft documents it, and each
-  alert's time, link and description arriving with the alert in the trigger's payload, for
-  Microsoft Purview's alerts in particular;
-- a data loss prevention alert being named after the policy and rule that matched, which the
-  "Policies and rules matched" section takes it to be, and an insider risk alert's description
-  holding its indicators;
+- a table and a data collection rule that already exist taking the `Confidential` column in place;
 - the trigger's payload holding every alert of an incident with very many;
-- the destination a ticket was raised in, written to the ledger and read back by `sync`;
+- a ticket raised in a destination, with the destination written to the ledger and read back by
+  `sync`, and an alert naming one in its rule's `destination` custom property;
+- an alert from a rule split by a column resolving, and two of its values firing at once with an
+  alert id each. One value firing is proven: "A Logic App run failed" reached intake with the
+  Logic App's name in `data.alertContext.condition.allOf[0].dimensions` and an alert id of its own,
+  and its ticket names the Logic App;
+- Azure refusing the ticket identity on a kind of resource other than a Logic App;
 - a restricted assignment group or Jira project keeping `purview`'s tickets from everyone else,
   which is the ticket system's access rules, not the module, to prove.
 

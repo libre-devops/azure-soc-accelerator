@@ -119,8 +119,8 @@ instead, follow [docs/jira.md](docs/jira.md), and name it before each recipe, as
    missing or out of step through `dispatcher` again, so an incident a run failed on is not lost,
    and a close the ticket system held is asked for again. It tells the ticket of an incident
    someone deleted, which nothing else can.
-7. Another timer, `watch`, sends each new ticket's incident through `dispatcher` again 5, 15, 35
-   and 75 minutes after the ticket opened, so `sync` names on the ticket the alerts and entities
+7. Another timer, `watch`, sends each new ticket's incident through `dispatcher` again about 5, 15,
+   35 and 75 minutes after the ticket opened, so `sync` names on the ticket the alerts and entities
    Microsoft Sentinel added after it opened.
 8. Tickets that are not for an incident come in through `intake`: an Azure Monitor alert, from an
    action group, or a request from any other caller, raised where a named destination says (another
@@ -466,8 +466,8 @@ closed again, the deleted incident's and the alert's by hand when the suite has 
 suite needs Microsoft Sentinel Contributor on the workspace and Logic App Contributor on the SOAR's
 resource group, and for `alert` Monitoring Contributor on the platform's. `request` reads the signed
 address of intake's trigger, which Logic App Contributor allows, holds it in memory and never
-prints it. No scenario has run
-against a deployment yet: the first run is the proof of the suite as much as of the SOAR.
+prints it. The suite has run against a deployment that raises its tickets in ServiceNow; with Jira
+it has run only against a stand-in.
 
 `scripts/soc_live.py` is the script behind the incident, alert and rehearsal recipes, and
 `scripts/soc_suite.py` the one behind `just suite`; `--help` lists everything each takes.
