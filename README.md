@@ -583,9 +583,9 @@ SOAR's resource group. `alert` also needs Monitoring Contributor on the platform
 `request` reads the signed URL of intake's trigger, which Logic App Contributor permits, keeps it
 in memory and does not print it.
 
-The suite has run against a deployment that raises its tickets in ServiceNow. With Jira it has run
-only against a mock. Its newest scenario, `skipped`, has run only against a mock, with either
-ticket system.
+The suite has run against two deployments, one that raises its tickets in ServiceNow and one in
+Jira. On Jira, `held-close` is not run, because nothing the suite can add to an issue makes Jira
+reject a close. `skipped` has run against the Jira deployment only.
 
 `scripts/soc_live.py` implements the incident, alert and rehearsal recipes, and
 `scripts/soc_suite.py` implements `just suite`. Run either with `--help` for the full list of

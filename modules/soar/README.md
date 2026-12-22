@@ -1161,14 +1161,22 @@ just test-app    # the Jira app's own tests
 
 ## Not yet tested in Azure
 
-`just suite` and the rehearsals have run against a deployment with Consumption Logic Apps,
-ServiceNow, and a workspace in the Microsoft Defender portal. The
+`just suite` and the rehearsals have run against two deployments, one with ServiceNow and one with
+Jira. Both had Consumption Logic Apps and a workspace in the Microsoft Defender portal. The
 [root README](../../README.md#testing-a-deployment) lists what each scenario tests. The points below are
-still checked offline only, each because it needs something that deployment did not have:
+still checked offline only, each because it needs something those deployments did not have:
 
-- Everything about Jira, with one exception: Azure's own check accepts the Jira ticket Logic App's
-  definition. The sign-in, the Forge app checking a managed identity's token, the issue fields,
-  workflow transitions and search, and the continuation of a closed issue have run offline only.
+- Four parts of the Jira path. The rest has run against the Jira deployment: the sign-in, the Forge
+  app checking a managed identity's token, the issue fields, the search by correlation id, and
+  closing and reopening an issue.
+  - A close that Jira rejects, which `sync` holds and the sweep retries. Nothing the suite can add
+    to an issue makes Jira reject a close.
+  - A closed issue continued in a new issue. The test project's workflow allows a closed issue to
+    be moved back, so every reopen moved the same issue back.
+  - An issue raised without a priority after Jira rejects the priority. The test project accepted
+    every priority.
+  - `jira_close_status`, `jira_reopen_status` and `jira_close_resolution`, which were left unset,
+    and `JIRA_ALLOWED_PROJECTS` rejecting a request for another project.
 - Microsoft's own products, which the rehearsal rules substitute for with alerts that Sentinel
   reports as its own:
   - the product names on real incidents, and therefore whether each route matches its product;
@@ -1179,10 +1187,14 @@ still checked offline only, each because it needs something that deployment did 
   - a Microsoft Purview alert's time, link and description arriving with it.
 - An insider risk incident shared by Defender XDR arriving with no alerts, as Microsoft says it
   does, and so going to the default responder and not to `purview`.
-- All of `skipped`: an incident being skipped, its comment and its row, a second run leaving it
-  unchanged, and its ticket being raised once it needs one. `just suite --only skipped` is written
-  to test this with an incident labelled `route:skipped`. An incident skipped because of its
-  products, and one that gains an alert from a ticketed product, need alerts from those products.
+- Two cases of `skipped`, which need alerts from two different products: an incident with alerts
+  from a skipped product and from another, and a skipped incident that gains an alert from a
+  ticketed product. The other cases have run against the Jira deployment. An incident was skipped
+  by its `route:skipped` label and got its ticket once the label was removed. Another was skipped
+  because its only alerts came from a listed product, matched case-insensitively, and stayed
+  skipped when a second alert from that product joined it. A `route:` label for a responder took
+  precedence over the product list, and the alert for incidents with no ticket ignored the skipped
+  incident.
 - An entity that arrives on its own being listed on the ticket by a run that watch started. Watch
   starting its runs, and `sync` listing an alert that arrived late, have been verified against the
   deployment.
