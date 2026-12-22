@@ -391,6 +391,37 @@ One failure does not reach the app:
   environments, so a test site does not trust production's identity.
 - The web trigger's URL is not a credential, but there is still no reason to publish it.
 
+## Cost
+
+Forge bills each app for its usage above a free monthly allowance. The figures below are from
+Atlassian's
+[Forge platform pricing](https://developer.atlassian.com/platform/forge/forge-platform-pricing/)
+page as it read in November 2026, in US dollars. Check the page for the current figures.
+
+| Billed item | Free each month | Price above that | Used by this app |
+| --- | --- | --- | --- |
+| Function run time | 200,000 GB-seconds | $0.000025 per GB-second | Yes. A function runs with 0.5 GB of memory, so one second of run time is 0.5 GB-seconds |
+| Log writes | 1 GB | $1.005 per GB | Yes. The app writes one line for each request |
+| Key-Value Store, SQL, Object Store, containers and LLM | Varies | Varies | No. The app stores nothing |
+
+Run time is billed and the number of calls is not. Each app has its own allowance, and a private
+app is priced the same as a Marketplace app.
+
+One test deployment made 109 ticket requests for 40 tickets (incidents, alerts and intake requests).
+The `ticket-jira` runs that made them took 371 seconds in total. That time includes the token
+request and the network, so the app used at most 186 GB-seconds. On those figures:
+
+| Measure | Estimate |
+| --- | --- |
+| Requests for each ticket | About 2.7: one to open, one to close, and one for each change that is noted |
+| Run time for each ticket | At most 5 GB-seconds |
+| Tickets a month inside the free allowance | About 40,000 |
+| Cost of each ticket above the allowance | About $0.0001 |
+
+Atlassian's pricing page says a Developer Space needs billing details to continue using Forge,
+including for an app that stays inside the allowance. The app in the test deployment was deployed
+and ran without them.
+
 ## Teardown
 
 1. `just soar=jira destroy soar` (or `destroy all`) removes the Logic Apps and the ticket identity.
