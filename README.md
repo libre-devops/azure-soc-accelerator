@@ -178,7 +178,8 @@ Sentinel through unified RBAC, from a role model kept in the repository: twenty 
 (reader, three analyst tiers, lead, engineers, administrators, auditor), each assigned to one
 Microsoft Entra ID security group over the data sources it names, never every data source. A
 Python tool checks the model against twelve rules (separation of duties among them) and writes it
-out as a table for review.
+out as tables for review. [The stack's README](stacks/urbac/README.md#the-role-model) has the one to
+read first: each role, the permissions it holds, and what it is used for.
 
 It stands apart from the estate: one deployment per tenant, applied by `urbac.yml` as a managed
 identity of its own, and nothing is deployed until roles are named. A role is refused until the
@@ -308,7 +309,7 @@ just check     # every stack and module formatted, initialised without its backe
 | `just servicenow-teardown` | Deactivates the users setup made for ticket identities that are gone, which each destroy leaves behind; `--delete` deletes them, `--dry-run` changes nothing |
 | `just plan`, `just apply`, `just destroy` | Plans, applies or destroys a stack, or all of them in order, or what a SOAR needs before its first apply (`prerequisites`): see below |
 | `just urbac-lint`, `just urbac-test` | Checks the unified RBAC role model and catalogue against the twelve rules and each other, after ruff over the tool; runs the tool's tests |
-| `just urbac-matrix` | Writes the role model out as tables in `stacks/urbac/docs/role-matrix.md`; `--xlsx <file>` also writes a workbook for review |
+| `just urbac-matrix` | Writes the role model out as tables in `stacks/urbac/docs/role-matrix.md`, and the table of each role's permissions and what it is used for in the stack's README; `--xlsx <file>` also writes a workbook for review |
 | `just urbac-diff`, `just urbac-discover` | Read the tenant's unified RBAC roles through Microsoft Graph and change nothing: compare them with the model, or propose catalogue entries from roles made by hand for discovery |
 | `just e2e` | Proves a deployed SOAR end to end with a test incident: see [Proving it works](#proving-it-works) |
 | `just incident-raise`, `just incident-close <number>` | Raises a test incident, or closes an incident, and waits for its ticket to open or close |

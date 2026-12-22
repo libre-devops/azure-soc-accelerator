@@ -21,6 +21,7 @@ import yaml
 MODEL_FILE = "role-model.yaml"
 CATALOGUE_FILE = "permission-catalogue.yaml"
 MATRIX_FILE = "docs/role-matrix.md"
+README_FILE = "README.md"
 
 # How far inheritance and data source sets may nest. Terraform cannot recurse, so the stack resolves
 # to this depth and refuses anything deeper; the tool holds the model to the same limit.
@@ -73,6 +74,8 @@ class InheritanceError(Exception):
 class Role:
     name: str
     description: Any
+    # Who holds the role and why, for the people reading the model. The tenant never sees it.
+    used_for: Any
     data_sources: list[str]
     access_tier: Any
     inherits: str | None
@@ -124,6 +127,7 @@ class Model:
             roles[str(name)] = Role(
                 name=str(name),
                 description=body.get("description"),
+                used_for=body.get("used_for"),
                 data_sources=_strings(body.get("data_sources")),
                 access_tier=body.get("access_tier"),
                 inherits=None if inherits is None else str(inherits),

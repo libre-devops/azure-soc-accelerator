@@ -13,7 +13,7 @@ import pytest
 import yaml
 
 from urbac_model.cli import main
-from urbac_model.model import CATALOGUE_FILE, MATRIX_FILE, MODEL_FILE, Catalogue
+from urbac_model.model import CATALOGUE_FILE, MATRIX_FILE, MODEL_FILE, README_FILE, Catalogue
 
 from .conftest import STACK, FakeTransport
 
@@ -77,6 +77,25 @@ def test_matrix_writes_the_markdown_and_the_workbook_only_when_asked(stack: Path
     assert list(stack.rglob("*.xlsx")) == []
     assert run(stack, "matrix", "--xlsx", str(stack / "matrix.xlsx"))[0] == 0
     assert (stack / "matrix.xlsx").is_file()
+
+
+def test_matrix_brings_the_readme_role_table_up_to_date(stack: Path) -> None:
+    code, out, _ = run(stack, "matrix")
+    assert code == 0
+    assert "no role table written" in out, "the copy has no README, and that is said, not an error"
+    shutil.copy2(STACK / README_FILE, stack / README_FILE)
+    model = yaml.safe_load((stack / MODEL_FILE).read_text(encoding="utf-8"))
+    model["roles"]["XDR-SOC-Reader"]["used_for"] = "People who only look."
+    (stack / MODEL_FILE).write_text(yaml.safe_dump(model, sort_keys=False), encoding="utf-8")
+    code, out, _ = run(stack, "matrix")
+    assert code == 0
+    assert "wrote the role table" in out
+    readme = (stack / README_FILE).read_text(encoding="utf-8")
+    assert "| People who only look. |" in readme
+    shipped = (STACK / README_FILE).read_text(encoding="utf-8")
+    assert readme.split("<!-- role-table:start")[0] == shipped.split("<!-- role-table:start")[0]
+    assert readme.split("<!-- role-table:end -->")[1] == shipped.split("<!-- role-table:end -->")[1]
+    assert "People who only look." in (stack / MATRIX_FILE).read_text(encoding="utf-8")
 
 
 def graph(definitions: list[dict[str, Any]], assignments: list[dict[str, Any]]) -> FakeTransport:

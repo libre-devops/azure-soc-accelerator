@@ -156,6 +156,29 @@ def test_a_misspelt_role_field_is_refused(model_data: dict[str, Any], catalogue_
     assert "structure" in failing_checks(model_data, catalogue_data)
 
 
+def test_every_shipped_role_says_what_it_is_used_for(model: Model) -> None:
+    for role in model.roles.values():
+        assert isinstance(role.used_for, str), role.name
+        assert role.used_for.strip(), role.name
+        assert role.used_for != role.description, f"{role.name}: used_for says who and why, not what the description says"
+
+
+@pytest.mark.parametrize("used_for", [None, "", 7, ["a", "list"]], ids=["absent", "empty", "a number", "a list"])
+def test_a_role_that_does_not_say_what_it_is_used_for_is_refused(
+    model_data: dict[str, Any], catalogue_data: dict[str, Any], used_for: Any
+) -> None:
+    assert "structure" not in failing_checks(model_data, catalogue_data)
+    role = model_data["roles"]["XDR-SOC-Lead"]
+    if used_for is None:
+        del role["used_for"]
+    else:
+        role["used_for"] = used_for
+    found = [f for f in lint(Model.from_dict(model_data), Catalogue.from_dict(catalogue_data)).failures if f.check == "structure"]
+    assert len(found) == 1
+    assert "XDR-SOC-Lead" in str(found[0])
+    assert "used_for" in str(found[0])
+
+
 def test_the_committed_catalogue_is_what_the_tool_writes(catalogue: Catalogue) -> None:
     assert (STACK / CATALOGUE_FILE).read_text(encoding="utf-8") == catalogue.dump()
 

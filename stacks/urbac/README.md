@@ -47,9 +47,9 @@ Today the catalogue confirms nothing, so every role is refused: see [The permiss
 
 | Path | What it is |
 | --- | --- |
-| `role-model.yaml` | The roles, their permission keys, what each inherits, its data sources and its access tier. The source of truth. |
+| `role-model.yaml` | The roles: what each is used for, its permission keys, what it inherits, its data sources and its access tier. The source of truth. |
 | `permission-catalogue.yaml` | The Microsoft Graph strings behind each permission key, and the identifiers behind each data source and Sentinel workspace, each marked confirmed or not. |
-| `docs/role-matrix.md` | The model as tables: roles as rows, permissions as columns. Written by `just matrix`, never by hand, and a test fails when it is out of date. |
+| `docs/role-matrix.md` | The model as tables: each role's permissions and what it is used for, then roles as rows and permissions as columns. Written by `just matrix`, never by hand, and a test fails when it is out of date. |
 | `docs/diagrams/` | The stack's [diagrams](#diagrams), as a draw.io file and each page exported as an SVG. |
 | `*.tf` | The stack. It reads the two YAML files and calls the [xdr-urbac-role-assignment module](https://registry.terraform.io/modules/libre-devops/xdr-urbac-role-assignment/msgraph/latest), and the [group module](https://registry.terraform.io/modules/libre-devops/group/azuread/latest) when it creates groups. |
 | `tests/` | `terraform test` with both providers mocked. The catalogues and models in `tests/fixtures/` are made up: their action strings (`microsoft.xdr/test/...`) and identifiers are stand-ins, never read from a tenant. |
@@ -62,8 +62,47 @@ Today the catalogue confirms nothing, so every role is refused: see [The permiss
 Twenty roles, named `XDR-<function>-<level>`, are given for what people do (triage, investigate,
 engineer, administer) rather than for which product they touch: an analyst has one role over every
 workload, not five product roles. Administering a product's own settings is the exception, through
-one `XDR-Workload-Admin-<workload>` role per workload, scoped to that workload alone. The tables in
-[docs/role-matrix.md](docs/role-matrix.md) show every role and every permission.
+one `XDR-Workload-Admin-<workload>` role per workload, scoped to that workload alone.
+
+Each role, the permissions it holds and what it is used for. `just matrix` writes this table from
+`role-model.yaml`, and a test fails when the two differ, so it is never edited by hand:
+
+<!-- role-table:start (written by `just matrix` from role-model.yaml; do not edit by hand) -->
+| Role | Permissions | Used for |
+| --- | --- | --- |
+| `XDR-SOC-Reader` | `security_data_basics:read`, `automation_rules:read`, `playbooks:read` | Stakeholders, and people shadowing the SOC, who need to see incidents, alerts and hunting and change nothing. |
+| `XDR-SOC-Analyst-T1` | `security_data_basics:read`, `alerts:manage`, `response:manage`, `email_metadata:read`, `execute_query_actions:manage`, `execute_soft_actions:manage`, `automation_rules:read`, `playbooks:read` | First-line analysts on shift, for triage: classifying, assigning and closing incidents, and first containment. |
+| `XDR-SOC-Analyst-T2` | `basic_live_response:manage`, `file_collection:manage`, `email_quarantine:manage`, `email_advanced_actions:manage`, `email_content_alert_linked:read`, `execute_hard_actions:manage`<br>Inherited from `XDR-SOC-Analyst-T1`: `security_data_basics:read`, `alerts:manage`, `response:manage`, `email_metadata:read`, `execute_query_actions:manage`, `execute_soft_actions:manage`, `automation_rules:read`, `playbooks:read` | Second-line analysts investigating an incident: live response, collecting files, email actions and hard containment. |
+| `XDR-SOC-Analyst-T3` | `advanced_live_response:manage`, `approve_soft_actions:manage`, `analytics_jobs_schedule:read`<br>Inherited from `XDR-SOC-Analyst-T2`: `security_data_basics:read`, `alerts:manage`, `response:manage`, `email_metadata:read`, `execute_query_actions:manage`, `execute_soft_actions:manage`, `automation_rules:read`, `playbooks:read`, `basic_live_response:manage`, `file_collection:manage`, `email_quarantine:manage`, `email_advanced_actions:manage`, `email_content_alert_linked:read`, `execute_hard_actions:manage` | Incident leads and threat hunters: scripts on devices through advanced live response, and approving soft actions. |
+| `XDR-SOC-Lead` | `security_data_basics:read`, `approve_hard_actions:manage`, `automation_rules:read`, `playbooks:read` | SOC and shift leads approving the soft and hard actions analysts raise, so nobody approves an action they carry out. |
+| `XDR-Detection-Engineer` | `security_data_basics:read`, `email_metadata:read`, `detection_tuning:manage`, `analytics_jobs_schedule:manage`, `automation_rules:read` | Detection engineers writing and tuning custom detections, alert tuning, indicators of compromise and Sentinel analytics rules. |
+| `XDR-Automation-Engineer` | `security_data_basics:read`, `automation_rules:manage`, `playbooks:manage`, `integrations:manage`, `execute_query_actions:manage`, `execute_soft_actions:manage` | Engineers who build and run automation rules, playbooks and integrations, test runs included. |
+| `XDR-Platform-Engineer` | `security_data_basics:read`, `authorization:read`, `core_security_settings:read`, `system_settings:read`, `data:manage`, `analytics_jobs_schedule:manage`, `automation_rules:read`, `playbooks:read`, `integrations:read` | Platform engineers looking after the Sentinel data lake: tables, retention, tiering and jobs, with settings read-only. |
+| `XDR-Platform-Admin` | `core_security_settings:manage`, `system_settings:manage`<br>Inherited from `XDR-Platform-Engineer`: `security_data_basics:read`, `authorization:read`, `core_security_settings:read`, `system_settings:read`, `data:manage`, `analytics_jobs_schedule:manage`, `automation_rules:read`, `playbooks:read`, `integrations:read` | Platform owners changing core and system settings across Defender XDR. It cannot give anyone access. |
+| `XDR-Workload-Admin-Endpoint` | `security_data_basics:read`, `core_security_settings:manage`, `system_settings:read` | The team that administers Defender for Endpoint, for that product's settings and no other's. |
+| `XDR-Workload-Admin-Identity` | `security_data_basics:read`, `core_security_settings:manage`, `system_settings:read` | The team that administers Defender for Identity, for that product's settings and no other's. |
+| `XDR-Workload-Admin-Email` | `security_data_basics:read`, `core_security_settings:manage`, `system_settings:read` | The team that administers Defender for Office 365, for that product's settings and no other's. |
+| `XDR-Workload-Admin-CloudApps` | `security_data_basics:read`, `core_security_settings:manage`, `system_settings:read` | The team that administers Defender for Cloud Apps, for that product's settings and no other's. |
+| `XDR-Posture-Reader` | `vulnerability_management:read`, `exposure_management:read` | Infrastructure and service owners who need to see the vulnerabilities and exposure of what they run. |
+| `XDR-Posture-Remediator` | `remediation_handling:manage`<br>Inherited from `XDR-Posture-Reader`: `vulnerability_management:read`, `exposure_management:read` | Service owners' teams raising and tracking the remediation work for those vulnerabilities. |
+| `XDR-Posture-Manager` | `exception_handling:manage`, `application_handling:manage`, `security_baseline_assessment:manage`, `exposure_management:manage`<br>Inherited from `XDR-Posture-Remediator`: `vulnerability_management:read`, `exposure_management:read`, `remediation_handling:manage` | Vulnerability management leads: exceptions, blocking applications, security baselines and exposure management. |
+| `XDR-AppSec-Scanner` | `run_scan:manage`, `upload_results:manage`, `scan_results:read`, `scan_results:manage` | Application security engineers running AI code scans and managing their results. |
+| `XDR-Email-Content-Investigator` | `security_data_basics:read`, `email_metadata:read`, `email_content:read`, `email_content_quarantine:read` | A named investigator reading email content and attachments for one authorised investigation. No other role may read mail. |
+| `XDR-Access-Admin` | `authorization:read`, `authorization:manage` | The access or identity team changing unified RBAC roles and device groups. It can do nothing else. |
+| `XDR-Auditor` | `security_data_basics:read`, `authorization:read`, `core_security_settings:read`, `system_settings:read`, `vulnerability_management:read`, `exposure_management:read`, `automation_rules:read`, `playbooks:read`, `integrations:read`, `analytics_jobs_schedule:read`, `scan_results:read` | Internal and external auditors, for the length of an audit: read-only across data, settings, roles and automation. |
+<!-- role-table:end -->
+
+No role here is for break glass, and none holds everything. Global Administrator and Security
+Administrator pass over unified RBAC, so break glass is those Microsoft Entra ID accounts, kept
+outside this model: see [What stays outside](#what-stays-outside). Within it, the role that manages
+access, `XDR-Access-Admin`, manages nothing else, and no other role can give anyone access.
+
+[docs/role-matrix.md](docs/role-matrix.md) has the same table, then each role's tier and data
+sources, and every role against every permission.
+
+**Used for.** Each role says, in `used_for`, who holds it and why. It is written for the people
+reading the model and is in the table above; the tenant never sees it. A role's `description` is what
+its role definition carries in the tenant.
 
 **Permission keys.** A role lists keys such as `alerts:manage`, which `permission_catalogue` at the
 top of the model groups as the Defender portal does. A key says what is meant; the catalogue says
@@ -179,9 +218,9 @@ Do it in a lab or non-production tenant first. In order, with each step's number
     matches Microsoft's mapping of the Sentinel Responder role exactly.
 12. Once inheritance is worked out, no role lists a permission twice.
 
-The tool also checks the model's shape (versions, unknown fields, duplicate keys), that inheritance
-and data source sets resolve, and that the catalogue matches the model key for key, with each
-confirmed entry carrying a value and a date.
+The tool also checks the model's shape (versions, unknown fields, duplicate keys, a `used_for` on
+every role), that inheritance and data source sets resolve, and that the catalogue matches the model
+key for key, with each confirmed entry carrying a value and a date.
 
 ## What stays outside
 
@@ -235,7 +274,7 @@ The checks, from this folder (the repository's justfile runs the same as `just u
 ```sh
 just lint       # ruff, then the twelve rules and the catalogue
 just test       # the tool's tests
-just matrix     # write docs/role-matrix.md after changing the model
+just matrix     # write docs/role-matrix.md and this README's role table after changing the model
 just resolve    # every role worked out, as JSON
 ```
 

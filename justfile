@@ -232,7 +232,7 @@ urbac-lint:
 urbac-test:
     {{ urbac }} test
 
-# Write stacks/urbac/docs/role-matrix.md from the role model. --xlsx <file> also writes a workbook, relative to stacks/urbac, never committed.
+# Write stacks/urbac/docs/role-matrix.md and the role table in the stack's README from the role model. --xlsx <file> also writes a workbook, relative to stacks/urbac, never committed.
 [group('unified rbac')]
 [positional-arguments]
 urbac-matrix *args:

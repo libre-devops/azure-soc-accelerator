@@ -2,7 +2,8 @@
 
     urbac-model lint                 the model's rules; exit 1 when one fails
     urbac-model resolve              every role with inheritance and data source sets worked out, as JSON
-    urbac-model matrix [--xlsx F]    the review table, to docs/role-matrix.md (and a workbook when asked)
+    urbac-model matrix [--xlsx F]    the review tables, to docs/role-matrix.md and the README's role table
+                                     (and a workbook when asked)
     urbac-model diff [--roles R]     the tenant against the model: exit 0 same, 1 drift, 2 not compared
     urbac-model discover [--write]   proposals for the catalogue from the tenant's urbac-discover roles
 
@@ -26,8 +27,8 @@ from typing import TextIO
 from . import diff as diff_module
 from . import discover as discover_module
 from .graph import GraphClient, GraphError, Transport, get_token
-from .matrix import write_markdown, write_xlsx
-from .model import CATALOGUE_FILE, MATRIX_FILE, MODEL_FILE, Catalogue, InheritanceError, Model, ModelError, find_stack_dir
+from .matrix import write_markdown, write_readme, write_xlsx
+from .model import CATALOGUE_FILE, MATRIX_FILE, MODEL_FILE, README_FILE, Catalogue, InheritanceError, Model, ModelError, find_stack_dir
 from .rules import lint
 
 
@@ -48,8 +49,11 @@ def build_parser() -> argparse.ArgumentParser:
     commands.add_parser("lint", help="check the model and the catalogue against the rules; exit 1 when one fails")
     commands.add_parser("resolve", help="print every role with inheritance and data source sets worked out, as JSON")
 
-    matrix = commands.add_parser("matrix", help="write the review table: roles as rows, permissions as columns")
+    matrix = commands.add_parser(
+        "matrix", help="write the review tables: each role's permissions and what it is used for, then roles against permissions"
+    )
     matrix.add_argument("--markdown", type=Path, help=f"where the Markdown goes (default: <stack>/{MATRIX_FILE})")
+    matrix.add_argument("--readme", type=Path, help=f"the README whose role table is kept current (default: <stack>/{README_FILE})")
     matrix.add_argument("--xlsx", type=Path, help="also write the table as a workbook here (never committed)")
 
     diff = commands.add_parser("diff", help="compare the tenant's roles and assignments with the model, reading only")
@@ -141,6 +145,11 @@ def main(
         markdown = args.markdown or stack / MATRIX_FILE
         write_markdown(model, markdown)
         say(f"matrix: wrote {markdown}")
+        readme = args.readme or stack / README_FILE
+        if write_readme(model, readme):
+            say(f"matrix: wrote the role table in {readme}")
+        else:
+            say(f"matrix: no role table written to {readme}: the file, or its two role-table marker lines, is missing")
         if args.xlsx:
             write_xlsx(model, args.xlsx)
             say(f"matrix: wrote {args.xlsx}")

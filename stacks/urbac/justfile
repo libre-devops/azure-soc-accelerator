@@ -27,7 +27,7 @@ fmt: _sync
     uv run --project tool --locked ruff check --fix tool
     terraform fmt -recursive .
 
-# Write docs/role-matrix.md from the role model. --xlsx <file> also writes a workbook for review, which is never committed.
+# Write docs/role-matrix.md and the README's role table from the role model. --xlsx <file> also writes a workbook for review, which is never committed.
 [positional-arguments]
 matrix *args: _sync
     uv run --project tool --locked urbac-model matrix "$@"

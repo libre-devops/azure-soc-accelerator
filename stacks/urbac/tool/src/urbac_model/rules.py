@@ -35,7 +35,7 @@ WORKLOAD_ADMIN_PREFIX = "XDR-Workload-Admin-"
 # Role fields that would ask for every data source, now and in future. The model has no such field,
 # and rule 4 fails a role that adds one.
 EVERY_DATA_SOURCE_FIELDS = ("all_data_sources", "include_future_data_sources", "include_future")
-ROLE_FIELDS = {"description", "data_sources", "access_tier", "inherits", "permissions", "time_bound_days"}
+ROLE_FIELDS = {"description", "used_for", "data_sources", "access_tier", "inherits", "permissions", "time_bound_days"}
 
 # A Log Analytics workspace name: 4 to 63 letters, digits and hyphens, starting and ending with a
 # letter or digit.
@@ -298,7 +298,8 @@ RULES: tuple[Check, ...] = (
 
 
 def check_structure(model: Model, catalogue: Catalogue) -> list[Finding]:
-    """Both files are version 1, a role's fields are ones the model uses, and no key is listed twice."""
+    """Both files are version 1, a role's fields are ones the model uses, each role says what it is
+    used for, and no key is listed twice."""
     found = []
     if model.version != 1:
         found.append(Finding("structure", None, (str(model.version),), "role-model.yaml is not version 1"))
@@ -314,6 +315,10 @@ def check_structure(model: Model, catalogue: Catalogue) -> list[Finding]:
             found.append(
                 Finding("structure", name, tuple(unknown), "has fields the model does not use (a misspelt inherits is lost silently)")
             )
+        if not role.used_for:
+            found.append(Finding("structure", name, ("used_for",), "does not say what it is used for: who holds the role, and why"))
+        elif not isinstance(role.used_for, str):
+            found.append(Finding("structure", name, ("used_for",), "has a used_for that is not text"))
         if "time_bound_days" in role.raw and not (isinstance(role.raw["time_bound_days"], int) and role.raw["time_bound_days"] > 0):
             found.append(Finding("structure", name, ("time_bound_days",), "has a time_bound_days that is not a whole number of days"))
     return found

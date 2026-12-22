@@ -1,6 +1,7 @@
 # Source of truth for the Defender XDR unified RBAC role model.
 # Keys are stable identifiers; the Graph strings behind them are mapped in permission-catalogue.yaml.
-# Check a change with `just lint` in this folder, and review it as a table with `just matrix`.
+# Check a change with `just lint` in this folder, and review it as tables with `just matrix`, which also
+# writes the role table in README.md.
 
 version: 1
 
@@ -71,9 +72,13 @@ data_source_sets:
   email: [office365]
   all: [xdr_workloads, sentinel_prod]
 
+# description is what the role's definition carries in the tenant. used_for says who holds the role and
+# why, for the people reading this model: `just matrix` writes it, beside each role's permissions,
+# into the table in README.md and docs/role-matrix.md.
 roles:
   XDR-SOC-Reader:
     description: Read-only incidents, alerts and hunting across all security workloads and Sentinel.
+    used_for: "Stakeholders, and people shadowing the SOC, who need to see incidents, alerts and hunting and change nothing."
     data_sources: soc
     access_tier: A
     permissions:
@@ -83,6 +88,7 @@ roles:
 
   XDR-SOC-Analyst-T1:
     description: Triage. Classify, assign and close incidents; first containment.
+    used_for: "First-line analysts on shift, for triage: classifying, assigning and closing incidents, and first containment."
     data_sources: soc
     access_tier: B
     permissions:
@@ -97,6 +103,7 @@ roles:
 
   XDR-SOC-Analyst-T2:
     description: Investigation and containment.
+    used_for: "Second-line analysts investigating an incident: live response, collecting files, email actions and hard containment."
     data_sources: soc
     access_tier: C
     inherits: XDR-SOC-Analyst-T1
@@ -110,6 +117,7 @@ roles:
 
   XDR-SOC-Analyst-T3:
     description: Incident lead and threat hunting.
+    used_for: "Incident leads and threat hunters: scripts on devices through advanced live response, and approving soft actions."
     data_sources: soc
     access_tier: D
     inherits: XDR-SOC-Analyst-T2
@@ -120,6 +128,7 @@ roles:
 
   XDR-SOC-Lead:
     description: Approves soft and hard actions raised by analysts. Does not execute them.
+    used_for: "SOC and shift leads approving the soft and hard actions analysts raise, so nobody approves an action they carry out."
     data_sources: soc
     access_tier: B
     permissions:
@@ -130,6 +139,7 @@ roles:
 
   XDR-Detection-Engineer:
     description: Custom detections, alert tuning, IoCs, Sentinel analytics rules and data lake jobs.
+    used_for: "Detection engineers writing and tuning custom detections, alert tuning, indicators of compromise and Sentinel analytics rules."
     data_sources: soc
     access_tier: C
     permissions:
@@ -141,6 +151,7 @@ roles:
 
   XDR-Automation-Engineer:
     description: Automation rules, playbooks and integrations. No hard actions.
+    used_for: "Engineers who build and run automation rules, playbooks and integrations, test runs included."
     data_sources: soc
     access_tier: D
     permissions:
@@ -153,6 +164,7 @@ roles:
 
   XDR-Platform-Engineer:
     description: Sentinel data lake tables, retention, tiering and jobs. Read-only settings.
+    used_for: "Platform engineers looking after the Sentinel data lake: tables, retention, tiering and jobs, with settings read-only."
     data_sources: soc
     access_tier: C
     permissions:
@@ -168,6 +180,7 @@ roles:
 
   XDR-Platform-Admin:
     description: Core and system settings across the platform. Does not manage access.
+    used_for: "Platform owners changing core and system settings across Defender XDR. It cannot give anyone access."
     data_sources: soc
     access_tier: D
     inherits: XDR-Platform-Engineer
@@ -177,6 +190,7 @@ roles:
 
   XDR-Workload-Admin-Endpoint:
     description: Defender for Endpoint settings only.
+    used_for: "The team that administers Defender for Endpoint, for that product's settings and no other's."
     data_sources: [endpoint]
     access_tier: D
     permissions: &workload_admin
@@ -186,24 +200,28 @@ roles:
 
   XDR-Workload-Admin-Identity:
     description: Defender for Identity settings only.
+    used_for: "The team that administers Defender for Identity, for that product's settings and no other's."
     data_sources: [identity]
     access_tier: D
     permissions: *workload_admin
 
   XDR-Workload-Admin-Email:
     description: Defender for Office 365 settings only.
+    used_for: "The team that administers Defender for Office 365, for that product's settings and no other's."
     data_sources: [office365]
     access_tier: D
     permissions: *workload_admin
 
   XDR-Workload-Admin-CloudApps:
     description: Defender for Cloud Apps settings only.
+    used_for: "The team that administers Defender for Cloud Apps, for that product's settings and no other's."
     data_sources: [cloud_apps]
     access_tier: D
     permissions: *workload_admin
 
   XDR-Posture-Reader:
     description: Vulnerability and exposure data for infrastructure and service owners.
+    used_for: "Infrastructure and service owners who need to see the vulnerabilities and exposure of what they run."
     data_sources: posture
     access_tier: A
     permissions:
@@ -212,6 +230,7 @@ roles:
 
   XDR-Posture-Remediator:
     description: Raise and manage remediation activities.
+    used_for: "Service owners' teams raising and tracking the remediation work for those vulnerabilities."
     data_sources: posture
     access_tier: B
     inherits: XDR-Posture-Reader
@@ -220,6 +239,7 @@ roles:
 
   XDR-Posture-Manager:
     description: Exceptions, application blocking, baselines and exposure management.
+    used_for: "Vulnerability management leads: exceptions, blocking applications, security baselines and exposure management."
     data_sources: posture
     access_tier: C
     inherits: XDR-Posture-Remediator
@@ -231,6 +251,7 @@ roles:
 
   XDR-AppSec-Scanner:
     description: Run AI code scans and manage their results.
+    used_for: "Application security engineers running AI code scans and managing their results."
     data_sources: appsec
     access_tier: A
     permissions:
@@ -241,6 +262,7 @@ roles:
 
   XDR-Email-Content-Investigator:
     description: Read email content and attachments for an authorised investigation only.
+    used_for: "A named investigator reading email content and attachments for one authorised investigation. No other role may read mail."
     data_sources: email
     access_tier: E
     permissions:
@@ -251,6 +273,7 @@ roles:
 
   XDR-Access-Admin:
     description: Manage URBAC roles and device groups. Nothing else.
+    used_for: "The access or identity team changing unified RBAC roles and device groups. It can do nothing else."
     data_sources: all
     access_tier: E
     permissions:
@@ -259,6 +282,7 @@ roles:
 
   XDR-Auditor:
     description: Read-only across data, settings, roles and automation. Time-bound.
+    used_for: "Internal and external auditors, for the length of an audit: read-only across data, settings, roles and automation."
     data_sources: all
     access_tier: A
     time_bound_days: 90
