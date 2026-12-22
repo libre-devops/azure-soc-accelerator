@@ -96,6 +96,19 @@ jobs:
         id: terraform
         run: echo "version=$(tr -d '[:space:]' < .terraform-version)" >> "$GITHUB_OUTPUT"
 
+      # The action lints every folder under a stack's, and the modules each one calls. A stack's
+      # prerequisites are a folder inside it with a state of their own, which the action never
+      # initialises: in a fresh checkout the lint finds no modules there and stops. So it is
+      # initialised here first, with no backend, since none of its state is read.
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ steps.terraform.outputs.version }}
+          terraform_wrapper: false
+
+      - name: Initialise the prerequisites for the lint
+        run: |
+          terraform -chdir=stacks/urbac/prerequisites init -backend=false -input=false
+
       - name: ${{ inputs.operation }}
         uses: libre-devops/terraform-azure@3b6488e447065ba997b656b68a13b7a5264e29dc # v1.0.6
         with:

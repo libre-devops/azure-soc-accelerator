@@ -327,7 +327,9 @@ module needs no change to the justfile, and every Terraform call runs the versio
 PowerShell module the deploy workflow's action is built on, with `scripts/Invoke-SocStack.ps1`. Each
 stack gets what the workflow gives it: the format check, init against the remote state under the
 same key, the workspace, validate, tflint, trivy, the plan, the Conftest policies against the plan,
-then the apply. One check goes further than the workflow's: before the apply, ldo-go
+then the apply. tflint reads every folder under a stack's, so a stack's `prerequisites` folder is
+initialised first, with no backend, here and in the workflows: it need never have been applied
+from the machine that runs the stack. One check goes further than the workflow's: before the apply, ldo-go
 (`ldo-go logicapp validate`) sends each Logic App the plan creates or changes to Azure's own
 validate endpoint, with the values the plan gives it, and nothing is applied if Azure would refuse
 one or cannot be asked. Azure enforces limits the offline checks cannot see, such as how long a

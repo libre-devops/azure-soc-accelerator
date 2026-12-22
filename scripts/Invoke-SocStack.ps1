@@ -212,6 +212,16 @@ try {
             continue
         }
 
+        # tflint reads every folder under the stack's, and the modules each one calls. A stack's
+        # prerequisites are a folder inside it with a state of their own, applied once, and often by
+        # someone else: on a machine that never initialised them the lint finds no modules there
+        # and stops. So they are initialised first, with no backend, since none of their state is
+        # read. The deploy workflows do the same before the action lints.
+        $nested = Join-Path $path 'prerequisites'
+        if (Test-Path -Path (Join-Path $nested '*.tf')) {
+            Invoke-LdoTerraformInit -CodePath $nested -InitArgs @('-backend=false', '-input=false')
+        }
+
         # The waivers in .trivyignore.yaml at the top of the repository are found from the stack.
         Invoke-LdoTfLint -CodePath $path -ConfigFile $tflintConfig
         Invoke-LdoTrivy -CodePath $path
