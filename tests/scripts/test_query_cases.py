@@ -4,6 +4,7 @@ their answers. The cases themselves only mean something in a real query engine: 
 import contextlib
 import io
 import pathlib
+import re
 import sys
 import unittest
 
@@ -19,13 +20,20 @@ def right(suite):
     return [{"Case": name, "Want": suite.want(case), "Got": suite.want(case)} for name, case in suite.cases.items()]
 
 
-def suite_of(kql):
-    """The suite a built query belongs to: the one whose first case it names."""
-    return next(suite for suite in SUITES if f'"{next(iter(suite.cases))}"' in kql)
+def put(kql):
+    """The cases a built query puts and what each expects, read from its table of expectations."""
+    block = kql[kql.index("let Expected = datatable"):]
+    return re.findall(r'^\s*"([^"]+)", "([^"]*)",?$', block[:block.index("];")], re.MULTILINE)
+
+
+# How long each of the sweep's incidents has waited, which is the order it takes them up in.
+WAITED = {name: case[2] for cases in (query_cases.SWEEP_CASES, query_cases.BATCH_CASES) for name, case in cases.items()}
 
 
 class FakeSentinel:
-    """Answers each query as its suite expects, but for the rows a test puts wrong."""
+    """Answers each query as its cases expect, but for the rows a test puts wrong, and but for what a
+    real engine did that no expectation covers: a query that takes up only so many incidents a run
+    (the sweep's Batch) lists that many of the cases due, the longest-waiting first, and no more."""
 
     def __init__(self, wrong=None):
         self.wrong = wrong or {}
@@ -34,7 +42,13 @@ class FakeSentinel:
 
     def run_query(self, kql, timespan=None):
         self.asked.append(kql)
-        return [{**row, "Got": self.wrong.get(row["Case"], row["Got"])} for row in right(suite_of(kql))]
+        rows = [{"Case": name, "Want": want, "Got": want} for name, want in put(kql)]
+        batch = re.search(r"^let Batch = (\d+);", kql, re.MULTILINE)
+        if batch:
+            due = sorted((row for row in rows if row["Got"]), key=lambda row: -WAITED[row["Case"]])
+            for row in due[int(batch.group(1)):]:
+                row["Got"] = ""
+        return [{**row, "Got": self.wrong.get(row["Case"], row["Got"])} for row in rows]
 
 
 # The tables each query reads. The tile of held closes reads the incident table alone.
@@ -76,7 +90,7 @@ class Build(unittest.TestCase):
                 self.assertEqual(built.count(f'"{name}", "{suite.want(case)}"\n') + built.count(f'"{name}", "{suite.want(case)}",\n'), 1, name)
 
     def test_every_case_is_given_its_rows(self):
-        rows = {"sweep": lambda case: 1 + len(case[3]), "watch": lambda case: len(case[0]) + len(case[1]), "no-ticket": lambda case: len(case[0]) + len(case[1]), "held": lambda case: len(case[0])}
+        rows = {"sweep": lambda case: 1 + len(case[3]), "sweep-batch": lambda case: 1 + len(case[3]), "watch": lambda case: len(case[0]) + len(case[1]), "no-ticket": lambda case: len(case[0]) + len(case[1]), "held": lambda case: len(case[0])}
         for suite in SUITES:
             built = query_cases.build(suite)
             for name, case in suite.cases.items():
@@ -102,8 +116,50 @@ class Build(unittest.TestCase):
             self.assertRegex(name, r"^[a-z0-9-]+$")
 
     def test_each_query_has_a_case_for_a_deleted_incident(self):
-        for suite in SUITES:
-            self.assertTrue(any("deleted" in name and not suite.want(case) for name, case in suite.cases.items()), suite.name)
+        for path in {suite.path for suite in SUITES}:
+            cases = [(name, suite.want(case)) for suite in SUITES if suite.path == path for name, case in suite.cases.items()]
+            self.assertTrue(any("deleted" in name and not want for name, want in cases), path.name)
+
+    def test_a_made_up_column_has_the_type_the_query_gives_it(self):
+        # A literal 1 is a long, the query's own leg says int, and a union keeps the two apart:
+        # the real engine then found no column of that name (SEM0100) and refused the query.
+        built = query_cases.build(query_cases.SUITES["held"])
+        self.assertIn("IncidentNumber: int", built)
+        self.assertIn("IncidentNumber = int(1)", built)
+
+
+class Groups(unittest.TestCase):
+    """The sweep takes up twenty incidents a run, and more of its cases than that are due."""
+
+    def test_the_sweeps_cases_go_in_groups_no_bigger_than_its_batch(self):
+        sweep = query_cases.SUITES["sweep"]
+        found = query_cases.groups(sweep)
+        self.assertGreater(sum(1 for case in sweep.cases.values() if sweep.want(case)), query_cases.SWEEP_BATCH)
+        self.assertTrue(all(len(cases) <= query_cases.SWEEP_BATCH for cases in found))
+        self.assertEqual([name for cases in found for name in cases], list(sweep.cases))
+
+    def test_put_all_at_once_the_batch_would_lose_some(self):
+        sweep = query_cases.SUITES["sweep"]
+        answer = FakeSentinel().run_query(query_cases.build(sweep))
+        self.assertEqual(len(query_cases.verdicts(sweep, answer)), sum(1 for case in sweep.cases.values() if sweep.want(case)) - query_cases.SWEEP_BATCH)
+        self.assertEqual([wrong for cases in query_cases.groups(sweep) for wrong in query_cases.verdicts(sweep, FakeSentinel().run_query(query_cases.build(sweep, cases=cases)), cases)], [])
+
+    def test_a_query_with_no_batch_takes_its_cases_at_once(self):
+        for name in ("watch", "no-ticket", "held"):
+            suite = query_cases.SUITES[name]
+            self.assertEqual(query_cases.groups(suite), [suite.cases], name)
+
+    def test_the_batchs_own_cases_are_put_at_once_and_are_more_than_it_takes(self):
+        batch = query_cases.SUITES["sweep-batch"]
+        self.assertEqual(query_cases.groups(batch), [batch.cases])
+        self.assertIn(f"let Batch = {query_cases.SWEEP_BATCH};", batch.path.read_text(encoding="utf-8"))
+        wanted = [name for name, case in batch.cases.items() if batch.want(case)]
+        self.assertEqual(len(wanted), query_cases.SWEEP_BATCH)
+        self.assertGreater(len(batch.cases), query_cases.SWEEP_BATCH)
+        # The ones left for the next run are the ones that changed last.
+        left = [case[2] for case in batch.cases.values() if not batch.want(case)]
+        self.assertLess(max(left), min(case[2] for case in batch.cases.values() if batch.want(case)))
+        self.assertEqual(query_cases.verdicts(batch, FakeSentinel().run_query(query_cases.build(batch))), [])
 
 
 class Verdicts(unittest.TestCase):
@@ -135,7 +191,7 @@ class Main(unittest.TestCase):
         fake = FakeSentinel()
         code, out, _ = run(["--environment", "dev"], fake)
         total = sum(len(suite.cases) for suite in SUITES)
-        self.assertEqual((code, len(fake.asked)), (0, len(SUITES)))
+        self.assertEqual((code, len(fake.asked)), (0, sum(len(query_cases.groups(suite)) for suite in SUITES)))
         self.assertIn(f"{total} of {total} cases as expected", out)
         for suite in SUITES:
             self.assertIn(f"{suite.name}: {len(suite.cases)} of {len(suite.cases)} cases as expected", out)
@@ -156,7 +212,7 @@ class Main(unittest.TestCase):
         fake = FakeSentinel()
         code, out, _ = run(["--print"], fake)
         self.assertEqual((code, fake.asked), (0, []))
-        self.assertEqual(out.count("let Expected = datatable"), len(SUITES))
+        self.assertEqual(out.count("let Expected = datatable"), sum(len(query_cases.groups(suite)) for suite in SUITES))
 
     def test_a_query_the_engine_refuses_exits_one(self):
         class Refusing(FakeSentinel):

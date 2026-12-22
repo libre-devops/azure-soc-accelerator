@@ -11,8 +11,12 @@ made-up rows: a let statement of the same name comes before the query reads the 
 is read from the workspace and nothing is written to it. Each case is one incident and the rows
 that belong to it, with what the query should say of it, or nothing.
 
+The sweep takes up only so many incidents a run (its Batch), the longest-waiting first, so its
+cases are put to it in groups no bigger than that: more due at once would lose some to the batch
+and not to a fault. The batch has cases of its own, which are put all at once to show it.
+
 Usage: query_cases.py --environment dev          run every case and say which are wrong
-       query_cases.py --only watch               one query's cases: sweep, watch, no-ticket or held
+       query_cases.py --only watch               one query's cases: sweep, sweep-batch, watch, no-ticket or held
        query_cases.py --print --only sweep       print the query that would be run, and stop
 
 Exits 0 when every case came out as expected, 1 when one did not or a query could not be run.
@@ -21,6 +25,7 @@ Exits 0 when every case came out as expected, 1 when one did not or a query coul
 import argparse
 import collections
 import pathlib
+import re
 import sys
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
@@ -96,6 +101,15 @@ SWEEP_CASES = {
     "deleted-one-try-since-waits-its-turn": ("Deleted", "Low", 60, [("opened", "New", "Low", 180), *tries(10, status="Deleted")], None),
     "deleted-one-try-since-is-due": ("Deleted", "Low", 60, [("opened", "New", "Low", 180), *tries(40, status="Deleted")], f"{DELETED} (try 2)"),
     "deleted-tries-before-it-was-deleted-do-not-count": ("Deleted", "Low", 30, [("opened", "New", "Low", 9 * DAY), *tries(8 * DAY, 100)], DELETED),
+}
+
+# The sweep's batch: twenty-five incidents with no ticket are due at once, each a minute longer than
+# the last, and a run takes up twenty, the longest-waiting first. The five that changed last are
+# left for the next run. Same shape as the sweep's cases, and put to the query all at once.
+SWEEP_BATCH = 20
+BATCH_CASES = {
+    f"no-ticket-for-{minutes}-minutes": ("New", "Low", minutes, [], NO_TICKET if minutes >= 35 else None)
+    for minutes in range(30, 55)
 }
 
 # Watch: which incidents it looks at again, and how long after their ticket opened. Times are minutes
@@ -208,8 +222,10 @@ def no_ticket_tables(cases):
 def held_tables(cases):
     rows = [(name, stage, ago) for name, case in cases.items() for stage, ago in case[0]]
     return [
+        # The number is an int, as the query's own typed leg has it: a column of another type is a
+        # second column to a union, and the query then finds none of that name.
         table("SocIncidents_CL", "CorrelationId: string, Stage: string, Ago: int", rows,
-              'TimeGenerated = now() - 1m * Ago, IncidentNumber = 1, IncidentTitle = CorrelationId, TicketSystem = "servicenow", TicketNumber = "SIR0010001", TicketUrl = "", Detail = "The ticket could not be closed"'),
+              'TimeGenerated = now() - 1m * Ago, IncidentNumber = int(1), IncidentTitle = CorrelationId, TicketSystem = "servicenow", TicketNumber = "SIR0010001", TicketUrl = "", Detail = "The ticket could not be closed"'),
     ]
 
 
@@ -217,12 +233,17 @@ def held_tables(cases):
 # after names the statement the made-up tables follow, for a query whose rows are timed from a value
 # it works out itself, and is None when the tables can come first. want gives what a case expects in
 # the words the query answers with, and case and got read the same two things from the query's answer.
-Suite = collections.namedtuple("Suite", "name path cases first after tables want case got")
+# whole says the cases are put to the query all at once, however many it takes up in a run.
+Suite = collections.namedtuple("Suite", "name path cases first after tables want case got whole", defaults=(False,))
 
 SUITES = {
     "sweep": Suite(
         "sweep", REPO / "modules" / "soar" / "workflows" / "queries" / "sweep.kql", SWEEP_CASES, "let Lookback", None, sweep_tables,
         lambda case: case[4] or "", "tostring(Incident.correlationId)", "tostring(Incident.reason)",
+    ),
+    "sweep-batch": Suite(
+        "sweep-batch", REPO / "modules" / "soar" / "workflows" / "queries" / "sweep.kql", BATCH_CASES, "let Lookback", None, sweep_tables,
+        lambda case: case[4] or "", "tostring(Incident.correlationId)", "tostring(Incident.reason)", True,
     ),
     "watch": Suite(
         "watch", REPO / "modules" / "soar" / "workflows" / "queries" / "watch.kql", WATCH_CASES, "let Offsets", "let Now =", watch_tables,
@@ -268,6 +289,16 @@ def build(suite, query=None, cases=None):
     ] if part)
 
 
+def groups(suite, query=None):
+    """A suite's cases in the groups they are put to its query in: all at once, unless the query
+    takes up only so many incidents a run, when no group is bigger than that."""
+    query = suite.path.read_text(encoding="utf-8") if query is None else query
+    batch = re.search(r"^let Batch = (\d+);", query, re.MULTILINE)
+    size = len(suite.cases) if suite.whole or not batch else int(batch.group(1))
+    names = list(suite.cases)
+    return [{name: suite.cases[name] for name in names[start:start + size]} for start in range(0, len(names), size)]
+
+
 def verdicts(suite, answer, cases=None):
     """(name, wanted, got) for every case that came out wrong, a case the answer leaves out included."""
     cases = suite.cases if cases is None else cases
@@ -284,7 +315,8 @@ def main(argv=None, sentinel=None):
     suites = [SUITES[arguments.only]] if arguments.only else list(SUITES.values())
     if arguments.show:
         for suite in suites:
-            print(f"// {suite.name}: {suite.path.relative_to(REPO)} over made-up rows\n{build(suite)}\n")
+            for cases in groups(suite):
+                print(f"// {suite.name}: {suite.path.relative_to(REPO)} over made-up rows\n{build(suite, cases=cases)}\n")
         return 0
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
     import soc_live
@@ -293,7 +325,7 @@ def main(argv=None, sentinel=None):
     try:
         sentinel = sentinel or soc_live.Sentinel(soc_live.Azure(), soc_live.Estate(arguments.environment, soc_live.read_brand()))
         for suite in suites:
-            found = verdicts(suite, sentinel.run_query(build(suite)))
+            found = [wrong for cases in groups(suite) for wrong in verdicts(suite, sentinel.run_query(build(suite, cases=cases)), cases)]
             for name, wanted, got in found:
                 print(f"WRONG {suite.name}, {name}: expected {wanted or 'not to be listed'}; got {got or 'not listed'}")
             print(f"{suite.name}: {len(suite.cases) - len(found)} of {len(suite.cases)} cases as expected ({suite.path.relative_to(REPO)})")
