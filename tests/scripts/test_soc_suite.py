@@ -17,6 +17,7 @@ import copy
 import io
 import json
 import pathlib
+import re
 import sys
 import unittest
 import urllib.error
@@ -101,6 +102,7 @@ class FakeSoar(FakeAzure):
         self.dispatcher_by_hand = 0
         self.count = 0
         self.moment = None
+        self.requests = []
 
     # ---- what the script asks of Azure
 
@@ -129,6 +131,12 @@ class FakeSoar(FakeAzure):
         if method == "GET" and path.endswith(f"/workflows/{PREFIX}sweep"):
             query = f"let Lookback = 7d;\nlet Grace = {self.grace}m;\nlet Batch = 20;" if self.grace else "let Lookback = 7d;"
             return {"properties": {"definition": {"actions": {"HTTP_-_Query": {"inputs": {"body": {"query": query}}}}}}}
+        if method == "GET" and path.endswith(f"/workflows/{PREFIX}intake/triggers"):
+            return {"value": [{"name": "When_called"}]}
+        if method == "POST" and path.endswith(f"/workflows/{PREFIX}intake/triggers/When_called/listCallbackUrl"):
+            return {"value": "signed:intake"}
+        if method == "GET" and path.endswith(f"/workflows/{PREFIX}intake/runs") and "$top" in (parameters or {}):
+            return {"value": list(reversed(self.runs.get("intake", [])))}
         if method == "GET" and path.endswith("/triggers"):
             return {"value": [{"name": "Recurrence"}]}
         if method == "POST" and path.endswith("/triggers/Recurrence/run"):
@@ -154,6 +162,44 @@ class FakeSoar(FakeAzure):
         if kql.startswith("SecurityIncident"):
             return [{"Status": "Deleted"}] if self.sentinel_says_deleted else []
         return super().query(workspace_guid, kql, what, timespan)
+
+    # ---- intake, as a caller that holds its address meets it
+
+    def answered(self, url, body, what):
+        assert url == "signed:intake", url
+        self.requests.append(body)
+        refuse = lambda code: (400, {"error": {"code": code, "message": "Refused."}})  # noqa: E731
+        if "operation" not in body:
+            # Refused at the trigger: no run starts.
+            return (202, {}) if self.broken == "intake takes a request of no shape" else refuse("TriggerInputSchemaMismatch")
+        correlation = body["correlationId"]
+        theirs = re.fullmatch(r"(alert-)?[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", correlation)
+        if theirs and self.broken != "intake takes an incident's id":
+            self.intake_ran("Failed" if self.broken == "a refused request fails intake's run" else "Succeeded")
+            return refuse("CorrelationIdRefused")
+        if body.get("destination") == "no-such-destination":
+            self.intake_ran("Succeeded")
+            return refuse("UnknownDestination")
+        self.intake_ran("Succeeded")
+        if body["operation"] == "open":
+            held = self.desk.tickets_for(correlation)
+            if held and self.broken != "an open asked twice raises two tickets":
+                return 200, self.ticket_answer(held[0], created=False)
+            return 200, self.ticket_answer(self.desk.new(body["ticket"]["title"], body["ticket"]["summary"], correlation), created=True)
+        ticket = self.desk.tickets[body["ticketId"]]
+        assert ticket["correlation"] == correlation, "a ticket is changed by the caller that holds its id"
+        if body["operation"] == "note" and self.broken != "a caller's note is dropped":
+            ticket["notes"].append(body["note"])
+        if body["operation"] == "close" and self.broken != "a caller's close leaves the ticket open":
+            ticket["state"] = "closed"
+        return 200, self.ticket_answer(ticket["number"])
+
+    def intake_ran(self, status):
+        self.count += 1
+        self.runs.setdefault("intake", []).append({"name": f"run{self.count}", "properties": {"startTime": "2999-01-01T00:00:00Z", "status": status, "correlation": {"clientTrackingId": "x"}}})
+
+    def ticket_answer(self, number, **more):
+        return {"ticketSystem": "servicenow", "ticketId": number, "ticketNumber": number, "ticketUrl": f"https://example.service-now.com/x?n={number}", "state": self.desk.tickets[number]["state"], **more}
 
     # ---- Sentinel
 
@@ -536,6 +582,31 @@ class ScenarioTests(unittest.TestCase):
     def test_at_once_fails_when_a_run_records_nothing(self):
         self.fails("at-once", "the dispatcher run again records nothing", "Gave up after 30 minutes waiting for a row for what each of the 3 sync runs did.")
 
+    def test_request(self):
+        fake, _ = self.passes("request", "intake raised ticket SIR0010001 for a caller's request once, noted it and closed it, and refused the four requests it has to refuse")
+        self.assertEqual(fake.desk.tickets["SIR0010001"]["state"], "closed")
+        self.assertEqual(fake.desk.tickets["SIR0010001"]["notes"], [soc_suite.REQUEST_NOTE])
+        self.assertEqual(list(fake.desk.tickets), ["SIR0010001"])
+        self.assertEqual([body.get("operation") for body in fake.requests], ["open", "open", "note", "open", "note", "open", None, "close"])
+        self.assertEqual(fake.desk.by_hand, [])
+
+    def test_request_fails_for_each_thing_intake_gets_wrong(self):
+        for broken, expected in (
+            ("an open asked twice raises two tickets", "The same request asked a second time was answered HTTP 200 with ticket SIR0010002, created True: it is answered with ticket SIR0010001, and nothing is raised."),
+            ("a caller's note is dropped", '0 notes on ticket SIR0010001 hold "A note from the caller that asked for this ticket.": a caller\'s note is added once.'),
+            ("intake takes an incident's id", "Intake answered an id shaped like a Microsoft Sentinel incident's with HTTP 200"),
+            ("intake takes a request of no shape", "Intake answered a request that is neither a ticket request nor an alert with HTTP 202."),
+            ("a caller's close leaves the ticket open", "Intake answered a close of ticket SIR0010001 with HTTP 200, the ticket open."),
+            ("a refused request fails intake's run", "2 of intake's runs failed: a request intake refuses ends its run Succeeded, so a caller's mistake sets off no alert."),
+        ):
+            with self.subTest(broken):
+                self.fails("request", broken, expected)
+
+    def test_request_is_not_run_where_there_is_no_intake(self):
+        code, out, _ = suite(FakeSoar(workflows=tuple(name for name in WORKFLOWS if name != "intake")), "--only", "request")
+        self.assertEqual(code, 0)
+        self.assertIn("request  SKIP  this SOAR has no intake", out)
+
     def test_nothing_is_read_in_a_ticket_system_the_soar_does_not_use(self):
         fake = FakeSoar()
         fake.desk.host = "other.service-now.com"
@@ -597,7 +668,7 @@ class ChoosingTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(
             out.split("\n"),
-            ["open-close", "no-description", "confidential", "route-identity", "severity", "owner", "reopen", "closed-by-hand", "held-close", "deleted", "again", "at-once", "alert", "rehearsal-endpoint"],
+            ["open-close", "no-description", "confidential", "route-identity", "severity", "owner", "reopen", "closed-by-hand", "held-close", "deleted", "again", "at-once", "request", "alert", "rehearsal-endpoint"],
         )
 
     def test_skip_leaves_scenarios_out_and_a_family_is_named_by_its_start(self):

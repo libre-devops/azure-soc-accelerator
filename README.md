@@ -436,11 +436,12 @@ held:
 | `deleted` | The ticket of a deleted incident is told once, by the sweep |
 | `again` | The dispatcher run a second time on an incident raises no second ticket |
 | `at-once` | A change that two runs carry at the same moment is told to the ticket once: one run waits for the other, and says how long the two ran together |
+| `request` | A caller's own ticket request through intake raises a ticket once, notes it and closes it, and intake refuses an id shaped like an incident's or an alert's, a destination the deployment does not have, and a request that is neither shape it takes |
 | `alert` | An Azure Monitor alert raises a ticket through intake, and its resolving is noted, as `just alert-e2e` |
 | `rehearsal-<key>` | Each rehearsal rule the workspace has, as `just rehearse` |
 
 ```sh
-just suite                            # everything: about 40 minutes, and about 26 real tickets
+just suite                            # everything: about 40 minutes, and about 27 real tickets
 just suite --list                     # the scenarios this environment has
 just suite --only severity reopen     # some of them
 just suite --skip rehearsal alert     # all but some: route and rehearsal name every one of theirs
@@ -463,7 +464,9 @@ summary says what it needed. `held-close` and `deleted` set the pace: each waits
 waiting period (`sweep.grace_minutes`, 20 by default) before it runs the sweep. Every ticket is
 closed again, the deleted incident's and the alert's by hand when the suite has the sign-in. The
 suite needs Microsoft Sentinel Contributor on the workspace and Logic App Contributor on the SOAR's
-resource group, and for `alert` Monitoring Contributor on the platform's. No scenario has run
+resource group, and for `alert` Monitoring Contributor on the platform's. `request` reads the signed
+address of intake's trigger, which Logic App Contributor allows, holds it in memory and never
+prints it. No scenario has run
 against a deployment yet: the first run is the proof of the suite as much as of the SOAR.
 
 `scripts/soc_live.py` is the script behind the incident, alert and rehearsal recipes, and

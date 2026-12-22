@@ -16,6 +16,7 @@ import pathlib
 import sys
 import tempfile
 import unittest
+import urllib.error
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent / "scripts"))
@@ -638,6 +639,65 @@ class AlertTests(unittest.TestCase):
         sentinel = soc_live.Sentinel(FakeAzure(), soc_live.Estate("dev", {"short": "ldo", "loc": "uks"}))
         with self.assertRaises(soc_live.Failed):
             sentinel.runs("alert-x' or 1 eq 1 or '")
+
+
+class AnsweredTests(unittest.TestCase):
+    """A call to a signed address whose answer is wanted whatever its status."""
+
+    ADDRESS = "https://prod-00.uksouth.logic.azure.com/workflows/abc/triggers/When_called/paths/invoke?sig=THE-SIGNATURE"
+
+    class Opener:
+        def __init__(self, answer):
+            self.answer = answer
+            self.requests = []
+
+        def open(self, request, timeout=None):
+            self.requests.append(request)
+            if isinstance(self.answer, Exception):
+                raise self.answer
+            status, text = self.answer
+            response = io.BytesIO(text.encode())
+            response.status = status
+            return contextlib.closing(response)
+
+    def ask(self, answer):
+        opener = self.Opener(answer)
+        azure = soc_live.Azure(run=None, opener=opener)
+        return azure.answered(self.ADDRESS, {"operation": "open"}, "ask intake to raise a ticket"), opener
+
+    def test_an_answer_is_given_with_its_status_and_no_token_is_sent(self):
+        found, opener = self.ask((200, '{"ticketNumber": "SIR0010001"}'))
+        self.assertEqual(found, (200, {"ticketNumber": "SIR0010001"}))
+        request = opener.requests[0]
+        self.assertEqual((request.get_method(), request.data, request.get_header("Authorization")), ("POST", b'{"operation": "open"}', None))
+
+    def test_a_refusal_is_an_answer_and_not_a_failure(self):
+        refusal = urllib.error.HTTPError(self.ADDRESS, 400, "Bad Request", {}, io.BytesIO(b'{"error": {"code": "CorrelationIdRefused", "message": "No."}}'))
+        self.assertEqual(self.ask(refusal)[0], (400, {"error": {"code": "CorrelationIdRefused", "message": "No."}}))
+
+    def test_an_answer_that_is_not_json_is_given_as_text(self):
+        page = urllib.error.HTTPError(self.ADDRESS, 502, "Bad Gateway", {}, io.BytesIO(b"<html>Bad gateway</html>"))
+        self.assertEqual(self.ask(page)[0], (502, {"text": "<html>Bad gateway</html>"}))
+        self.assertEqual(self.ask((202, ""))[0], (202, {}))
+        self.assertEqual(self.ask((200, "[1, 2]"))[0], (200, {"text": "[1, 2]"}))
+
+    def test_no_answer_at_all_is_a_failure_that_does_not_print_the_address(self):
+        with self.assertRaises(soc_live.Failed) as caught:
+            self.ask(urllib.error.URLError("timed out"))
+        self.assertTrue(caught.exception.unreachable)
+        self.assertEqual(str(caught.exception), "Could not ask intake to raise a ticket: prod-00.uksouth.logic.azure.com could not be reached (timed out).")
+        self.assertNotIn("sig=", str(caught.exception))
+
+
+class CorrelationTests(unittest.TestCase):
+    def test_an_incidents_an_alerts_and_a_callers_own_id_are_all_correlation_ids(self):
+        for value in ("55555555-5555-5555-5555-555555555555", "alert-55555555-5555-5555-5555-555555555555", "suite-28bfd502ab094471", "Team.A_ticket:42", "a" * 100):
+            soc_live.check_correlation(value)
+
+    def test_what_could_change_a_search_is_not_one(self):
+        for value in ("", None, "x^ORactive=true", "x' or 1 == 1 or '", 'x" OR project = OTHER', "-x", "a b", "a" * 101, "x\nactive=true"):
+            with self.subTest(value), self.assertRaises(soc_live.Failed):
+                soc_live.check_correlation(value)
 
 
 class OverlapTests(unittest.TestCase):

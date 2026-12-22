@@ -59,6 +59,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 
 # The two scripts beside this one, wherever it is run from.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -114,7 +115,7 @@ class ServiceNowDesk:
         }
 
     def tickets_for(self, correlation_id):
-        soc_live.check_tracking(correlation_id)
+        soc_live.check_correlation(correlation_id)
         found = self.call(
             "GET", "/api/now/table/task",
             {"sysparm_query": f"correlation_id={correlation_id}^ORDERBYsys_created_on", "sysparm_fields": "number", "sysparm_limit": "20"},
@@ -216,7 +217,7 @@ class JiraDesk:
         }
 
     def tickets_for(self, correlation_id):
-        soc_live.check_tracking(correlation_id)
+        soc_live.check_correlation(correlation_id)
         found = self.call("POST", "/rest/api/3/search/jql", {"jql": f'socCorrelationId = "{correlation_id}" ORDER BY created ASC', "fields": ["summary"], "maxResults": 20})
         return [issue["key"] for issue in found.get("issues") or []]
 
@@ -712,6 +713,76 @@ def at_once(bench, case):
     return f"ticket {number} was told once of a change that two runs at once carried ({lease})"
 
 
+REQUEST_NOTE = "A note from the caller that asked for this ticket."
+
+
+def request(bench, case):
+    """A ticket of a caller's own through intake, by the id the caller keeps: raised, not raised a
+    second time, noted and closed. And the requests intake has to refuse: an id shaped like an
+    incident's or an alert's, whose tickets are not a caller's to touch, a destination the deployment
+    does not have, and a request that is no shape intake takes."""
+    sentinel = bench.sentinel
+    if f"{sentinel.estate.logic_prefix}intake" not in sentinel.workflows():
+        raise Skipped("this SOAR has no intake")
+    address = sentinel.intake_address()
+    since = soc_live.utc(seconds_ago=60)
+    mine_id = f"suite-{uuid.uuid4().hex[:16]}"
+    ticket = {
+        "title": f"{soc_live.TEST_MARK} of the ticket automation: a caller's own ticket",
+        "severity": "Low",
+        "summary": "Raised by just suite to prove that a caller's request through intake raises, notes and closes a ticket. Safe to close.",
+        "facts": [{"name": "Raised by", "value": "just suite"}],
+    }
+
+    def ask(body, what):
+        return sentinel.azure.answered(address, body, f"ask intake to {what}")
+
+    def said(answer):
+        error = answer.get("error")
+        return f"{error.get('code')}: {error.get('message')}" if isinstance(error, dict) else json.dumps(answer)[:300]
+
+    status, opened = ask({"operation": "open", "correlationId": mine_id, "ticket": ticket}, "raise a ticket")
+    expect(status == 200 and opened.get("ticketNumber") and opened.get("ticketId"), f"Intake answered a request for a ticket with HTTP {status}. {said(opened)}")
+    number, ticket_id = opened["ticketNumber"], opened["ticketId"]
+    expect(opened.get("state") == "open" and opened.get("created") is True, f"Intake answered a request for a new ticket with ticket {number}, {opened.get('state')}, created {opened.get('created')}.")
+    case.say(f"Intake raised ticket {number} for a caller's request, {mine_id}.")
+
+    status, again = ask({"operation": "open", "correlationId": mine_id, "ticket": ticket}, "raise the same ticket again")
+    expect(status == 200 and again.get("ticketNumber") == number and not again.get("created"),
+           f"The same request asked a second time was answered HTTP {status} with ticket {again.get('ticketNumber')}, created {again.get('created')}: it is answered with ticket {number}, and nothing is raised.")
+
+    status, noted = ask({"operation": "note", "correlationId": mine_id, "ticketId": ticket_id, "note": REQUEST_NOTE}, f"note ticket {number}")
+    expect(status == 200 and noted.get("state") == "open", f"Intake answered a note on ticket {number} with HTTP {status}. {said(noted)}")
+    noted_once(bench, number, REQUEST_NOTE, "a caller's note is added once")
+
+    incident_id = str(uuid.uuid4())
+    refusals = (
+        ("an id shaped like a Microsoft Sentinel incident's", {"operation": "open", "correlationId": incident_id, "ticket": ticket}, "CorrelationIdRefused"),
+        ("an id shaped like an alert's", {"operation": "note", "correlationId": f"alert-{incident_id}", "ticketId": ticket_id, "note": REQUEST_NOTE}, "CorrelationIdRefused"),
+        ("a destination this deployment does not have", {"operation": "open", "correlationId": f"{mine_id}-elsewhere", "destination": "no-such-destination", "ticket": ticket}, "UnknownDestination"),
+    )
+    for what, body, code in refusals:
+        status, answer = ask(body, f"take {what}")
+        found = (answer.get("error") or {}).get("code") if isinstance(answer.get("error"), dict) else None
+        expect(status == 400 and found == code, f"Intake answered {what} with HTTP {status}, {found or said(answer)}: it is refused with 400, {code}, and nothing is raised.")
+    status, answer = ask({"request": "This is neither a ticket request nor an alert."}, "take a request that is neither shape")
+    expect(status == 400, f"Intake answered a request that is neither a ticket request nor an alert with HTTP {status}. {said(answer)}")
+    case.say("Intake refused the four requests it has to refuse.")
+
+    status, closed = ask({"operation": "close", "correlationId": mine_id, "ticketId": ticket_id, "resolution": "Closed by the suite: a test ticket."}, f"close ticket {number}")
+    expect(status == 200 and closed.get("state") == "closed", f"Intake answered a close of ticket {number} with HTTP {status}, the ticket {closed.get('state')}. {said(closed)}")
+    state_of(bench, number, "closed", "the caller closed it through intake")
+    if bench.desk:
+        held = bench.desk.tickets_for(mine_id)
+        expect(held == [number], f"{len(held)} tickets carry the caller's id: {', '.join(held)}.")
+        for what, body, _ in refusals:
+            raised_for = bench.desk.tickets_for(body["correlationId"])
+            expect(not raised_for, f"A ticket, {', '.join(raised_for)}, was raised for {what}.")
+    failed = [run for run in sentinel.recent_runs("intake") if run["start"] >= since and run["status"] in soc_live.BROKEN]
+    expect(not failed, f"{len(failed)} of intake's runs failed: a request intake refuses ends its run Succeeded, so a caller's mistake sets off no alert.")
+    return f"intake raised ticket {number} for a caller's request once, noted it and closed it, and refused the four requests it has to refuse"
+
+
 def alert(bench, case):
     try:
         number = soc_live.alert_e2e(bench.sentinel, argparse.Namespace(timeout_minutes=bench.minutes), case.say, bench.sleep)
@@ -759,6 +830,7 @@ def scenarios(workflows, rules):
         "deleted": deleted,
         "again": again,
         "at-once": at_once,
+        "request": request,
         "alert": alert,
     })
     for responder in sorted(rules):

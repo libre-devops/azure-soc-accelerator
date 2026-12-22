@@ -273,6 +273,28 @@ class Azure:
         in the address is the sign-in, so no token is sent, and the address is never printed."""
         return self.call(method, url, None, body, what)
 
+    def answered(self, url, body, what):
+        """One POST to a signed address and its answer, whatever the status: the status and the body.
+        For a caller that has to see a refusal and not be stopped by one. It is made once, since a
+        request that got no answer may still have landed, and the address is never printed."""
+        request = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), method="POST")
+        request.add_header("Accept", "application/json")
+        request.add_header("Content-Type", "application/json")
+        try:
+            with self.opener.open(request, timeout=180) as response:
+                status, text = response.status, response.read().decode("utf-8")
+        except urllib.error.HTTPError as error:
+            status, text = error.code, error.read().decode("utf-8", "replace")
+            error.close()
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
+            reason = getattr(error, "reason", None) or error
+            raise Failed(f"Could not {what}: {urllib.parse.urlsplit(url).netloc} could not be reached ({reason}).", unreachable=True) from error
+        try:
+            found = json.loads(text) if text else {}
+        except ValueError:
+            found = None
+        return status, found if isinstance(found, dict) else {"text": text.strip()[:300]}
+
     def query(self, workspace_guid, kql, what, timespan=None):
         body = {"query": kql}
         if timespan:
@@ -429,6 +451,15 @@ class Sentinel:
         if not found:
             raise Failed(f"The Logic App {workflow} has no trigger to run.")
         return self.azure.arm("POST", f"{path}/{found[0]['name']}/run", LOGIC_API, f"run {workflow} now")
+
+    def intake_address(self):
+        """The signed address of intake's trigger, which is the sign-in of whoever calls it: read
+        from Azure when it is needed, kept in memory and never printed."""
+        path = f"{self.workflows_path}/{self.estate.logic_prefix}intake/triggers"
+        found = self.azure.arm("GET", path, LOGIC_API, "read intake's trigger").get("value", [])
+        if not found:
+            raise Failed("The Logic App intake has no trigger to call.")
+        return self.azure.arm("POST", f"{path}/{found[0]['name']}/listCallbackUrl", LOGIC_API, "read the address of intake's trigger")["value"]
 
     def sweep_grace_minutes(self):
         """How long the sweep leaves an incident alone after its last change, read from the query the
@@ -637,6 +668,15 @@ def check_guid(value):
 def check_tracking(value):
     """An incident's correlation id, its GUID, or one intake gave an alert."""
     if not (GUID.match(value or "") or ALERT_TRACKING.match(value or "")):
+        raise Failed(f"{value!r} is not a correlation id.")
+
+
+def check_correlation(value):
+    """Any correlation id a ticket can carry: an incident's, an alert's, or a caller's own through
+    intake, which starts with a letter or a digit and holds only letters, digits, full stops,
+    underscores, colons and hyphens, up to 100 characters. Nothing in one can change what a search
+    of the ticket system finds."""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,99}", value or ""):
         raise Failed(f"{value!r} is not a correlation id.")
 
 
