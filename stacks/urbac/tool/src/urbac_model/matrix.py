@@ -117,14 +117,14 @@ def to_markdown(model: Model) -> str:
     lines = [
         "# Role matrix",
         "",
-        "Written from `role-model.yaml` by `just matrix`: do not edit it by hand. A change to the model",
-        "changes these tables in the same pull request, so it can be reviewed as a table. The access tiers",
-        "are described in the README.",
+        "Generated from `role-model.yaml` by `just matrix`. Do not edit it manually. A change to the model",
+        "updates these tables in the same pull request, so reviewers see the change as a table. The README",
+        "describes the access tiers.",
         "",
-        "## What each role holds, and what it is used for",
+        "## Roles, permissions and purpose",
         "",
-        "A role's own permissions, as the model lists them, then the ones it inherits. The README holds the",
-        "same table.",
+        "Each role's own permissions, as listed in the model, followed by the permissions it inherits. The",
+        "README has the same table.",
         "",
         *role_table(model),
         "",
@@ -141,7 +141,7 @@ def to_markdown(model: Model) -> str:
         "",
         "## Permissions",
         "",
-        "`x` is a permission the role is given itself, `i` one it inherits.",
+        "`x` marks a permission assigned to the role directly, and `i` one it inherits.",
         "",
         "| Role | Tier | " + " | ".join(f"`{key}`" for key in keys) + " |",
         "| --- | --- | " + " | ".join(":---:" for _ in keys) + " |",
@@ -152,7 +152,7 @@ def to_markdown(model: Model) -> str:
         "",
         "## Data source sets",
         "",
-        "| Set | Names | Comes down to |",
+        "| Set | Names | Resolves to |",
         "| --- | --- | --- |",
     ]
     for name, members in model.data_source_sets.items():
@@ -202,7 +202,7 @@ def write_xlsx(model: Model, path: Path) -> None:
     roles.freeze_panes = "B2"
 
     sets = book.create_sheet("Data source sets")
-    sets.append(["Set", "Names", "Comes down to"])
+    sets.append(["Set", "Names", "Resolves to"])
     for name, members in model.data_source_sets.items():
         sets.append([name, ", ".join(members), ", ".join(model.expand([name])[0])])
     for cell in sets[1]:

@@ -1,6 +1,6 @@
 """Help with filling in the catalogue from a tenant, reading only.
 
-The procedure (README.md, The first run in a tenant) makes temporary roles and assignments in the
+The procedure (README.md, First run in a tenant) makes temporary roles and assignments in the
 Defender portal, each named `urbac-discover <name>`:
 
 - a custom role with one permission ticked, named for the permission key it stands for, such as

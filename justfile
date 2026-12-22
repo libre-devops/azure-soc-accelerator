@@ -289,7 +289,7 @@ servicenow-ticket ticket:
 # Each build of the SOAR stack makes a new ticket identity, and each destroy leaves the user setup
 # made for it behind. This finds those users, asks Microsoft Entra ID which identities are gone, and
 # deactivates their users (--delete deletes them; --dry-run changes nothing). This environment's
-# identity is always kept. docs/servicenow.md, Taking it away.
+# identity is always kept. docs/servicenow.md, Teardown.
 [doc('Deactivate the ServiceNow users left behind by ticket identities that are gone. Example: just servicenow-teardown --dry-run')]
 [group('servicenow')]
 [positional-arguments]

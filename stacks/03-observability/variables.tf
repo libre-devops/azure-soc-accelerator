@@ -207,7 +207,7 @@ variable "logic_app_api_version" {
 }
 
 variable "no_ticket_accounted_stages" {
-  description = "The SocIncidents_CL stages that mean an incident has been dealt with, for the \"incidents with no ticket\" panel and alert. By default a ticket was opened, or the incident was linked to another incident's ticket (\"linked\", kept for the merge Logic App, which nothing writes yet). \"skipped\" is left out on purpose: the dispatcher only skips an incident that is closed, a closed incident is never listed, and counting the row would hide an incident that was skipped, then opened again and still has no ticket."
+  description = "The SocIncidents_CL stages that mean an incident has been dealt with, for the \"incidents with no ticket\" panel and alert. By default a ticket was opened, or the incident was linked to another incident's ticket (\"linked\", kept for the merge Logic App, which nothing writes yet). \"skipped\" is left out on purpose: counting it would hide an incident that was closed before a ticket was raised, then opened again, and still has no ticket. An incident skipped by design is handled separately: the query treats it as dealt with while its latest \"skipped\" row covers every product it has."
   type        = list(string)
   default     = ["opened", "linked"]
   nullable    = false

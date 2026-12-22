@@ -1,39 +1,41 @@
 # urbac
 
 Microsoft Defender XDR unified role-based access control (unified RBAC) as code. The SOC's roles are
-written down once, in `role-model.yaml`: what each role may do, what it inherits, and which data
-sources it covers. This stack deploys them as unified RBAC custom roles and assigns each one to a
-single Microsoft Entra ID security group, over the data sources it names and no others. People are
-given access by joining a group, never by being added to a role.
+defined once, in `role-model.yaml`, which records what each role may do, what it inherits, and which
+data sources it covers. This stack deploys them as unified RBAC custom roles and assigns each one to
+a single Microsoft Entra ID security group, scoped to the role's own data sources and no others.
+People get access by joining a group. Nobody is added to a role directly.
 
-It stands alone. It needs nothing from the other stacks and they need nothing from it, so `all` never
-takes it: it is planned, applied and destroyed by name, and from GitHub only by `urbac.yml`.
+The stack is independent. It has no dependency on the other stacks and they have none on it, so
+`all` does not include it. Plan, apply and destroy it by name. From GitHub, only `urbac.yml` runs
+it.
 
 It has not yet been applied to a real tenant. Everything below has been planned against mocked
-providers and tested offline; the first real run is the one [The first run in a tenant](#the-first-run-in-a-tenant)
-describes.
+providers and tested offline. The first real run is the procedure in
+[First run in a tenant](#first-run-in-a-tenant).
 
 ![Libre DevOps - Defender Unified RBAC Diagram](docs/diagrams/export/urbac-Overview.svg)
 
-## Opt-in, and opt-in again for groups
+## Opt-in deployment
 
-Nothing is deployed unless you ask for it, and no group is made unless you ask for that as well:
+Nothing is deployed unless you opt in, and creating groups is a second opt-in:
 
-- `roles` is empty by default, and an empty `roles` plans nothing at all. A role is deployed only
-  once it is named there.
-- `create_groups` is off by default. Without it, a role is assigned only to a group you name in
-  `group_object_ids`, and a role with neither gets its role definition and no assignment, so nobody
-  holds it (the `roles_without_group` output lists them). With it, each named role without a group
-  gets an empty security group, `SG-<role>`.
+- `roles` is empty by default, and an empty `roles` produces an empty plan. A role is deployed only
+  when it is listed there.
+- `create_groups` is off by default. When it is off, a role is assigned only to a group you supply
+  in `group_object_ids`. A role with no group gets its role definition and no assignment, so nobody
+  has it (the `roles_without_group` output lists these roles). When it is on, each listed role
+  without a group gets an empty security group, `SG-<role>`.
 
-A group you name has to be that role's own: a security group called `SG-` and the role's name, such
-as `SG-XDR-SOC-Reader`, given to no other role. The plan fails otherwise. Twenty role names against
-twenty object ids is an easy list to get wrong, and an id beside the wrong role would hand that role
-to another role's people; the name is what catches it before anything is assigned.
+A group you supply must be dedicated to its role. It must be a security group named `SG-` followed
+by the role's name, such as `SG-XDR-SOC-Reader`, and must not be given to any other role. Otherwise
+the plan fails. Twenty role names against twenty object ids is an easy list to get wrong, and an id
+against the wrong role would give that role to another role's members. The name check catches this
+before anything is assigned.
 
-And a named role is refused, before anything is planned, while anything it needs is unconfirmed in
-`permission-catalogue.yaml`: a permission, a data source, a Sentinel workspace, or a placeholder in
-the model. The message names the role, the keys and what to do:
+A listed role is also rejected, before anything is planned, while anything it needs is unconfirmed
+in `permission-catalogue.yaml` (a permission, a data source, a Sentinel workspace, or a placeholder
+in the model). The error gives the role, the keys and what to do:
 
 ```text
 These roles use permissions the catalogue has not confirmed, so they are refused: XDR-SOC-Reader
@@ -41,90 +43,92 @@ These roles use permissions the catalogue has not confirmed, so they are refused
 strings in a tenant and record them in permission-catalogue.yaml ...
 ```
 
-Today the catalogue confirms nothing, so every role is refused: see [The permission catalogue](#the-permission-catalogue).
+Today no entry in the catalogue is confirmed, so every role is rejected. See
+[Permission catalogue](#permission-catalogue).
 
-## What is in this folder
+## Folder contents
 
 | Path | What it is |
 | --- | --- |
-| `role-model.yaml` | The roles: what each is used for, its permission keys, what it inherits, its data sources and its access tier. The source of truth. |
+| `role-model.yaml` | The roles: what each is used for, its permission keys, what it inherits, its data sources and its access tier. This file is the source of truth. |
 | `permission-catalogue.yaml` | The Microsoft Graph strings behind each permission key, and the identifiers behind each data source and Sentinel workspace, each marked confirmed or not. |
-| `docs/role-matrix.md` | The model as tables: each role's permissions and what it is used for, then roles as rows and permissions as columns. Written by `just matrix`, never by hand, and a test fails when it is out of date. |
+| `docs/role-matrix.md` | The model as tables: each role's permissions and what it is used for, then roles as rows and permissions as columns. `just matrix` generates it, so do not edit it manually. A test fails when it is out of date. |
 | `docs/diagrams/` | The stack's [diagrams](#diagrams), as a draw.io file and each page exported as an SVG. |
 | `*.tf` | The stack. It reads the two YAML files and calls the [xdr-urbac-role-assignment module](https://registry.terraform.io/modules/libre-devops/xdr-urbac-role-assignment/msgraph/latest), and the [group module](https://registry.terraform.io/modules/libre-devops/group/azuread/latest) when it creates groups. |
-| `tests/` | `terraform test` with both providers mocked. The catalogues and models in `tests/fixtures/` are made up: their action strings (`microsoft.xdr/test/...`) and identifiers are stand-ins, never read from a tenant. |
+| `tests/` | `terraform test` with both providers mocked. The catalogues and models in `tests/fixtures/` are invented. Their action strings (`microsoft.xdr/test/...`) and identifiers are placeholders that were not read from a tenant. |
 | `tool/` | `urbac-model`, the Python tool that checks the model, writes the matrix, and reads a tenant to compare or to discover. |
 | `justfile` | The tool's recipes. Run `just` here to list them. |
-| `prerequisites/` | The managed identity the stack runs as, applied once per tenant by an administrator: see [its README](prerequisites/README.md). |
+| `prerequisites/` | The managed identity the stack runs as. An administrator applies it once per tenant. See [its README](prerequisites/README.md). |
 
-## The role model
+## Role model
 
-Twenty roles, named `XDR-<function>-<level>`, are given for what people do (triage, investigate,
-engineer, administer) rather than for which product they touch: an analyst has one role over every
-workload, not five product roles. Administering a product's own settings is the exception, through
-one `XDR-Workload-Admin-<workload>` role per workload, scoped to that workload alone.
+The model has twenty roles, named `XDR-<function>-<level>`. Roles follow what people do (triage,
+investigate, engineer, administer) rather than which product they work on, so an analyst has one
+role across every workload instead of five product roles. The exception is administering a product's
+own settings, which has one `XDR-Workload-Admin-<workload>` role per workload, scoped to that
+workload only.
 
-Each role, the permissions it holds and what it is used for. `just matrix` writes this table from
-`role-model.yaml`, and a test fails when the two differ, so it is never edited by hand:
+The table below lists each role, its permissions and what it is used for. `just matrix` generates it
+from `role-model.yaml` and a test fails when the two differ, so do not edit it manually:
 
 <!-- role-table:start (written by `just matrix` from role-model.yaml; do not edit by hand) -->
 | Role | Permissions | Used for |
 | --- | --- | --- |
-| `XDR-SOC-Reader` | `security_data_basics:read`, `automation_rules:read`, `playbooks:read` | Stakeholders, and people shadowing the SOC, who need to see incidents, alerts and hunting and change nothing. |
-| `XDR-SOC-Analyst-T1` | `security_data_basics:read`, `alerts:manage`, `response:manage`, `email_metadata:read`, `execute_query_actions:manage`, `execute_soft_actions:manage`, `automation_rules:read`, `playbooks:read` | First-line analysts on shift, for triage: classifying, assigning and closing incidents, and first containment. |
-| `XDR-SOC-Analyst-T2` | `basic_live_response:manage`, `file_collection:manage`, `email_quarantine:manage`, `email_advanced_actions:manage`, `email_content_alert_linked:read`, `execute_hard_actions:manage`<br>Inherited from `XDR-SOC-Analyst-T1`: `security_data_basics:read`, `alerts:manage`, `response:manage`, `email_metadata:read`, `execute_query_actions:manage`, `execute_soft_actions:manage`, `automation_rules:read`, `playbooks:read` | Second-line analysts investigating an incident: live response, collecting files, email actions and hard containment. |
-| `XDR-SOC-Analyst-T3` | `advanced_live_response:manage`, `approve_soft_actions:manage`, `analytics_jobs_schedule:read`<br>Inherited from `XDR-SOC-Analyst-T2`: `security_data_basics:read`, `alerts:manage`, `response:manage`, `email_metadata:read`, `execute_query_actions:manage`, `execute_soft_actions:manage`, `automation_rules:read`, `playbooks:read`, `basic_live_response:manage`, `file_collection:manage`, `email_quarantine:manage`, `email_advanced_actions:manage`, `email_content_alert_linked:read`, `execute_hard_actions:manage` | Incident leads and threat hunters: scripts on devices through advanced live response, and approving soft actions. |
-| `XDR-SOC-Lead` | `security_data_basics:read`, `approve_hard_actions:manage`, `automation_rules:read`, `playbooks:read` | SOC and shift leads approving the soft and hard actions analysts raise, so nobody approves an action they carry out. |
-| `XDR-Detection-Engineer` | `security_data_basics:read`, `email_metadata:read`, `detection_tuning:manage`, `analytics_jobs_schedule:manage`, `automation_rules:read` | Detection engineers writing and tuning custom detections, alert tuning, indicators of compromise and Sentinel analytics rules. |
-| `XDR-Automation-Engineer` | `security_data_basics:read`, `automation_rules:manage`, `playbooks:manage`, `integrations:manage`, `execute_query_actions:manage`, `execute_soft_actions:manage` | Engineers who build and run automation rules, playbooks and integrations, test runs included. |
-| `XDR-Platform-Engineer` | `security_data_basics:read`, `authorization:read`, `core_security_settings:read`, `system_settings:read`, `data:manage`, `analytics_jobs_schedule:manage`, `automation_rules:read`, `playbooks:read`, `integrations:read` | Platform engineers looking after the Sentinel data lake: tables, retention, tiering and jobs, with settings read-only. |
-| `XDR-Platform-Admin` | `core_security_settings:manage`, `system_settings:manage`<br>Inherited from `XDR-Platform-Engineer`: `security_data_basics:read`, `authorization:read`, `core_security_settings:read`, `system_settings:read`, `data:manage`, `analytics_jobs_schedule:manage`, `automation_rules:read`, `playbooks:read`, `integrations:read` | Platform owners changing core and system settings across Defender XDR. It cannot give anyone access. |
-| `XDR-Workload-Admin-Endpoint` | `security_data_basics:read`, `core_security_settings:manage`, `system_settings:read` | The team that administers Defender for Endpoint, for that product's settings and no other's. |
-| `XDR-Workload-Admin-Identity` | `security_data_basics:read`, `core_security_settings:manage`, `system_settings:read` | The team that administers Defender for Identity, for that product's settings and no other's. |
-| `XDR-Workload-Admin-Email` | `security_data_basics:read`, `core_security_settings:manage`, `system_settings:read` | The team that administers Defender for Office 365, for that product's settings and no other's. |
-| `XDR-Workload-Admin-CloudApps` | `security_data_basics:read`, `core_security_settings:manage`, `system_settings:read` | The team that administers Defender for Cloud Apps, for that product's settings and no other's. |
+| `XDR-SOC-Reader` | `security_data_basics:read`, `automation_rules:read`, `playbooks:read` | Stakeholders and people shadowing the SOC who need read-only access to incidents, alerts and hunting. |
+| `XDR-SOC-Analyst-T1` | `security_data_basics:read`, `alerts:manage`, `response:manage`, `email_metadata:read`, `execute_query_actions:manage`, `execute_soft_actions:manage`, `automation_rules:read`, `playbooks:read` | First-line analysts on shift, for triage: classifying, assigning and closing incidents, and initial containment. |
+| `XDR-SOC-Analyst-T2` | `basic_live_response:manage`, `file_collection:manage`, `email_quarantine:manage`, `email_advanced_actions:manage`, `email_content_alert_linked:read`, `execute_hard_actions:manage`<br>Inherited from `XDR-SOC-Analyst-T1`: `security_data_basics:read`, `alerts:manage`, `response:manage`, `email_metadata:read`, `execute_query_actions:manage`, `execute_soft_actions:manage`, `automation_rules:read`, `playbooks:read` | Second-line analysts investigating an incident, who need live response, file collection, email actions and hard containment. |
+| `XDR-SOC-Analyst-T3` | `advanced_live_response:manage`, `approve_soft_actions:manage`, `analytics_jobs_schedule:read`<br>Inherited from `XDR-SOC-Analyst-T2`: `security_data_basics:read`, `alerts:manage`, `response:manage`, `email_metadata:read`, `execute_query_actions:manage`, `execute_soft_actions:manage`, `automation_rules:read`, `playbooks:read`, `basic_live_response:manage`, `file_collection:manage`, `email_quarantine:manage`, `email_advanced_actions:manage`, `email_content_alert_linked:read`, `execute_hard_actions:manage` | Incident leads and threat hunters, who run scripts on devices through advanced live response and approve soft actions. |
+| `XDR-SOC-Lead` | `security_data_basics:read`, `approve_hard_actions:manage`, `automation_rules:read`, `playbooks:read` | SOC and shift leads who approve the soft and hard actions analysts request. Approval stays separate from execution. |
+| `XDR-Detection-Engineer` | `security_data_basics:read`, `email_metadata:read`, `detection_tuning:manage`, `analytics_jobs_schedule:manage`, `automation_rules:read` | Detection engineers who write and tune custom detections, alert tuning rules, indicators of compromise and Sentinel analytics rules. |
+| `XDR-Automation-Engineer` | `security_data_basics:read`, `automation_rules:manage`, `playbooks:manage`, `integrations:manage`, `execute_query_actions:manage`, `execute_soft_actions:manage` | Engineers who build, run and test automation rules, playbooks and integrations. |
+| `XDR-Platform-Engineer` | `security_data_basics:read`, `authorization:read`, `core_security_settings:read`, `system_settings:read`, `data:manage`, `analytics_jobs_schedule:manage`, `automation_rules:read`, `playbooks:read`, `integrations:read` | Platform engineers who manage the Sentinel data lake (tables, retention, tiering and jobs), with read-only access to settings. |
+| `XDR-Platform-Admin` | `core_security_settings:manage`, `system_settings:manage`<br>Inherited from `XDR-Platform-Engineer`: `security_data_basics:read`, `authorization:read`, `core_security_settings:read`, `system_settings:read`, `data:manage`, `analytics_jobs_schedule:manage`, `automation_rules:read`, `playbooks:read`, `integrations:read` | Platform owners who change core and system settings across Defender XDR. The role cannot grant access. |
+| `XDR-Workload-Admin-Endpoint` | `security_data_basics:read`, `core_security_settings:manage`, `system_settings:read` | The team that administers Defender for Endpoint. Covers that product's settings only. |
+| `XDR-Workload-Admin-Identity` | `security_data_basics:read`, `core_security_settings:manage`, `system_settings:read` | The team that administers Defender for Identity. Covers that product's settings only. |
+| `XDR-Workload-Admin-Email` | `security_data_basics:read`, `core_security_settings:manage`, `system_settings:read` | The team that administers Defender for Office 365. Covers that product's settings only. |
+| `XDR-Workload-Admin-CloudApps` | `security_data_basics:read`, `core_security_settings:manage`, `system_settings:read` | The team that administers Defender for Cloud Apps. Covers that product's settings only. |
 | `XDR-Posture-Reader` | `vulnerability_management:read`, `exposure_management:read` | Infrastructure and service owners who need to see the vulnerabilities and exposure of what they run. |
-| `XDR-Posture-Remediator` | `remediation_handling:manage`<br>Inherited from `XDR-Posture-Reader`: `vulnerability_management:read`, `exposure_management:read` | Service owners' teams raising and tracking the remediation work for those vulnerabilities. |
-| `XDR-Posture-Manager` | `exception_handling:manage`, `application_handling:manage`, `security_baseline_assessment:manage`, `exposure_management:manage`<br>Inherited from `XDR-Posture-Remediator`: `vulnerability_management:read`, `exposure_management:read`, `remediation_handling:manage` | Vulnerability management leads: exceptions, blocking applications, security baselines and exposure management. |
-| `XDR-AppSec-Scanner` | `run_scan:manage`, `upload_results:manage`, `scan_results:read`, `scan_results:manage` | Application security engineers running AI code scans and managing their results. |
-| `XDR-Email-Content-Investigator` | `security_data_basics:read`, `email_metadata:read`, `email_content:read`, `email_content_quarantine:read` | A named investigator reading email content and attachments for one authorised investigation. No other role may read mail. |
-| `XDR-Access-Admin` | `authorization:read`, `authorization:manage` | The access or identity team changing unified RBAC roles and device groups. It can do nothing else. |
-| `XDR-Auditor` | `security_data_basics:read`, `authorization:read`, `core_security_settings:read`, `system_settings:read`, `vulnerability_management:read`, `exposure_management:read`, `automation_rules:read`, `playbooks:read`, `integrations:read`, `analytics_jobs_schedule:read`, `scan_results:read` | Internal and external auditors, for the length of an audit: read-only across data, settings, roles and automation. |
+| `XDR-Posture-Remediator` | `remediation_handling:manage`<br>Inherited from `XDR-Posture-Reader`: `vulnerability_management:read`, `exposure_management:read` | Service owners' teams who raise and track remediation work for those vulnerabilities. |
+| `XDR-Posture-Manager` | `exception_handling:manage`, `application_handling:manage`, `security_baseline_assessment:manage`, `exposure_management:manage`<br>Inherited from `XDR-Posture-Remediator`: `vulnerability_management:read`, `exposure_management:read`, `remediation_handling:manage` | Vulnerability management leads who handle exceptions, application blocking, security baselines and exposure management. |
+| `XDR-AppSec-Scanner` | `run_scan:manage`, `upload_results:manage`, `scan_results:read`, `scan_results:manage` | Application security engineers who run AI code scans and manage the results. |
+| `XDR-Email-Content-Investigator` | `security_data_basics:read`, `email_metadata:read`, `email_content:read`, `email_content_quarantine:read` | A named investigator who reads email content and attachments for one authorised investigation. It is the only role with full access to email content. |
+| `XDR-Access-Admin` | `authorization:read`, `authorization:manage` | The access or identity team that manages unified RBAC roles and device groups. The role has no other permissions. |
+| `XDR-Auditor` | `security_data_basics:read`, `authorization:read`, `core_security_settings:read`, `system_settings:read`, `vulnerability_management:read`, `exposure_management:read`, `automation_rules:read`, `playbooks:read`, `integrations:read`, `analytics_jobs_schedule:read`, `scan_results:read` | Internal and external auditors, for the duration of an audit. Read-only across data, settings, roles and automation. |
 <!-- role-table:end -->
 
-No role here is for break glass, and none holds everything. Global Administrator and Security
-Administrator pass over unified RBAC, so break glass is those Microsoft Entra ID accounts, kept
-outside this model: see [What stays outside](#what-stays-outside). Within it, the role that manages
-access, `XDR-Access-Admin`, manages nothing else, and no other role can give anyone access.
+The model has no break-glass role and no role with every permission. Global Administrator and
+Security Administrator bypass unified RBAC, so break glass is those Microsoft Entra ID accounts,
+which are kept outside this model (see [Out of scope](#out-of-scope)). Within the model,
+`XDR-Access-Admin` manages access and nothing else, and no other role can grant access to anyone.
 
-[docs/role-matrix.md](docs/role-matrix.md) has the same table, then each role's tier and data
-sources, and every role against every permission.
+[docs/role-matrix.md](docs/role-matrix.md) has the same table, followed by each role's tier and data
+sources, and a matrix of every role against every permission.
 
-**Used for.** Each role says, in `used_for`, who holds it and why. It is written for the people
-reading the model and is in the table above; the tenant never sees it. A role's `description` is what
-its role definition carries in the tenant.
+A role's `used_for` states who has the role and why. It is for readers of the model and appears in
+the table above. It is not sent to the tenant. A role's `description` is the text on its role
+definition in the tenant.
 
-**Permission keys.** A role lists keys such as `alerts:manage`, which `permission_catalogue` at the
-top of the model groups as the Defender portal does. A key says what is meant; the catalogue says
-which Graph strings it stands for.
+A role lists permission keys such as `alerts:manage`. `permission_catalogue`, at the top of the
+model, groups the keys in the same way as the Defender portal. A key describes the permission, and
+the catalogue records which Graph strings it maps to.
 
-**Inheritance.** A role may inherit one other role, and holds its permissions as well as its own:
-`XDR-SOC-Analyst-T3` inherits T2, which inherits T1. Unified RBAC has no inheritance of its own, so
-the stack writes each role out in full, every key once. A chain may be four roles deep; a deeper
-one, a cycle, or a parent the model does not have stops the plan.
+A role can inherit one other role, and then has that role's permissions as well as its own. For
+example, `XDR-SOC-Analyst-T3` inherits T2, which inherits T1. Unified RBAC itself has no
+inheritance, so the stack writes each role out in full, with every key listed once. A chain can be
+up to four roles deep. A deeper chain, a cycle, or a parent that is not in the model fails the plan.
 
-**Data source sets.** A role names a set, such as `soc`, which names workloads, Sentinel workspaces,
-or other sets, up to four levels deep. Every data source is named: nothing is ever assigned over
-"every data source", now or in future, so a new workspace or workload never gives anyone access by
-accident. A set whose name starts `sentinel_` holds Sentinel workspaces by name; the
-`sentinel_workspace_names` variable replaces every such set, for another tenant, without editing the
-model. Out of the box it names `log-ldo-uks-prd-001`, the production workspace by this repository's
-naming convention.
+A role refers to a data source set, such as `soc`. A set lists workloads, Sentinel workspaces or
+other sets, nested up to four levels deep. Every data source is listed explicitly. No assignment
+covers "every data source", now or in future, so a new workspace or workload cannot give anyone
+access by accident. A set whose name starts with `sentinel_` lists Sentinel workspaces by name. The
+`sentinel_workspace_names` variable replaces every such set, so the model can be used in another
+tenant without editing it. By default the set contains `log-ldo-uks-prd-001`, the production
+workspace under this repository's naming convention.
 
-**Access tiers.** Each role has a tier, which says how membership of its group should be controlled.
-The stack records it and does not enforce it: group membership is governed in Microsoft Entra ID
-(PIM for Groups for the eligible tiers, access packages for standing and time-bound access), outside
-this stack.
+Each role has an access tier, which defines how membership of its group should be controlled. The
+stack records the tier and does not enforce it. Group membership is governed in Microsoft Entra ID,
+outside this stack, with PIM for Groups for the eligible tiers and access packages for standing and
+time-bound access.
 
 | Tier | Membership | To activate | For at most | Approval | Review |
 | --- | --- | --- | --- | --- | --- |
@@ -134,156 +138,158 @@ this stack.
 | D | Eligible | A reason and a ticket reference | 4 hours | One approver from the owning team | Monthly |
 | E | Eligible | A reason and a ticket reference | 2 hours | A named approver outside the requester's team | Monthly, and an alert on every activation |
 
-No one approves their own activation for tiers D and E. A SOC that runs T1 as standing access for
-round-the-clock shifts can make `XDR-SOC-Analyst-T1` tier A, and should record why.
+For tiers D and E, nobody approves their own activation. A SOC that runs T1 as standing access for
+round-the-clock shifts can set `XDR-SOC-Analyst-T1` to tier A, and should record the reason.
 
-## The permission catalogue
+## Permission catalogue
 
 Microsoft has not published a complete list of the Graph strings (the `allowedResourceActions` in
-the `microsoft.xdr` namespace) behind each permission in the Defender portal, and the identifiers a
-role assignment uses for each workload and each Sentinel workspace are read from a tenant. So
-`permission-catalogue.yaml` starts with nothing confirmed:
+the `microsoft.xdr` namespace) behind each permission in the Defender portal. The identifiers a role
+assignment uses for each workload and each Sentinel workspace also have to be read from a tenant.
+For both reasons, `permission-catalogue.yaml` starts with no confirmed entries:
 
 - each permission key has an empty `actions` list and `confirmed: false`;
-- a few keys carry a `hint`, a string seen in Microsoft's own examples. A hint is where to start
-  looking, and is never deployed;
+- a few keys have a `hint`, a string seen in Microsoft's own examples. A hint is a starting point
+  for discovery and is never deployed;
 - each data source (`endpoint`, `identity`, `office365`, `cloud_apps`) has a hint (`Mde`, `Mdi`,
-  `Mdo`, `Mda`), and each Sentinel workspace an empty `app_scope_id`.
+  `Mdo`, `Mda`), and each Sentinel workspace has an empty `app_scope_id`.
 
-An entry counts once it is `confirmed: true`, with its value and the date it was read
-(`confirmed_on`). `just discover --write` sets all three for exactly what it read, and nothing else.
-The stack uses confirmed entries only, so a role deploys once everything it needs has been read from
-a tenant, and not before.
+An entry is used only once it has `confirmed: true`, its value and the date it was read
+(`confirmed_on`). `just discover --write` sets all three, only for the entries it read. The stack
+uses confirmed entries only, so a role can be deployed only after everything it needs has been read
+from a tenant.
 
-## The first run in a tenant
+## First run in a tenant
 
-Do it in a lab or non-production tenant first. In order, with each step's number as the page shows it:
+Do this in a lab or non-production tenant first. Follow the steps in order. Their numbers match the
+diagram.
 
 ![Libre DevOps - Defender Unified RBAC Model to Tenant Diagram](docs/diagrams/export/urbac-Model-to-tenant.svg)
 
-1. **Fit the model to the estate.** Name your Sentinel workspaces in the `sentinel_` sets, or give
-   them as `sentinel_workspace_names`, and fill in the `appsec` placeholder once the data source for
-   code scanning is known (until then `XDR-AppSec-Scanner` is refused). `just lint` checks the result.
-2. **Create the identity.** An administrator applies [prerequisites/](prerequisites/README.md), which
-   makes the managed identity the stack runs as and grants its Graph permissions, then sets
+1. Fit the model to the estate. List your Sentinel workspaces in the `sentinel_` sets, or pass them
+   as `sentinel_workspace_names`, and fill in the `appsec` placeholder once the data source for code
+   scanning is known (until then `XDR-AppSec-Scanner` is rejected). `just lint` checks the result.
+2. Create the identity. An administrator applies [prerequisites/](prerequisites/README.md), which
+   creates the managed identity the stack runs as and grants its Graph permissions, then sets
    `URBAC_CLIENT_ID` for `urbac.yml`.
-3. **Discover the catalogue.** In the Defender portal (Permissions, Microsoft Defender XDR, Roles),
-   make temporary roles, each assigned to an empty test group:
-   - one custom role per permission, with only that permission ticked, named
-     `urbac-discover <key>`, such as `urbac-discover alerts:manage`;
-   - one assignment per data source, over only that workload or Sentinel workspace, named
-     `urbac-discover <name>`, such as `urbac-discover endpoint` or `urbac-discover log-ldo-uks-prd-001`.
+3. Discover the catalogue. In the Defender portal (Permissions, Microsoft Defender XDR, Roles),
+   create temporary roles, each assigned to an empty test group:
+   - one custom role per permission, with only that permission ticked, named `urbac-discover <key>`,
+     such as `urbac-discover alerts:manage`;
+   - one assignment per data source, scoped to only that workload or Sentinel workspace, named
+     `urbac-discover <name>`, such as `urbac-discover endpoint` or
+     `urbac-discover log-ldo-uks-prd-001`.
 
-   Then `just discover` reads them back and says what each one shows, with a warning for anything
-   that looks wrong (a permission that came out as several strings, or one string proposed for two
-   keys). When it reads right, `just discover --write` records it in the catalogue, confirmed today.
-   Review the change to `permission-catalogue.yaml` like any other, then delete the temporary roles
-   in the portal: the tool never creates or deletes anything there.
-4. **Lint.** `just lint` checks the model and the catalogue against the twelve rules below and
-   against each other, and says what is still unconfirmed.
-5. **Deploy the roles, with no members.** Name the roles in `roles`, and either name existing,
-   empty groups in `group_object_ids` or turn on `create_groups`. Plan, read the plan, apply.
-6. **Review the matrix.** [docs/role-matrix.md](docs/role-matrix.md) is the model as a table, kept
-   current by the tests; `just matrix --xlsx role-matrix.xlsx` also writes a workbook to pass round.
+   Then run `just discover`. It reads the roles back and shows what each one contains, with a
+   warning for anything that looks wrong (a permission that came out as several strings, or one
+   string proposed for two keys). When the output is correct, `just discover --write` records it in
+   the catalogue, marked as confirmed today. Review the change to `permission-catalogue.yaml` like
+   any other change, then delete the temporary roles in the portal. The tool does not create or
+   delete anything there.
+4. Lint. `just lint` checks the model and the catalogue against the twelve rules below and against
+   each other, and reports what is still unconfirmed.
+5. Deploy the roles, with no members. List the roles in `roles`, and either supply existing, empty
+   groups in `group_object_ids` or turn on `create_groups`. Plan, review the plan, then apply.
+6. Review the matrix. [docs/role-matrix.md](docs/role-matrix.md) is the model as a table, and the
+   tests keep it current. `just matrix --xlsx role-matrix.xlsx` also writes a workbook to circulate.
    `just diff --roles <names>` compares what the tenant now has with the model.
-7. **Add members.** Map the people who hold access today to the new groups, using their current role
-   assignments as the input; anyone who does not map is reviewed, not carried over. Set up PIM for
+7. Add members. Map the people who have access today to the new groups, using their current role
+   assignments as the input. Anyone who does not map is reviewed, not carried over. Set up PIM for
    Groups and access packages for the tiers.
-8. **Turn unified RBAC on**, by hand in the Defender portal and under change control, workload by
-   workload, Sentinel workspaces last. Until a workload is turned on, its own permissions model
-   still decides who may do what there, and the new roles change nothing; once it is on, the new
-   roles decide. That is why members come first. Turning a workload on cannot be done through the
-   API, and neither can removing the roles Microsoft imports when it is turned on.
-9. **Retire the old access** after a settling period: the product roles and the Azure role
-   assignments people held for Sentinel.
+8. Turn unified RBAC on. Do it manually in the Defender portal, under change control, one workload
+   at a time, with Sentinel workspaces last. Until a workload is turned on, its own permissions
+   model still controls access there and the new roles have no effect. Once it is turned on, the new
+   roles control access, which is why members are added first. Turning a workload on cannot be done
+   through the API, and neither can removing the roles Microsoft imports when it is turned on.
+9. Retire the old access after a settling period. That means the product roles and the Azure role
+   assignments people had for Sentinel.
 
 ## The twelve rules
 
-`just lint` fails when any of these fails, and CI runs it on every pull request and on main.
+`just lint` fails if any of these rules fails. CI runs it on every pull request and on main.
 
-1. Every permission key a role names is listed in `permission_catalogue`.
-2. Every role name is `XDR-` followed by words of letters and digits joined by hyphens, and each role
-   has exactly one group, `SG-` and the role's name.
+1. Every permission key a role uses is listed in `permission_catalogue`.
+2. Every role name is `XDR-` followed by words of letters and digits joined by hyphens, and each
+   role has exactly one group, named `SG-` followed by the role's name.
 3. Every role has a description, its data sources and an access tier from A to E.
-4. Nothing asks for every data source, or future data sources, and Sentinel workspaces are named,
-   never given as an id or a wildcard.
+4. Nothing in the model asks for every data source, or future data sources, and Sentinel workspaces
+   are given by name, not as an id or a wildcard.
 5. A role that manages access (`authorization:manage`) manages nothing else.
 6. No role may both carry out hard actions and approve them.
-7. Reading email content and attachments (`email_content:read`, `email_content_quarantine:read`)
-   belongs to `XDR-Email-Content-Investigator` alone, which is tier E.
-8. Advanced live response, which runs scripts on devices, is only in tier D or E roles.
+7. Only `XDR-Email-Content-Investigator`, which is tier E, can read email content and attachments
+   (`email_content:read`, `email_content_quarantine:read`).
+8. Advanced live response, which runs scripts on devices, is allowed only in tier D or E roles.
 9. Only `XDR-Platform-Engineer` and `XDR-Platform-Admin` may manage data (`data:manage`).
 10. A workload admin role covers exactly one data source, and it is not a Sentinel workspace.
-11. A role covering Sentinel holds `alerts:manage` and `response:manage` together or neither, so it
-    matches Microsoft's mapping of the Sentinel Responder role exactly.
-12. Once inheritance is worked out, no role lists a permission twice.
+11. A role that covers Sentinel has both `alerts:manage` and `response:manage`, or neither, so that
+    it matches Microsoft's mapping of the Sentinel Responder role exactly.
+12. After inheritance is resolved, no role lists a permission twice.
 
-The tool also checks the model's shape (versions, unknown fields, duplicate keys, a `used_for` on
-every role), that inheritance and data source sets resolve, and that the catalogue matches the model
-key for key, with each confirmed entry carrying a value and a date.
+The tool also checks the model's structure (versions, unknown fields, duplicate keys, a `used_for`
+on every role) and that inheritance and data source sets resolve. It checks that the catalogue
+matches the model key for key, with a value and a date on each confirmed entry.
 
-## What stays outside
+## Out of scope
 
-Unified RBAC cannot hold everything Sentinel needs. These are Azure role assignments, made where the
-rest of the estate's Azure roles are made, and are not drift:
+Unified RBAC does not cover everything Sentinel needs. These remain Azure role assignments, made
+wherever the rest of the estate's Azure roles are made, and are not drift:
 
 | Who | Azure role | Scope | Why |
 | --- | --- | --- | --- |
-| SOC T1 to T3 groups | Microsoft Sentinel Playbook Operator, or a custom equivalent | The playbooks' resource group | Running a Logic App playbook by hand is not in unified RBAC |
+| SOC T1 to T3 groups | Microsoft Sentinel Playbook Operator, or a custom equivalent | The playbooks' resource group | Running a Logic App playbook manually is not in unified RBAC |
 | Detection and platform engineer groups | Workbook Contributor, or a custom equivalent | The Sentinel resource group | Editing workbooks is not in unified RBAC |
-| The Azure Security Insights service principal | Microsoft Sentinel Automation Contributor | The playbooks' resource group | Lets automation rules run playbooks; not for people |
-| Logic App and automation managed identities | A custom least-privilege role (read and update Sentinel incidents) | The Sentinel workspace | Unified RBAC cannot give a service principal Sentinel permissions |
+| The Azure Security Insights service principal | Microsoft Sentinel Automation Contributor | The playbooks' resource group | Allows automation rules to run playbooks. Not for people |
+| Logic App and automation managed identities | A custom least-privilege role (read and update Sentinel incidents) | The Sentinel workspace | Unified RBAC cannot grant Sentinel permissions to a service principal |
 | The identity that deploys the infrastructure | Custom contributor and role assignment roles | The Sentinel subscription or resource groups | Deploys Sentinel itself |
-| This stack's identity | The Graph application permission `RoleManagement.ReadWrite.Defender` | The tenant | Deploys this model; nothing else should hold it |
+| This stack's identity | The Graph application permission `RoleManagement.ReadWrite.Defender` | The tenant | Deploys this model. No other identity should have it |
 
-When a Sentinel workspace is turned over to unified RBAC, Microsoft gives its own unified RBAC
-application User Access Administrator on the workspace, and copies unified RBAC assignments into
-Azure role assignments there. Microsoft manages those: leave them out of drift checks and of any
-alert on new role assignments, and never edit them in Azure.
+When a Sentinel workspace is moved to unified RBAC, Microsoft grants its own unified RBAC
+application User Access Administrator on the workspace and copies unified RBAC assignments into
+Azure role assignments there. Microsoft manages those assignments. Exclude them from drift checks
+and from any alert on new role assignments, and do not edit them in Azure.
 
 Also outside this stack:
 
-- **Group membership.** PIM for Groups and access packages, which enforce the access tiers, are set
-  up in Microsoft Entra ID. The stack creates groups empty, when asked, and never adds or removes a
-  member.
-- **Microsoft Entra ID directory roles.** Global Administrator and Security Administrator pass over
-  unified RBAC, so keep them to the break-glass accounts and the identity team.
-- **Turning unified RBAC on** for a workload or a Sentinel workspace, and removing the roles
-  Microsoft imports when it does: by hand, in the portal.
+| What | Where it is handled |
+| --- | --- |
+| Group membership | PIM for Groups and access packages, which enforce the access tiers, are set up in Microsoft Entra ID. The stack creates empty groups when asked, and never adds or removes a member. |
+| Microsoft Entra ID directory roles | Global Administrator and Security Administrator bypass unified RBAC, so restrict them to the break-glass accounts and the identity team. |
+| Turning unified RBAC on for a workload or a Sentinel workspace, and removing the roles Microsoft imports when it is turned on | Done manually, in the portal. |
 
 ## One deployment per tenant
 
-Unified RBAC is tenant-wide: there is one set of roles for the whole tenant, and role names are
-unique in it. Apply the stack in one Terraform workspace per tenant, always the same one, and never
-in a second workspace against the same tenant: the two states would each think they own the same
-roles. So `urbac.yml` does not ask for a workspace on each run: it takes the `URBAC_WORKSPACE`
-variable, and `prd` when that is unset.
+Unified RBAC is tenant-wide. There is one set of roles for the whole tenant, and role names are
+unique within it. Apply the stack in one Terraform workspace per tenant, and always use the same
+one. Do not apply it in a second workspace against the same tenant, because each state would then
+treat the same roles as its own. For this reason `urbac.yml` does not ask for a workspace on each
+run. It uses the `URBAC_WORKSPACE` variable, or `prd` when that is unset.
 
-## Licences
+## Licensing
 
-Unified RBAC comes with Microsoft Defender XDR, so the tenant needs licences for the Defender
+Unified RBAC is part of Microsoft Defender XDR, so the tenant needs licences for the Defender
 workloads it covers (Microsoft 365 E5 or E5 Security, or the products on their own), and Microsoft
 Sentinel in the Defender portal for the workspaces. PIM for Groups and access packages need
 Microsoft Entra ID P2 or Microsoft Entra ID Governance.
 
-## Running it
+## Usage
 
-The checks, from this folder (the repository's justfile runs the same as `just urbac-lint` and
-`just urbac-test`):
+Run the checks from this folder. The repository's justfile runs the same checks as `just urbac-lint`
+and `just urbac-test`.
 
 ```sh
 just lint       # ruff, then the twelve rules and the catalogue
 just test       # the tool's tests
 just matrix     # write docs/role-matrix.md and this README's role table after changing the model
-just resolve    # every role worked out, as JSON
+just resolve    # every role fully resolved, as JSON
 ```
 
-`terraform test` in this folder runs the plan tests, as `just test` at the root does for every stack.
+`terraform test` in this folder runs the plan tests. `just test` at the repository root does the
+same for every stack.
 
-The stack is applied from GitHub by `urbac.yml`, by hand, as the identity `prerequisites/` makes. It
-runs `just lint` first and plans or applies only `urbac`. A person's Azure CLI sign-in cannot be
-given the Defender role management permission, so `just plan urbac` on your own machine plans only
-while `roles` is empty.
+The stack is applied from GitHub by `urbac.yml`, which is started manually and runs as the identity
+that `prerequisites/` creates. The workflow runs `just lint` first, then plans or applies only
+`urbac`. A person's Azure CLI sign-in cannot be granted the Defender role management permission, so
+`just plan urbac` on your own machine produces a plan only while `roles` is empty.
 
 ![Libre DevOps - Defender Unified RBAC Sign-in Diagram](docs/diagrams/export/urbac-Sign-in-and-permissions.svg)
 
@@ -291,46 +297,46 @@ while `roles` is empty.
 
 | | By default | On your own runners |
 | --- | --- | --- |
-| Runner | GitHub-hosted, `ubuntu-latest` | The repository variable `URBAC_RUNS_ON`, as JSON: a label, or a list such as `["self-hosted", "linux"]` |
-| Sign-in | OIDC: the federated credential `prerequisites/` makes lets a job in the `urbac` environment sign in as the identity | The same, or with `URBAC_SIGN_IN` set to `managed-identity`, the managed identity attached to the runner, which needs no federated credential |
-| Identity | The one `prerequisites/` makes | That one, or the runner's own, given to `prerequisites/` as `existing_identity_principal_id` so it is granted the same permissions |
+| Runner | GitHub-hosted, `ubuntu-latest` | Set by the repository variable `URBAC_RUNS_ON`, as JSON: a label, or a list such as `["self-hosted", "linux"]` |
+| Sign-in | OIDC. The federated credential that `prerequisites/` creates allows a job in the `urbac` environment to sign in as the identity | The same, or the managed identity attached to the runner when `URBAC_SIGN_IN` is set to `managed-identity`, which needs no federated credential |
+| Identity | The identity that `prerequisites/` creates | That identity, or the runner's own. Pass the runner's identity to `prerequisites/` as `existing_identity_principal_id` so that it is granted the same permissions |
 
-Either way `URBAC_CLIENT_ID` names the identity, the job runs in the `urbac` GitHub environment, and
-no secret is stored. A runner of your own needs what the
-[terraform-azure action](https://github.com/libre-devops/terraform-azure) needs (PowerShell 7 and the
-Azure CLI among them), and a runner that can already reach the state account still has its address
-added to the account's firewall for the run, as a GitHub-hosted one does. The workflow runs only
-when someone with write access starts it, never for a pull request, so a fork cannot reach your
-runner through it. Neither way has run against a real tenant yet.
+In both cases `URBAC_CLIENT_ID` identifies the identity, the job runs in the `urbac` GitHub
+environment, and no secret is stored. A runner of your own needs what the
+[terraform-azure action](https://github.com/libre-devops/terraform-azure) needs, including
+PowerShell 7 and the Azure CLI. Its address is still added to the state account's firewall for the
+run, as a GitHub-hosted runner's is, even if it can already reach the account. The workflow runs
+only when someone with write access starts it, not for pull requests, so a fork cannot reach your
+runner through it. Neither option has been run against a real tenant yet.
 
-`just diff` and `just discover` read the tenant through Microsoft Graph and change nothing. They
-need a Graph token that carries `RoleManagement.Read.Defender` (or ReadWrite): put it in
-`URBAC_GRAPH_TOKEN`, or sign the Azure CLI in as an identity that holds it. `diff` exits 0 when the
-tenant matches the model, 1 when it differs, and 2 when it could not compare (no token, Graph
-refused, or what it would compare is not confirmed yet).
+`just diff` and `just discover` read the tenant through Microsoft Graph and are read-only. They need
+a Graph token with `RoleManagement.Read.Defender` (or ReadWrite). Put the token in
+`URBAC_GRAPH_TOKEN`, or sign the Azure CLI in as an identity that has the permission. `diff` exits 0
+when the tenant matches the model, 1 when it differs, and 2 when it could not compare (no token,
+Graph rejected the request, or the entries it would compare are not confirmed yet).
 
 ## Inputs
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `roles` | `[]` | The roles to deploy, by name. Empty deploys nothing. |
-| `create_groups` | `false` | Create an empty `SG-<role>` security group for each role in `roles` without one in `group_object_ids`, owned by the identity that applies the stack and by `group_owner_object_ids`. Needs `grant_group_creation` in `prerequisites/`. |
-| `group_object_ids` | `{}` | Existing security groups, by role name: each named `SG-` and the role's name, and given to that role alone. A group given here always wins over `create_groups`. |
-| `group_owner_object_ids` | `[]` | People or service principals to own each group the stack creates. |
-| `sentinel_workspace_names` | `null` | The Sentinel workspaces, by name, that replace every `sentinel_` set in the model. `null` keeps the model's. |
-| `check_principals` | `true` | Look each group up before assigning it, so a wrong id fails the plan by name, and the module can see that privileged roles go only to groups. |
-| `role_model_file` | `null` | Another role model. `null` is `role-model.yaml` here. |
-| `permission_catalogue_file` | `null` | Another catalogue. `null` is `permission-catalogue.yaml` here. |
+| `roles` | `[]` | The roles to deploy, by name. An empty list deploys nothing. |
+| `create_groups` | `false` | Creates an empty `SG-<role>` security group for each role in `roles` without one in `group_object_ids`, owned by the identity that applies the stack and by `group_owner_object_ids`. Needs `grant_group_creation` in `prerequisites/`. |
+| `group_object_ids` | `{}` | Existing security groups, by role name. Each must be named `SG-` followed by the role's name and be used for that role only. A group given here always takes precedence over `create_groups`. |
+| `group_owner_object_ids` | `[]` | People or service principals to add as owners of each group the stack creates. |
+| `sentinel_workspace_names` | `null` | The Sentinel workspaces, by name, that replace every `sentinel_` set in the model. `null` keeps the model's own. |
+| `check_principals` | `true` | Looks up each group before assigning it, so that a wrong id fails the plan by name and the module can check that privileged roles go only to groups. |
+| `role_model_file` | `null` | An alternative role model. `null` uses `role-model.yaml` in this folder. |
+| `permission_catalogue_file` | `null` | An alternative catalogue. `null` uses `permission-catalogue.yaml` in this folder. |
 
-In `urbac.yml` they come from the repository or environment variables `URBAC_ROLES` (a JSON list),
-`URBAC_CREATE_GROUPS`, `URBAC_GROUP_OBJECT_IDS` and `URBAC_GROUP_OWNER_OBJECT_IDS` (JSON) and
-`URBAC_SENTINEL_WORKSPACE_NAMES` (a JSON list). The workflow's own variables are these:
+In `urbac.yml` these inputs come from repository or environment variables: `URBAC_ROLES` (a JSON
+list), `URBAC_CREATE_GROUPS`, `URBAC_GROUP_OBJECT_IDS` and `URBAC_GROUP_OWNER_OBJECT_IDS` (JSON),
+and `URBAC_SENTINEL_WORKSPACE_NAMES` (a JSON list). The workflow also has its own variables:
 
-| Variable | Unset | What it does |
+| Variable | If unset | What it does |
 | --- | --- | --- |
 | `URBAC_CLIENT_ID` | the run fails to sign in | The client id of the identity the workflow signs in as. |
-| `URBAC_WORKSPACE` | `prd` | The Terraform workspace the state is kept in. Set it once for a tenant and leave it. |
-| `URBAC_RUNS_ON` | `"ubuntu-latest"` | The runner, as JSON. A variable on the repository or the organisation, never on the `urbac` environment: the runner is chosen before the environment's variables are read. |
+| `URBAC_WORKSPACE` | `prd` | The Terraform workspace that stores the state. Set it once for a tenant and do not change it. |
+| `URBAC_RUNS_ON` | `"ubuntu-latest"` | The runner, as JSON. Set it as a variable on the repository or the organisation, not on the `urbac` environment, because the runner is chosen before the environment's variables are read. |
 | `URBAC_SIGN_IN` | OIDC | `managed-identity` signs in as the managed identity attached to the runner. |
 
 ## Outputs
@@ -339,27 +345,28 @@ In `urbac.yml` they come from the repository or environment variables `URBAC_ROL
 | --- | --- |
 | `role_definition_ids` | Graph's id for each role definition, by role name. |
 | `role_assignment_ids` | Graph's id for each assignment, by role name. |
-| `group_object_ids` | The group each assigned role went to, by role name. |
-| `roles_without_group` | The roles defined but not assigned, for want of a group. |
+| `group_object_ids` | The group each assigned role was assigned to, by role name. |
+| `roles_without_group` | The roles that are defined but not assigned, because they have no group. |
 | `permission_keys` | Each deployed role's permission keys after inheritance. |
 
-Its state is kept beside the other stacks', under `azure-soc-accelerator-stacks-urbac.tfstate`.
+The stack's state is stored alongside the other stacks' state, under
+`azure-soc-accelerator-stacks-urbac.tfstate`.
 
-## Taking it away
+## Teardown
 
-`urbac.yml` with `destroy`, or `just destroy urbac`, removes the assignments, the role definitions
-and any groups the stack created. People lose what those roles gave them as soon as the roles go,
-in every workload already turned over to unified RBAC, so the workflow destroys nothing until
-`urbac` is typed in its confirm box.
+Running `urbac.yml` with `destroy`, or `just destroy urbac`, removes the assignments, the role
+definitions and any groups the stack created. People lose the access those roles gave them as soon
+as the roles are removed, in every workload already moved to unified RBAC. For that reason the
+workflow does not destroy anything until `urbac` is typed in its confirm box.
 
 ## Diagrams
 
-The pages are draw.io's, in [docs/diagrams/urbac.drawio](docs/diagrams/urbac.drawio). Edit the file
-in draw.io, then `just diagrams` exports each page to `docs/diagrams/export` as an SVG with the
-diagram embedded, which GitHub shows and draw.io still opens.
+The diagrams are draw.io pages in [docs/diagrams/urbac.drawio](docs/diagrams/urbac.drawio). Edit the
+file in draw.io, then run `just diagrams` to export each page to `docs/diagrams/export` as an SVG
+with the diagram embedded. GitHub renders the SVG and draw.io can still open it.
 
 | Page | What it shows |
 | --- | --- |
-| [Overview](docs/diagrams/export/urbac-Overview.svg) | What the stack reads, the two things you ask for, and what it makes: custom role definitions and their assignments in Defender XDR, each to one security group in Microsoft Entra ID, over the workloads and Sentinel workspaces the role names. |
-| [Sign-in and permissions](docs/diagrams/export/urbac-Sign-in-and-permissions.svg) | How `urbac.yml` signs in as the stack's identity with no secret, from a GitHub-hosted runner or your own, what refuses any other job, and each permission the identity holds and what it is for. |
-| [Model to tenant](docs/diagrams/export/urbac-Model-to-tenant.svg) | The nine steps of the first run in a tenant, in order: which read the tenant, which change it, and which are done by hand outside the tool. |
+| [Overview](docs/diagrams/export/urbac-Overview.svg) | What the stack reads, the two opt-ins, and what it creates: custom role definitions and their assignments in Defender XDR, each to one security group in Microsoft Entra ID, scoped to the role's workloads and Sentinel workspaces. |
+| [Sign-in and permissions](docs/diagrams/export/urbac-Sign-in-and-permissions.svg) | How `urbac.yml` signs in as the stack's identity without a secret, from a GitHub-hosted runner or your own, what blocks any other job, and each permission the identity has and what it is for. |
+| [Model to tenant](docs/diagrams/export/urbac-Model-to-tenant.svg) | The nine steps of the first run in a tenant, in order: which steps read the tenant, which change it, and which are done manually outside the tool. |

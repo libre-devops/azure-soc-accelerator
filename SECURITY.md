@@ -2,39 +2,40 @@
 
 ## Supported Versions
 
-Only `main` receives security fixes. The repository is a reference implementation, not a released product:
-fixes land on `main`, and a deployment built from an older commit takes them by moving to it.
+Only `main` receives security fixes. The repository is a reference implementation, not a released
+product. Fixes land on `main`, and a deployment built from an older commit gets them by updating to
+it.
 
 ## Scope
 
-The repository is Terraform, Logic App definitions, GitHub Actions workflows and one small app for
-Jira Cloud. It runs nothing of its own: what it builds runs in your Azure subscription and, for
-the app, on your Jira site, under your own identities.
+The repository contains Terraform, Logic App definitions, GitHub Actions workflows and one small
+app for Jira Cloud. It does not run anything itself. What it builds runs in your Azure subscription
+and, for the app, on your Jira site, under your own identities.
 
 In scope:
 
-- Access: a role assignment, identity or permission the stacks make that is wider than the work
-  it is for, or a resource reachable from a network it should not be.
-- The Logic App definitions: any way for a run to log, return or send on an access token, a
-  credential, or the contents of an incident or ticket to anywhere but the services it is meant to
-  reach; and any way for incident or ticket content to change what a run does beyond the data it
-  writes.
-- The Jira app in `apps/jira`: any way to have it act for a caller it should refuse (a token it
-  should not accept, or a check that can be skipped), to reach an issue that does not carry the
+- Access: a role assignment, identity or permission the stacks create that is broader than its
+  purpose needs, or a resource that is reachable from a network it should not be.
+- The Logic App definitions: any way for a run to log, return or forward an access token, a
+  credential, or the contents of an incident or ticket to anywhere other than the services it is
+  meant to reach. Also any way for incident or ticket content to change what a run does beyond the
+  data it writes.
+- The Jira app in `apps/jira`: any way to make it act for a caller it should reject (a token it
+  should not accept, or a check that can be skipped), to reach an issue that does not have the
   request's correlation id, or to log or return a token.
-- Secrets: any secret, key or real id committed to the repository, or any way for the stacks to
-  store one where a managed identity would serve.
+- Secrets: any secret, key or real id committed to the repository, or any case where the stacks
+  store one when a managed identity could be used instead.
 - The workflows in `.github/workflows/`: their permissions, any way for a pull request to run code
   with more than read access or to reach Azure, and the deploy and destroy workflows' sign-in.
 
 Out of scope:
 
 - Vulnerabilities in Azure, Microsoft Sentinel, Logic Apps, ServiceNow, Jira, Forge or any other
-  service the estate uses. Report those to their owners, for Microsoft through the
+  service the estate uses. Report those to their owners. For Microsoft, use the
   [Microsoft Security Response Center](https://msrc.microsoft.com/report).
-- Vulnerabilities in a Libre DevOps module or tool: report those in that module's or tool's own
+- Vulnerabilities in a Libre DevOps module or tool. Report those in that module's or tool's own
   repository, through its security policy.
-- Choices the documentation states, such as the roles the deploy identity is given in your own
+- Documented design choices, such as the roles the deploy identity is granted in your own
   subscription.
 
 ## Reporting a Vulnerability
@@ -43,7 +44,7 @@ Report privately using GitHub's private vulnerability reporting:
 
 **https://github.com/libre-devops/azure-soc-accelerator/security/advisories/new**
 
-Do **not** open a public issue for an undisclosed vulnerability, and never include a real access
+Do **not** open a public issue for an undisclosed vulnerability, and do not include a real access
 token, tenant id, subscription id or host name in a report. Use placeholders.
 
 Please include the affected stack, workflow or definition and the commit, reproduction steps, the

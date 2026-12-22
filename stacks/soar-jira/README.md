@@ -1,13 +1,13 @@
 # soar-jira
 
-The whole SOAR, raising its tickets in Jira Cloud. Jira has no way to trust a managed identity
-itself, so `ticket-jira` calls the small Forge app in [apps/jira](../../apps/jira/README.md), which
-checks the token Microsoft Entra ID issued to the ticket identity and then works in Jira as itself.
-No secret is stored on either side.
+The complete SOAR, with Jira Cloud as the ticket system. Jira cannot trust a managed identity
+directly, so `ticket-jira` calls the small Forge app in [apps/jira](../../apps/jira/README.md). The
+app validates the token Microsoft Entra ID issued to the ticket identity and then works in Jira as
+itself. Neither side stores a secret.
 
-Everything is built by [modules/soar](../../modules/soar/README.md), which has the design in full.
-This stack finds what `01-platform` made, by name, in `upstream.tf`, names everything, and hands the
-module the Jira settings.
+[modules/soar](../../modules/soar/README.md) builds everything and documents the full design. This
+stack looks up what `01-platform` created, by name, in `upstream.tf`. It sets the resource names
+and passes the Jira settings to the module.
 
 What the stack builds, what it uses from `01-platform`, and where the issues go:
 
@@ -15,26 +15,26 @@ What the stack builds, what it uses from `01-platform`, and where the issues go:
 
 ## How it works
 
-An automation rule runs the dispatcher on each new incident, which claims it on the ledger and calls
-the responder for its product, and the responder builds the ticket and has `ticket-jira` find or
-create the issue through the Forge app:
+An automation rule runs the dispatcher on each new incident. The dispatcher claims the incident on
+the ledger and calls the responder for its product. The responder builds the ticket and calls
+`ticket-jira`, which finds or creates the issue through the Forge app:
 
 ![Libre DevOps - SOAR with Jira Incident to Ticket Diagram](docs/diagrams/export/soar-jira-Incident-to-ticket.svg)
 
-Each responder takes the products its route names, lowest priority first, and adds its own sections
-to the issue; `responder-default` takes everything else:
+Routes are checked lowest priority first. Each responder handles the products on its route and adds
+its own sections to the issue. `responder-default` handles everything else:
 
 ![Libre DevOps - SOAR with Jira Responders Diagram](docs/diagrams/export/soar-jira-Responders.svg)
 
-There are seven: `purview` first (Microsoft Purview's data loss prevention and insider risk
-alerts), then identity, endpoint, email and cloud, `xdr` last, and the default.
-[Routes and responders](../../modules/soar/README.md#routes-and-responders) lists the products each
-takes and what it adds. A `purview` issue is titled "Confidential: " and opens with how to handle
-it; give it a project only the people cleared to see it can browse, as
-[A destination for confidential tickets](../../modules/soar/README.md#a-destination-for-confidential-tickets)
+There are seven responders. `purview` is checked first (Microsoft Purview's data loss prevention and
+insider risk alerts), then identity, endpoint, email and cloud, and `xdr` last. The seventh is the
+default. [Routes and responders](../../modules/soar/README.md#routes-and-responders) lists each
+responder's products and what it adds. A `purview` issue is titled "Confidential: " and starts with
+handling instructions. Send these issues to a project that only authorised staff can browse, as
+[Destination for confidential tickets](../../modules/soar/README.md#destination-for-confidential-tickets)
 shows.
 
-Not every product needs an issue. `skipped` names the alert products none is raised for:
+Not every product needs an issue. `skipped` lists the alert products that no issue is raised for:
 
 ```hcl
 skipped = {
@@ -42,105 +42,111 @@ skipped = {
 }
 ```
 
-An incident is left without an issue only when every one of its alerts comes from a product named
-there, and the `skipped` Logic App then says so on the incident and in `SocIncidents_CL`; one alert
-from any other product and the incident gets its issue as usual.
-[No ticket, by design](../../modules/soar/README.md#no-ticket-by-design) has the rule in full, and
-[Microsoft Defender XDR, component by component](../../modules/soar/README.md#microsoft-defender-xdr-component-by-component)
-the name each product's alerts carry.
+An incident is skipped only when every one of its alerts comes from a product in that list. The
+`skipped` Logic App then records that on the incident and in `SocIncidents_CL`. If even one alert
+comes from another product, the incident gets its issue as usual.
+[Skipped incidents](../../modules/soar/README.md#skipped-incidents) has the full rule, and
+[Defender XDR coverage](../../modules/soar/README.md#defender-xdr-coverage)
+lists the product name on each product's alerts.
 
-Once the issue exists, a change of status, severity or owner, or an alert added to the incident,
-reaches it through `sync`, and the sweep drives any incident whose issue is missing or out of step.
-A close the workflow will not make is noted on the issue once and asked for again later, and an
-issue someone closed while its incident was open is reopened, or carried on in a new one where
-the workflow offers no way back.
-[What sync does with a change](../../modules/soar/README.md#what-sync-does-with-a-change) has each
-case:
+Once the issue exists, `sync` applies later changes to it: a change of status, severity or owner, or
+an alert added to the incident. The sweep picks up any incident whose issue is missing or out of
+sync. If the workflow rejects a close, the refusal is noted on the issue once and the close is
+retried later. If someone closes an issue while its incident is still open, the issue is reopened.
+Where the workflow offers no way back, the incident continues in a new issue.
+[How sync handles a change](../../modules/soar/README.md#how-sync-handles-a-change) covers
+each case:
 
 ![Libre DevOps - SOAR with Jira Sync and Sweep Diagram](docs/diagrams/export/soar-jira-Sync-and-sweep.svg)
 
-Microsoft Sentinel goes on adding alerts and entities to an incident after the issue opens, and an
-entity arriving on its own starts no automation rule. So `watch`, a timer, sends each new issue's
-incident through the dispatcher again 5, 15, 35 and 75 minutes after the issue opened, and `sync`
-names on the issue each alert and entity it has not been told of, made safe to read.
-[Alerts and entities that arrive later](../../modules/soar/README.md#alerts-and-entities-that-arrive-later)
-says how.
+Microsoft Sentinel keeps adding alerts and entities to an incident after the issue opens, and an
+entity that arrives on its own does not trigger an automation rule. The `watch` timer therefore
+re-runs each new issue's incident through the dispatcher 5, 15, 35 and 75 minutes after the issue
+opened. `sync` then adds to the issue each alert and entity that is not on it yet, in a form that is
+safe to read.
+[Late alerts and entities](../../modules/soar/README.md#late-alerts-and-entities)
+explains how.
 
-## What it needs
+## Requirements
 
-[docs/jira.md](../../docs/jira.md) sets the app and the site up, in order. Before the first
-apply, [prerequisites](prerequisites/README.md), a folder of its own inside this one, makes the app
-registration the Forge app accepts tokens for. The stack needs three values:
+[docs/jira.md](../../docs/jira.md) covers the setup of the app and the site, in order. Before the
+first apply, apply [prerequisites](prerequisites/README.md), a separate folder inside this stack. It
+creates the app registration that the Forge app accepts tokens for. The stack has three required
+variables:
 
 | Variable | What it is |
 | --- | --- |
-| `jira_web_trigger_url` | The web trigger of the Forge app, as `forge webtrigger create` prints it. |
-| `jira_audience` | What the ticket identity asks Microsoft Entra ID for a token for: `api://<application id>` of that app registration, the prerequisites' `jira_audience` output. |
+| `jira_web_trigger_url` | The Forge app's web trigger URL, as `forge webtrigger create` prints it. |
+| `jira_audience` | The audience the ticket identity requests a Microsoft Entra ID token for: `api://<application id>` of that app registration. It is the prerequisites' `jira_audience` output. |
 | `jira_project` | The key of the project issues are raised in, such as `SOC`. |
 
-Everything else has a default. The Jira ones (`jira_issue_type`, `jira_priority_map`, `jira_labels`,
-the statuses and the resolution) are described in `variables.tf` and in the guide; a value left
-unset takes the module's own default. So do `responders`, the routes and what each responder does
-with its tickets, `skipped`, the products no issue is raised for, and `ticket_destinations`, the other projects a responder or an intake caller can
-raise an issue in by name, which the module passes to `ticket-jira`.
+Every other variable has a default. The Jira variables (`jira_issue_type`, `jira_priority_map`,
+`jira_labels`, the statuses and the resolution) are described in `variables.tf` and in the guide. A
+variable left unset uses the module's default. The same applies to these:
 
-The two timers are set the same way: `sweep`, and `watch`, which runs every 5 minutes and sends an
-incident through 5, 15, 35 and 75 minutes after its issue opened (`interval_minutes` and
-`offsets_minutes`). `dispatcher_allowed_caller_ips` and `intake_allowed_caller_ips` narrow the
-addresses that may call the dispatcher and intake; empty, the default, leaves each trigger's signed
-URL as the gate. `automation_rule_order` places the two automation rules among the workspace's
-others: the rule for a new incident takes that number, and the rule for a changed one the next.
+- `responders` sets the routes and what each responder does with its tickets.
+- `skipped` lists the products no issue is raised for.
+- `ticket_destinations` lists the other projects a responder or an intake caller can raise an issue
+  in, by name. The module passes it to `ticket-jira`.
 
-`ticket-jira` signs in to the Forge app as the ticket identity, which is fenced to Logic Apps in its
-own region and holds no Azure role:
+The two timers, `sweep` and `watch`, are configured the same way. `watch` runs every 5 minutes and
+re-runs an incident 5, 15, 35 and 75 minutes after its issue opened (`interval_minutes` and
+`offsets_minutes`). `dispatcher_allowed_caller_ips` and `intake_allowed_caller_ips` restrict the
+addresses that can call the dispatcher and intake. Both are empty by default, which leaves each
+trigger's signed URL as the access control. `automation_rule_order` sets the position of the two
+automation rules among the workspace's other rules. The rule for a new incident uses that number,
+and the rule for a changed incident uses the next one.
+
+`ticket-jira` signs in to the Forge app as the ticket identity. The identity is restricted to
+Logic Apps in its own region and has no Azure role:
 
 ![Libre DevOps - SOAR with Jira Sign-in Diagram](docs/diagrams/export/soar-jira-Ticket-sign-in.svg)
 
-Microsoft's UnifiedActions service principal, which the Defender portal's newer permission model
-for playbooks works through, has to be in the tenant before the first apply. Some tenants have it
-already; `just defender-unified-actions` adds it where it is missing, run once by an admin. See
+Microsoft's UnifiedActions service principal must be in the tenant before the first apply. The
+Defender portal's newer permission model for playbooks works through it. Some tenants already have
+it. Otherwise an admin adds it once with `just defender-unified-actions`. See
 [docs/defender.md](../../docs/defender.md). `defender_unified_actions = false` leaves its role out.
 
-Every role the stack grants, to whom, and at which scope:
+Every role the stack grants, who receives it, and at which scope:
 
 ![Libre DevOps - SOAR with Jira Permissions Diagram](docs/diagrams/export/soar-jira-Permissions.svg)
 
-## Applying it
+## Deployment
 
-After the numbered stacks, with the deploy workflow (`stack` set to `soar` or `all`, and `soar` to
-`jira`), or from your own machine:
+Apply it after the numbered stacks, either with the deploy workflow (`stack` set to `soar` or `all`,
+and `soar` set to `jira`) or from your own machine:
 
 ```sh
-just soar=jira apply prerequisites   # once, first: the app registration
+just soar=jira apply prerequisites   # run once, first: creates the app registration
 just soar=jira apply soar
 ```
 
-An environment has one SOAR stack at a time: the SOAR stacks give their resources the same names.
-To take it away, the other way round: `just soar=jira destroy soar`, then
+An environment can have only one SOAR stack at a time, because the SOAR stacks give their resources
+the same names. To tear it down, reverse the order: `just soar=jira destroy soar`, then
 `just soar=jira destroy prerequisites`.
 
-## What it gives back
+## Outputs
 
 | Output | What it is |
 | --- | --- |
-| `ticket_identity_principal_id` | The ticket identity's object id: the value the Forge app is told to answer (`ENTRA_ALLOWED_OBJECT_IDS`). |
+| `ticket_identity_principal_id` | The ticket identity's object id. Set it in the Forge app's `ENTRA_ALLOWED_OBJECT_IDS` so that the app accepts its calls. |
 | `ticket_identity_client_id`, `ticket_identity_id` | The same identity's client id and resource id. |
 | `ticket_identity_assignment_restrictions` | The resource types the identity can be assigned to, as Azure returns them. |
 | `workflow_names`, `workflow_ids` | The Logic Apps. |
-| `automation_rule_ids` | The rules that run the dispatcher. |
-| `resource_group_name`, `resource_group_id` | Where it all is. |
+| `automation_rule_ids` | The automation rules that run the dispatcher. |
+| `resource_group_name`, `resource_group_id` | The SOAR resource group. |
 
 ## Diagrams
 
-The pages are draw.io's, in [docs/diagrams/soar-jira.drawio](docs/diagrams/soar-jira.drawio).
-Edit the file in draw.io, then `just diagrams` exports each page to `docs/diagrams/export` as an SVG
-with the diagram embedded, which GitHub shows and draw.io still opens.
+The diagrams are draw.io pages in [docs/diagrams/soar-jira.drawio](docs/diagrams/soar-jira.drawio).
+Edit the file in draw.io, then run `just diagrams` to export each page to `docs/diagrams/export` as
+an SVG with the diagram embedded. GitHub renders the SVG, and draw.io can still open it.
 
 | Page | What it shows |
 | --- | --- |
 | [Overview](docs/diagrams/export/soar-jira-Overview.svg) | What the stack builds in the SOAR resource group and the workspace, what it uses from `01-platform`, and where the issues go. |
-| [Incident to ticket](docs/diagrams/export/soar-jira-Incident-to-ticket.svg) | One incident to a Jira issue, call by call, and what the dispatcher decides. |
-| [Responders](docs/diagrams/export/soar-jira-Responders.svg) | Which responder takes which product, in what order, what each adds to the issue, and which incidents `skipped` takes, raising none. |
-| [Sync and sweep](docs/diagrams/export/soar-jira-Sync-and-sweep.svg) | How a change to the incident reaches the issue, what `sync` tells Jira, and how the two timers send an incident through again: the sweep for what was missed, `watch` for a new issue. |
-| [Ticket sign-in](docs/diagrams/export/soar-jira-Ticket-sign-in.svg) | How `ticket-jira` signs in to the Forge app with no secret, what the app checks, what fences the identity, and who sets up each part. |
-| [Permissions](docs/diagrams/export/soar-jira-Permissions.svg) | Every role assignment the stack makes: who holds it, and at which scope. |
+| [Incident to ticket](docs/diagrams/export/soar-jira-Incident-to-ticket.svg) | How one incident becomes a Jira issue, call by call, and what the dispatcher decides. |
+| [Responders](docs/diagrams/export/soar-jira-Responders.svg) | Which responder handles which product, in what order, what each adds to the issue, and which incidents go to `skipped`, which raises no issue. |
+| [Sync and sweep](docs/diagrams/export/soar-jira-Sync-and-sweep.svg) | How a change to the incident reaches the issue, what `sync` sends to Jira, and how the two timers re-run an incident. The sweep covers anything that was missed, and `watch` covers a new issue. |
+| [Ticket sign-in](docs/diagrams/export/soar-jira-Ticket-sign-in.svg) | How `ticket-jira` signs in to the Forge app with no secret, what the app checks, how the identity is restricted, and who sets up each part. |
+| [Permissions](docs/diagrams/export/soar-jira-Permissions.svg) | Every role assignment the stack creates, with its principal and scope. |

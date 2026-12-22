@@ -81,7 +81,7 @@ variable "roles" {
 
   validation {
     condition     = alltrue([for role in var.roles : try(length(local.unconfirmed_keys[role]), 0) == 0])
-    error_message = "These roles use permissions the catalogue has not confirmed, so they are refused: ${join("; ", [for role in sort(tolist(var.roles)) : "${role} (${join(", ", local.unconfirmed_keys[role])})" if try(length(local.unconfirmed_keys[role]), 0) > 0])}. Confirm each key's action strings in a tenant and record them in permission-catalogue.yaml (README.md, The first run in a tenant), or take the role out of roles."
+    error_message = "These roles use permissions the catalogue has not confirmed, so they are refused: ${join("; ", [for role in sort(tolist(var.roles)) : "${role} (${join(", ", local.unconfirmed_keys[role])})" if try(length(local.unconfirmed_keys[role]), 0) > 0])}. Confirm each key's action strings in a tenant and record them in permission-catalogue.yaml (README.md, First run in a tenant), or take the role out of roles."
   }
 
   validation {

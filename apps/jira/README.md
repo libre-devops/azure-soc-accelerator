@@ -1,32 +1,32 @@
-# The Jira ticket app
+# Jira ticket app
 
-A Forge app that stands in front of Jira Cloud for the `ticket-jira` Logic App. It has one web
-trigger, which takes the request every ticket Logic App is called with and opens, notes, closes or
-reopens an issue. The caller proves who it is with a token Microsoft Entra ID issued to a managed
-identity, and the app checks that token itself before it reads the request. It stores no secret, and
-neither does its caller.
+A Forge app that sits in front of Jira Cloud for the `ticket-jira` Logic App. It has one web
+trigger, which accepts the same request every ticket Logic App is called with and opens, notes,
+closes or reopens an issue. The caller authenticates with a token Microsoft Entra ID issued to a
+managed identity, and the app validates that token itself before it reads the request. Neither the
+app nor its caller stores a secret.
 
-Deploying it, installing it on a site and joining it to the SOAR stack is in
-[docs/jira.md](../../docs/jira.md).
+[docs/jira.md](../../docs/jira.md) covers deploying the app, installing it on a site and connecting
+it to the SOAR stack.
 
 ## Layout
 
-| File | What it holds |
+| File | What it contains |
 | --- | --- |
-| `manifest.yml` | The web trigger, the function behind it, the index on the correlation id, the scopes and the one outside address the app may reach. |
-| `src/index.js` | The web trigger's function. It joins the files below to the Forge runtime and decides nothing. |
-| `src/handler.js` | One request from the first byte to the answer: the method, the settings, the token, the body, then the operation. |
+| `manifest.yml` | The web trigger, the function behind it, the index on the correlation id, the scopes and the single external address the app is allowed to reach. |
+| `src/index.js` | The web trigger's function. It connects the files below to the Forge runtime and contains no logic. |
+| `src/handler.js` | Handles one request from the first byte to the response: the method, the settings, the token, the body, then the operation. |
 | `src/config.js` | The settings, read from the app's environment variables. |
-| `src/auth.js` | The token check, and the tenant's signing keys it is checked against. |
-| `src/contract.js` | Reads and checks the request body. |
-| `src/tickets.js` | The four operations, in Jira's terms, and what becomes of a closed issue an incident still needs. |
+| `src/auth.js` | The token check, and the tenant's signing keys the token is checked against. |
+| `src/contract.js` | Reads and validates the request body. |
+| `src/tickets.js` | The four operations, in Jira's terms, and what happens to a closed issue that an incident still needs. |
 | `src/client.js` | The Jira REST calls, made as the app. |
-| `src/adf.js` | Builds a description or a comment in Atlassian Document Format, and copies a closed issue's description into the issue that carries it on. |
-| `src/errors.js` | A refusal: the status to answer with, a code and a sentence. |
-| `test/` | The tests, with stand-ins for Microsoft Entra ID's keys and for Jira. |
+| `src/adf.js` | Builds a description or a comment in Atlassian Document Format, and copies a closed issue's description into the issue that continues it. |
+| `src/errors.js` | An error response: the status to return, a code and a sentence. |
+| `test/` | The tests, with mocks for Microsoft Entra ID's keys and for Jira. |
 
-Everything that decides anything is outside `src/index.js` and needs neither Forge nor Jira, which
-is what lets the tests run it.
+All the logic is outside `src/index.js` and depends on neither Forge nor Jira, so the tests can run
+it directly.
 
 ## Tests
 
@@ -34,14 +34,15 @@ is what lets the tests run it.
 npm test
 ```
 
-They need Node.js 22 or later and nothing else: no Forge account, no install and no network. They
-make their own key pair, sign their own tokens, and stand in for the endpoint that serves the
-tenant's keys and for Jira.
+The tests need only Node.js 22 or later. They need no Forge account, no install and no network. They
+generate their own key pair, sign their own tokens, and mock both the endpoint that serves the
+tenant's keys and Jira.
 
-## The request
+## Request
 
-A POST to the web trigger with a bearer token and a JSON body: the contract every ticket Logic App
-is called with, and a `jira` object that carries the deployment's settings for the project.
+A request is a POST to the web trigger with a bearer token and a JSON body. The body is the contract
+every ticket Logic App is called with, plus a `jira` object that contains the deployment's settings
+for the project.
 
 ```json
 {
@@ -70,25 +71,25 @@ is called with, and a `jira` object that carries the deployment's settings for t
 | Member | Used by | What it is |
 | --- | --- | --- |
 | `operation` | all | `open`, `note`, `close` or `reopen`. |
-| `correlationId` | all | The incident's correlation id: 1 to 128 letters, digits, dots, colons, underscores and hyphens. It is stored on the issue and searched for. |
-| `jira.project` | all | The project key. The only member of `jira` that must be there. |
-| `jira.issueType`, `jira.priorityMap`, `jira.labels` | `open` | The issue type (`Task` when it is left out), the priority for each severity, and the labels. |
-| `jira.closeStatus`, `jira.closeResolution` | `close` | A status to close into and a resolution to send, when the workflow's own are not wanted. |
-| `jira.reopenStatus` | `reopen`, and a `note` that carries on | A status to reopen into. |
-| `ticket` | `open` | The ticket, in a form no ticket system owns. The app reads the members shown and nothing else. |
+| `correlationId` | all | The incident's correlation id: 1 to 128 letters, digits, dots, colons, underscores and hyphens. It is stored on the issue and used to search for it. |
+| `jira.project` | all | The project key. The only required member of `jira`. |
+| `jira.issueType`, `jira.priorityMap`, `jira.labels` | `open` | The issue type (`Task` if omitted), the priority for each severity, and the labels. |
+| `jira.closeStatus`, `jira.closeResolution` | `close` | A status to close into and a resolution to send, used in place of the workflow's own. |
+| `jira.reopenStatus` | `reopen`, and a `note` with `carryOnIfClosed` | A status to reopen into. |
+| `ticket` | `open` | The ticket, in a form that is not specific to any ticket system. The app reads only the members shown. |
 | `ticketId` | `note`, `close`, `reopen` | The issue's id or its key. |
 | `note` | `note`, `reopen` | The text of the comment. |
-| `carryOnIfClosed` | `note` | `true` when the caller knows the incident is still open. An issue someone closed in Jira is then brought back with the note (see below). Left out or `false`, the note is added to the issue whatever state it is in. Anything but `true` or `false` is refused. |
+| `carryOnIfClosed` | `note` | `true` when the caller knows the incident is still open. An issue that someone closed in Jira is then reopened, or continued in a new issue, with the note (see below). If it is omitted or `false`, the note is added to the issue regardless of its state. Any value other than `true` or `false` is rejected. |
 | `resolution` | `close` | The text of the closing comment. |
 
-What identifies something is held to a strict form and refused otherwise. What is only shown to a
-person is taken as it comes and cut to a sensible size, so an odd title never costs an incident its
-ticket.
+Identifiers must match a strict format and are rejected otherwise. Text that is only displayed to a
+person is accepted as it is and truncated to a sensible length, so an unusual title does not stop an
+incident from getting its ticket.
 
-## The answer
+## Response
 
-200, and the same six members whatever the operation, with up to three more that say what Jira
-would not do:
+The response is a 200 with the same six members for every operation, plus up to three more that
+report what Jira would not do:
 
 ```json
 {
@@ -104,45 +105,47 @@ would not do:
 `state` is `closed` when the issue's status is in the Done category and `open` otherwise. `created`
 is true only when this request created the issue.
 
-An `open` asks Jira for the priority the request maps the severity to. When Jira refuses the issue
-for that field alone (a 400 that names `priority` and nothing else: the project's issue type has no
-Priority, or the site has no priority of that name), the issue is asked for once more without a
-priority, and the log says so. Any other refusal is passed on as it is.
+An `open` asks Jira for the priority that the request maps the severity to. If Jira rejects the
+issue because of that field only, the app retries once without a priority and logs that it did. That
+case is a 400 whose only named field is `priority`, which happens when the project's issue type has
+no Priority or the site has no priority of that name. Any other rejection is returned unchanged.
 
-| Member | When it is there | What it says |
+| Member | When it is present | What it means |
 | --- | --- | --- |
-| `refused` | A `close` Jira would not make. | Why, in a sentence: the workflow offers no transition to a closed status from where the issue stands (and what it does offer), or Jira refused the transition itself with a 400, a 403 or a 422 (a validator, a field the transition's screen requires, a permission, a workflow set up wrongly), with Jira's status and reason. `state` is `open`, the issue is not told it was closed, and asking again later is safe. |
-| `reopened` | A `reopen`, or a `note` that carries on, for an issue that was closed and is now open again. | `true`. |
-| `continues` | A `reopen`, or a `note` that carries on, for a closed issue Jira would not reopen. | The key of the closed issue. The six members then describe the issue that carries the incident on, and `created` says whether this request made it. |
+| `refused` | A `close` that Jira would not perform. | The reason, in a sentence. Either the workflow offers no transition to a closed status from the issue's current status (the sentence lists what it does offer), or Jira rejected the transition itself with a 400, a 403 or a 422 (a validator, a field the transition's screen requires, a permission, or a misconfigured workflow), in which case the sentence includes Jira's status and reason. `state` is `open`, no closing comment is added to the issue, and retrying later is safe. |
+| `reopened` | A `reopen`, or a `note` with `carryOnIfClosed`, for an issue that was closed and is now open again. | `true`. |
+| `continues` | A `reopen`, or a `note` with `carryOnIfClosed`, for a closed issue that Jira would not reopen. | The key of the closed issue. The six members then describe the issue that continues the incident, and `created` shows whether this request created it. |
 
-Jira declining to close or to reopen an issue is answered and not refused, because nothing the caller
-could send differently would change it. The caller decides what it means.
+When Jira declines to close or reopen an issue, the app returns a normal answer and not an error,
+because nothing the caller could send differently would change the outcome. The caller decides how
+to handle it.
 
-## A closed issue the incident still needs
+## Reopening or continuing a closed issue
 
-A `reopen`, and a `note` with `carryOnIfClosed`, both bring a closed issue back:
+Both a `reopen` and a `note` with `carryOnIfClosed` act on a closed issue as follows:
 
-1. The issue is moved to an open status, then told why in a comment (the note, under a line saying
-   the incident is still open when it was a note that brought it back).
-2. Where the workflow offers no transition to an open status, or Jira refuses it, the incident is
-   carried on in a new issue. It goes to the project and issue type the request names, takes the
-   closed issue's summary and priority, and carries the same correlation id. Its description names
-   the closed issue with a link, says why it was not reopened in Jira's words, then repeats what the
-   closed issue said. The note is its first comment, and the closed issue is told where the incident
-   went.
+1. The issue is moved to an open status, then a comment explains why. The comment is the note,
+   under a line saying the incident is still open when a note caused the reopen.
+2. If the workflow offers no transition to an open status, or Jira rejects the transition, the
+   incident continues in a new issue. The new issue is created in the project and issue type from
+   the request, copies the closed issue's summary and priority, and has the same correlation id. Its
+   description links to the closed issue, gives Jira's reason for not reopening it, then repeats the
+   closed issue's description. The note is its first comment, and a comment on the closed issue
+   links to the new one.
 
-What the closed issue said is copied, not passed on as it stands: a description people have edited
-can hold pictures, tables and mentions that belong to the issue they were added to, and Jira refuses
-a new issue that repeats them. Paragraphs, headings, lists, the usual marks and links are kept, and
-of anything else its text. If Jira still refuses the copy (a 400), the issue is made once more
-without it: no priority, and a description that only names the closed issue.
+The closed issue's description is copied selectively and not reused as it stands. A description that
+people have edited can contain images, tables and mentions that belong to the issue they were added
+to, and Jira rejects a new issue that repeats them. Paragraphs, headings, lists, the usual marks and
+links are kept. For anything else, only its text is kept. If Jira still rejects the copy (a 400),
+the app creates the issue once more without it, with no priority and a description that only refers
+to the closed issue.
 
-Asking twice gives the same issue. An open issue that carries the correlation id and is not the
-closed one is taken to be the one that already carries the incident on, and nothing is created.
-Jira's search trails a new issue by a moment, so the caller must not ask again at once for anything
-that may create an issue: the `ticket-jira` Logic App never does.
+Repeating the request returns the same issue. An open issue that has the correlation id and is not
+the closed one is treated as the issue that already continues the incident, and no new issue is
+created. Jira's search lags slightly behind a new issue, so the caller must not immediately repeat a
+request that may create an issue. The `ticket-jira` Logic App never does.
 
-A refusal is the status below and a body of the same shape every time:
+An error response has one of the statuses below and a body that always has the same shape:
 
 ```json
 { "error": { "code": "TicketMismatch", "message": "The issue SOC-7 does not carry this correlation id, so it is left alone." } }
@@ -150,31 +153,31 @@ A refusal is the status below and a body of the same shape every time:
 
 | Status | Code | When |
 | --- | --- | --- |
-| 400 | `InvalidRequest` | The body is not JSON, or not a request the app answers. |
+| 400 | `InvalidRequest` | The body is not JSON, or is not a request the app supports. |
 | 401 | `MissingToken` | No bearer token was presented. |
-| 401 | `InvalidToken` | The token is not one this tenant issued for this app, or is outside its lifetime. |
-| 403 | `CallerNotAllowed` | The token is good, and it is for an identity the app has not been told to answer. |
-| 403 | `ProjectNotAllowed` | The project is not one the app has been told to work in. |
-| 404 | `TicketNotFound` | Jira has no such issue, or the app may not see it. |
-| 405 | `MethodNotAllowed` | Anything but a POST. |
-| 409 | `TicketMismatch` | The issue does not carry the request's correlation id. |
+| 401 | `InvalidToken` | The token was not issued by this tenant for this app, or is outside its lifetime. |
+| 403 | `CallerNotAllowed` | The token is valid, but it belongs to an identity the app is not configured to accept. |
+| 403 | `ProjectNotAllowed` | The project is not one the app is configured to work in. |
+| 404 | `TicketNotFound` | Jira has no such issue, or the app is not allowed to see it. |
+| 405 | `MethodNotAllowed` | Any method other than POST. |
+| 409 | `TicketMismatch` | The issue does not have the request's correlation id. |
 | 500 | `Unexpected` | A fault in the app. Its log has the detail. |
-| 502 | `JiraFailed` | Jira refused any other call or could not be reached. The message carries Jira's status and reason. |
-| 503 | `NotConfigured` | A setting below is missing or malformed. The log says which. |
-| 503 | `KeysUnavailable` | The tenant's signing keys could not be read, so no token can be checked. |
+| 502 | `JiraFailed` | Jira rejected any other call or could not be reached. The message includes Jira's status and reason. |
+| 503 | `NotConfigured` | A setting below is missing or malformed. The log shows which one. |
+| 503 | `KeysUnavailable` | The tenant's signing keys could not be read, so no token can be validated. |
 
-Every answer is JSON and is marked `Cache-Control: no-store`.
+Every response is JSON and has the header `Cache-Control: no-store`.
 
 ## Settings
 
-Forge environment variables, set with `forge variables set`. A change takes effect at the next
-`forge deploy`. None of them is a secret.
+The settings are Forge environment variables, set with `forge variables set`. A change takes effect
+at the next `forge deploy`. None of them is a secret.
 
 | Variable | What it is |
 | --- | --- |
-| `ENTRA_TENANT_ID` | The tenant whose tokens are accepted: a tenant id. |
-| `ENTRA_AUDIENCE` | The audience a token must be issued for: the application id of the app registration that stands for this app. `api://<application id>` names the same one, and giving either accepts both. Several are separated by commas. |
+| `ENTRA_TENANT_ID` | The id of the tenant whose tokens are accepted. |
+| `ENTRA_AUDIENCE` | The audience a token must be issued for, which is the application id of the app registration that represents this app. `api://<application id>` identifies the same audience, and setting either form accepts both. Separate several audiences with commas. |
 | `ENTRA_ALLOWED_OBJECT_IDS` | The object id of each managed identity allowed to call, separated by commas. |
-| `JIRA_ALLOWED_PROJECTS` | Optional. Project keys separated by commas. When it is set, the app works in those projects and no others. |
+| `JIRA_ALLOWED_PROJECTS` | Optional. Project keys separated by commas. When it is set, the app works only in those projects. |
 
-Until the first three are set, the app answers every caller 503 `NotConfigured`.
+Until the first three are set, the app returns 503 `NotConfigured` to every caller.

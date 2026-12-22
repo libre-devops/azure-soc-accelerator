@@ -1,75 +1,76 @@
 # soar-servicenow-oidc: prerequisites
 
-What the SOAR stack needs in Microsoft Entra ID before its first apply: the app registration that
-stands for the ServiceNow instance. It is Terraform like everything else here, so what it is and
-how it is set is written down in this folder. It is applied with the same checks and the same
-state account as the stacks, and it goes again with one destroy.
+Before its first apply, the SOAR stack needs an app registration in Microsoft Entra ID that
+represents the ServiceNow instance. This folder creates it. It is Terraform, like the rest of the
+repository, so what it creates and how it is configured are defined here. It is applied with the
+same checks and the same state account as the stacks, and one destroy removes it.
 
 ## What it creates
 
 | What | Name | Why |
 | --- | --- | --- |
-| App registration | `ServiceNow inbound (<environment>)` | The audience. The ticket identity asks Microsoft Entra ID for a token for `api://<application id>`, and ServiceNow accepts a token only when it was issued for this application. |
+| App registration | `ServiceNow inbound (<environment>)` | The audience. The ticket identity requests a Microsoft Entra ID token for `api://<application id>`, and ServiceNow accepts a token only if it was issued for this application. |
 | Service principal | the same | Without it, Microsoft Entra ID has nothing in the tenant to issue a token for. |
 
-It issues version 2 tokens, whose issuer and audience are the two values ServiceNow is given; a
-version 1 token carries others, and ServiceNow refuses it. Nothing signs in as the application: it
-has no secret, certificate or federated credential, asks for no API permission, is granted no role,
-and nothing is consented to. Whoever applies this folder owns it, with anyone named in `owners`.
+The app registration issues version 2 tokens. Their issuer and audience are the two values
+configured in ServiceNow. A version 1 token has different values, and ServiceNow rejects it. Nothing
+signs in as the application. It has no secret, certificate or federated credential, requests no API
+permission, is granted no role, and has no consent granted. The person who applies this folder owns
+the app registration, together with anyone listed in `owners`.
 
-It is made by the [service-principal module](https://registry.terraform.io/modules/libre-devops/service-principal/azuread/latest),
-whose `identifier_uris` output gives back the `api://` identifier it mints.
+It is created with the [service-principal module](https://registry.terraform.io/modules/libre-devops/service-principal/azuread/latest),
+whose `identifier_uris` output returns the `api://` identifier the module generates.
 
-## Who applies it
+## Required permissions
 
-Someone signed in to the Azure CLI whom Microsoft Entra ID lets create app registrations, once for
-each environment, before the SOAR stack. Not the deploy workflow: creating app registrations is a
-right the deploy identity has no need of. You also need Storage Blob Data Contributor on the state
-account, as for the stacks.
+Someone signed in to the Azure CLI who is allowed to create app registrations in Microsoft Entra ID
+applies it once for each environment, before the SOAR stack. The deploy workflow does not apply it,
+because the deploy identity does not need the right to create app registrations. You also need
+Storage Blob Data Contributor on the state account, as you do for the stacks.
 
-## Applying it
+## Deployment
 
 ```sh
-just apply prerequisites                  # dev, for the SOAR just takes by default
+just apply prerequisites                  # dev, for the default SOAR
 just workspace=tst apply prerequisites    # another environment
 ```
 
-Its outputs:
+Outputs:
 
 | Output | What it is |
 | --- | --- |
-| `servicenow_audience` | `api://<application id>`: the SOAR stack's `servicenow_audience`. |
-| `application_client_id` | The application id, which `just servicenow-setup` gives ServiceNow. |
+| `servicenow_audience` | `api://<application id>`. Use it as the SOAR stack's `servicenow_audience`. |
+| `application_client_id` | The application id, which `just servicenow-setup` passes to ServiceNow. |
 | `service_principal_object_id` | The service principal's object id. |
-| `display_name` | The name `just servicenow-setup` finds it by. |
+| `display_name` | The name `just servicenow-setup` uses to look the app registration up. |
 
-Then hand `servicenow_audience` to the SOAR stack, as `TF_VAR_servicenow_audience` on your own
-machine or as the `SERVICENOW_AUDIENCE` variable of the deploy workflow:
+Pass `servicenow_audience` to the SOAR stack, as `TF_VAR_servicenow_audience` on your own machine or
+as the deploy workflow's `SERVICENOW_AUDIENCE` variable:
 
 ```sh
 export TF_VAR_servicenow_audience="api://<application id>"
 just apply soar
 ```
 
-[docs/servicenow.md](../../../docs/servicenow.md) has the whole order: this folder, the SOAR stack,
-then ServiceNow.
+[docs/servicenow.md](../../../docs/servicenow.md) covers the full sequence: this folder, the SOAR
+stack, then ServiceNow.
 
-Its state is kept beside the stacks', under its own key:
+The state is stored alongside the stacks' state under its own key,
 `azure-soc-accelerator-soar-servicenow-oidc-prerequisites.tfstate`, with one state for each
 workspace.
 
-## Taking it away
+## Teardown
 
-After the SOAR stack is destroyed:
+Destroy it after the SOAR stack:
 
 ```sh
 just destroy prerequisites
 ```
 
 Microsoft Entra ID keeps a deleted app registration for 30 days under Deleted applications, where it
-can be restored or deleted for good. Applying this folder again makes a new one, with a new
-application id: run `just servicenow-setup` again so that ServiceNow accepts it, and give the SOAR
-stack the new `servicenow_audience`.
+can be restored or permanently deleted. Applying this folder again creates a new app registration
+with a new application id. Run `just servicenow-setup` again so that ServiceNow accepts it, and pass
+the new `servicenow_audience` to the SOAR stack.
 
-What `just servicenow-setup` wrote to the instance stays there: see
-[docs/servicenow.md](../../../docs/servicenow.md#taking-it-away).
+The destroy does not remove what `just servicenow-setup` wrote to the instance. See
+[docs/servicenow.md](../../../docs/servicenow.md#teardown).

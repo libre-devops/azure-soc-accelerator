@@ -17,43 +17,43 @@ The most effective way to propose a change is a pull request following the
    [Libre DevOps standards](https://libredevops.org/docs/documents): the
    [Terraform standard](https://libredevops.org/docs/documents/terraform-standards/) and the
    [Azure naming convention](https://libredevops.org/docs/documents/azure-naming-convention/).
-3. Build from the published Libre DevOps modules, by their registry source with a pessimistic pin.
-   If a module is missing or lacks what you need, open an issue rather than adding the resource by
-   hand.
-4. Keep each stack to itself: a value one stack takes from another is read in that stack's
-   `upstream.tf` and nowhere else. What every SOAR stack shares lives in `modules/soar`, and a SOAR
-   stack only finds the platform, names things and passes its ticket system's settings on.
-5. Run `just ci`, which runs everything CI does, and the tests: the format and validate checks on
+3. Build from the published Libre DevOps modules, referenced by their registry source with a
+   pessimistic pin. If a module is missing or lacks what you need, open an issue instead of
+   declaring the resource directly.
+4. Keep each stack self-contained. A stack reads a value from another stack only in its own
+   `upstream.tf`. Code that every SOAR stack shares lives in `modules/soar`. A SOAR stack itself
+   only looks up the platform, sets names and passes its ticket system's settings to the module.
+5. Run `just ci`. It runs everything CI runs, plus the tests: the format and validate checks on
    every stack and module, tflint, trivy, the Logic App definition check
-   ([ldo-go](https://github.com/libre-devops/ldo-go-cli)), the Terraform tests, the scripts' and
+   ([ldo-go](https://github.com/libre-devops/ldo-go-cli)), the Terraform tests, the scripts' tests,
    the Jira app's tests, PSScriptAnalyzer and the secret scan.
-6. Keep it renameable. `just rebrand` rewrites a resource name wherever one is written out
-   (`rg-<short>-<loc>-dev-001`), and the defaults of the `short` and `loc` variables, but never a
-   code on its own. So a test that hands the codes to something and writes out the name it expects
-   back is renamed on one side only, and fails for whoever renames the estate: build the name it
-   expects from the same codes. `just rebrand-check` runs every check on a renamed copy, and CI
-   runs the tests on one.
+6. Keep the estate renameable. `just rebrand` rewrites every resource name that is written out in
+   full (`rg-<short>-<loc>-dev-001`) and the defaults of the `short` and `loc` variables, but not a
+   code that appears on its own. A test that passes the codes to something and hard-codes the name
+   it expects back is therefore renamed on one side only, and fails for anyone who renames the
+   estate. Build the expected name from the same codes instead. `just rebrand-check` runs every
+   check on a renamed copy, and CI runs the tests on a renamed copy too.
 7. Commit each stack's and module's `.terraform.lock.hcl` with any change to its providers.
 
 ## Keep it secret free
 
-No secret, password, key, subscription id, tenant id or object id belongs in this repository, in a
-file, a default, an example or a comment. The workflows sign in with OIDC, and the Logic Apps with
-managed identities. `just secrets` and CI scan for secrets, but they cannot catch an id: check the
-change yourself.
+Do not commit a secret, password, key, subscription id, tenant id or object id to this repository,
+whether in a file, a default, an example or a comment. The workflows sign in with OIDC, and the
+Logic Apps with managed identities. `just secrets` and CI scan for secrets, but they cannot detect
+an id, so check your change yourself.
 
 ## Pull requests
 
-- Keep changes focused and the history readable: one concern to a pull request.
+- Keep changes focused and the history readable, with one concern per pull request.
 - Fill in the pull request template, including how the change was checked.
-- Ensure CI is green before review. The people in [CODEOWNERS](.github/CODEOWNERS) review every
-  change.
+- Ensure CI is green before review. The code owners in [CODEOWNERS](.github/CODEOWNERS) review
+  every change.
 
 ## Reporting issues
 
-Open an issue with what you saw and what you expected, and the stack it concerns. Include versions
-where they matter: Terraform, the providers, the module, and ldo-go. Remove any name or id of your
-own estate first. A vulnerability goes through [SECURITY.md](SECURITY.md), not an issue.
+Open an issue that describes what you saw, what you expected and the stack it concerns. Include
+the relevant versions: Terraform, the providers, the module, and ldo-go. Remove any name or id from
+your own estate first. Report a vulnerability through [SECURITY.md](SECURITY.md), not in an issue.
 
 ## Licence
 
