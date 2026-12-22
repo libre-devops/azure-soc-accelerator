@@ -217,6 +217,18 @@ class RaiseTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("--responder must be a responder's key", err)
 
+    def test_an_incident_labelled_for_no_ticket_is_raised_but_never_waited_on(self):
+        fake = FakeAzure()
+        code, out, _ = main(fake, "raise", "--responder", "skipped")
+        self.assertEqual(code, 0)
+        self.assertEqual(fake.puts[0]["properties"]["labels"], [{"labelName": "route:skipped"}])
+        self.assertIn("labelled route:skipped", out)
+        for arguments in (("raise", "--responder", "skipped", "--wait"), ("e2e", "--responder", "skipped")):
+            fake = FakeAzure()
+            code, _, err = main(fake, *arguments)
+            self.assertEqual((code, fake.puts), (2, []), arguments)
+            self.assertIn("--responder skipped leaves the incident without a ticket, by design", err)
+
     def test_the_description_is_the_tests_own_unless_one_is_given(self):
         fake = FakeAzure()
         main(fake, "raise")

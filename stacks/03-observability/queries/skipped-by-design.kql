@@ -1,0 +1,30 @@
+// The incidents no ticket is raised for, by design, by the products their alerts came from. An
+// incident is left without a ticket when every one of its alerts comes from a product the SOAR
+// stack names in skipped.products, or when it carries the label route:skipped. That is a decision,
+// and this is where it is counted: what is being left out, how much of it, and when last.
+//
+// An incident counts once, at the newest row that says no ticket is raised for it by design: a
+// "skipped" row that names skipped as its responder, which the skipped Logic App writes first and
+// the dispatcher writes again each time the incident changes and is still skipped. The row ends
+// with the products the decision was made on (Products: a, b), and the incident counts once under
+// each; one with none recorded, which only a label can send here, counts under "no product
+// recorded". An incident that has a ticket after all, because an alert from another product joined
+// it later, is not counted: a row of its own names the ticket.
+//
+// The empty datatable gives the union a typed leg, so the query returns no rows rather than an error
+// while the table has no rows yet.
+let SocIncidents = union isfuzzy=true
+    (datatable (TimeGenerated: datetime, CorrelationId: string, Stage: string, Responder: string, TicketId: string, Detail: string) []),
+    (SocIncidents_CL);
+let Ticketed = SocIncidents
+    | where isnotempty(CorrelationId) and (Stage in ("opened", "linked") or isnotempty(TicketId))
+    | distinct CorrelationId;
+SocIncidents
+| where isnotempty(CorrelationId) and Stage == "skipped" and Responder == "skipped" and Detail contains "Products: "
+| summarize arg_max(TimeGenerated, Detail) by CorrelationId
+| join kind=leftanti Ticketed on CorrelationId
+| extend Products = split(extract(@"Products: (.*)$", 1, Detail), ", ")
+| mv-expand Product = Products to typeof(string)
+| extend Product = iff(isempty(Product), "no product recorded", Product)
+| summarize Incidents = dcount(CorrelationId), LastLeft = max(TimeGenerated) by Product
+| order by Incidents desc, Product asc

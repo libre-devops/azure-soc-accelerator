@@ -68,6 +68,7 @@ locals {
     "logic-app-failed-runs",
     "logic-app-runs",
     "sentinel-health",
+    "skipped-by-design",
     "time-to-ticket",
     "unfinished-claims",
     "workspace-operations",
@@ -465,6 +466,7 @@ locals {
   soar_roles = [
     { key = "dispatcher", title = "Dispatcher", subtitle = "Sentinel's one way in: decides what each incident needs" },
     { key = "responder", title = "Responders", subtitle = "One for each product: builds an incident's ticket" },
+    { key = "skipped", title = "Skipped", subtitle = "Records an incident no ticket is raised for, by design" },
     { key = "ticket", title = "Ticket systems", subtitle = "One for each system: opens, notes and closes tickets" },
     { key = "sync", title = "Sync", subtitle = "Carries an incident's changes to its ticket" },
     { key = "watch", title = "Watch", subtitle = "Sends a new ticket's incident through again as its alerts and entities arrive" },
@@ -479,7 +481,7 @@ locals {
   soar_role_of = {
     for r in local.soar_pinned : lower(r.id) => (
       r.type != "microsoft.logic/workflows" ? "supporting" :
-      try(regex("^(dispatcher|responder|ticket|sync|watch|sweep|intake)(?:-|$)", trimprefix(lower(r.name), local.workflow_name_prefix))[0], "workflow")
+      try(regex("^(dispatcher|responder|skipped|ticket|sync|watch|sweep|intake)(?:-|$)", trimprefix(lower(r.name), local.workflow_name_prefix))[0], "workflow")
     )
   }
 
@@ -735,6 +737,14 @@ locals {
       time_range = "P30D"
     }
 
+    # What is being left out on purpose, so that it is a choice someone can see and not a gap: the
+    # products no ticket is raised for, and how many incidents that has been.
+    skipped_by_design = {
+      title      = "Incidents left without a ticket by design, by product"
+      query      = local.queries.skipped_by_design
+      time_range = "P30D"
+    }
+
     logic_app_runs = {
       title      = "Runs by Logic App"
       query      = local.queries.logic_app_runs
@@ -945,7 +955,13 @@ locals {
         ]
       },
       { height = 4, parts = [{ x = 0, w = 18, metadata = local.grid_metadata.held_closes }] },
-      { height = 4, parts = [{ x = 0, w = 18, metadata = local.grid_metadata.default_responder_products }] },
+      {
+        height = 4
+        parts = [
+          { x = 0, w = 9, metadata = local.grid_metadata.default_responder_products },
+          { x = 9, w = 9, metadata = local.grid_metadata.skipped_by_design },
+        ]
+      },
       { height = 1, parts = [{ x = 0, w = 18, metadata = local.section_metadata.logic_apps }] },
     ],
     local.role_bands,

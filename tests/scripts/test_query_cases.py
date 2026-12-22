@@ -3,10 +3,13 @@ their answers. The cases themselves only mean something in a real query engine: 
 
 import contextlib
 import io
+import json
 import pathlib
 import re
 import sys
 import unittest
+import urllib.error
+from unittest import mock
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts"))
@@ -51,8 +54,14 @@ class FakeSentinel:
         return [{**row, "Got": self.wrong.get(row["Case"], row["Got"])} for row in rows]
 
 
-# The tables each query reads. The tile of held closes reads the incident table alone.
-READS = {"held": ["SocIncidents_CL"]}
+# The tables each query reads. The tiles of held closes and of incidents left without a ticket by
+# design read the incident table alone.
+READS = {"held": ["SocIncidents_CL"], "skipped": ["SocIncidents_CL"]}
+
+# The tile of incidents left without a ticket by design counts decisions that were made, not
+# incidents that are open, and no row is written when such an incident is deleted (it has no ticket
+# to be told): a deleted incident is nothing the tile could leave out.
+COUNTS_DECISIONS = {"skipped-by-design.kql"}
 
 
 class Build(unittest.TestCase):
@@ -90,7 +99,8 @@ class Build(unittest.TestCase):
                 self.assertEqual(built.count(f'"{name}", "{suite.want(case)}"\n') + built.count(f'"{name}", "{suite.want(case)}",\n'), 1, name)
 
     def test_every_case_is_given_its_rows(self):
-        rows = {"sweep": lambda case: 1 + len(case[3]), "sweep-batch": lambda case: 1 + len(case[3]), "watch": lambda case: len(case[0]) + len(case[1]), "no-ticket": lambda case: len(case[0]) + len(case[1]), "held": lambda case: len(case[0])}
+        # The tile of incidents left by design names a case inside a row's Detail, never as a whole value.
+        rows = {"sweep": lambda case: 1 + len(case[3]), "sweep-batch": lambda case: 1 + len(case[3]), "watch": lambda case: len(case[0]) + len(case[1]), "no-ticket": lambda case: len(case[0]) + len(case[1]), "held": lambda case: len(case[0]), "skipped": lambda case: 0}
         for suite in SUITES:
             built = query_cases.build(suite)
             for name, case in suite.cases.items():
@@ -116,7 +126,7 @@ class Build(unittest.TestCase):
             self.assertRegex(name, r"^[a-z0-9-]+$")
 
     def test_each_query_has_a_case_for_a_deleted_incident(self):
-        for path in {suite.path for suite in SUITES}:
+        for path in {suite.path for suite in SUITES if suite.path.name not in COUNTS_DECISIONS}:
             cases = [(name, suite.want(case)) for suite in SUITES if suite.path == path for name, case in suite.cases.items()]
             self.assertTrue(any("deleted" in name and not want for name, want in cases), path.name)
 
@@ -226,3 +236,70 @@ class Main(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FakeEngine:
+    """Microsoft's demonstration workspace as the script meets it: one address, one key, a query in
+    and a table out. It answers each query as its cases expect, or refuses when told to."""
+
+    def __init__(self, refuse=None):
+        self.asked = []
+        self.refuse = refuse
+
+    def __call__(self, request, timeout=None):
+        self.asked.append(request)
+        if self.refuse:
+            raise self.refuse
+        rows = [[name, want, want] for name, want in put(json.loads(request.data)["query"])]
+        answer = {"tables": [{"name": "PrimaryResult", "columns": [{"name": "Case"}, {"name": "Want"}, {"name": "Got"}], "rows": rows}]}
+        return contextlib.closing(io.BytesIO(json.dumps(answer).encode("utf-8")))
+
+
+class Demonstration(unittest.TestCase):
+    """--demo runs the queries in Microsoft's public demonstration workspace: no deployment, no
+    sign-in, and nothing sent but the query and its made-up rows."""
+
+    def test_the_queries_run_with_no_azure_sign_in_and_no_environment(self):
+        engine = FakeEngine()
+        out = io.StringIO()
+        with (
+            mock.patch.object(query_cases.urllib.request, "urlopen", engine),
+            mock.patch.object(soc_live, "Azure", side_effect=AssertionError("Azure is not asked for anything")),
+            contextlib.redirect_stdout(out),
+        ):
+            code = query_cases.main(["--demo", "--only", "skipped"])
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertIn("cases as expected, in Microsoft's public demonstration workspace.", out.getvalue())
+        self.assertEqual(len(engine.asked), 1)
+
+    def test_it_is_sent_the_query_and_the_published_key_and_nothing_else(self):
+        engine = FakeEngine()
+        suite = query_cases.SUITES["held"]
+        kql = query_cases.build(suite)
+        rows = query_cases.Demo(engine).run_query(kql)
+        self.assertEqual(query_cases.verdicts(suite, rows), [])
+        request = engine.asked[0]
+        self.assertEqual((request.get_method(), request.full_url), ("POST", "https://api.loganalytics.io/v1/workspaces/DEMO_WORKSPACE/query"))
+        self.assertEqual(json.loads(request.data), {"query": kql})
+        self.assertEqual({name.lower(): value for name, value in request.header_items()}, {"content-type": "application/json", "x-api-key": "DEMO_KEY"})
+
+    def test_a_query_the_engine_refuses_says_what_the_engine_said(self):
+        said = {"error": {"message": "The request had some invalid properties", "innererror": {"message": "A semantic error occurred.", "innererror": {"message": "SEM0100: 'extend' operator: Failed to resolve scalar expression named 'Nothing'"}}}}
+        refusal = urllib.error.HTTPError("https://example.invalid", 400, "Bad Request", {}, io.BytesIO(json.dumps(said).encode("utf-8")))
+        with self.assertRaises(query_cases.Failed) as failed:
+            query_cases.Demo(FakeEngine(refuse=refusal)).run_query("Nothing")
+        self.assertIn("would not run the query (400): SEM0100: 'extend' operator: Failed to resolve scalar expression named 'Nothing'", str(failed.exception))
+
+    def test_an_engine_that_cannot_be_reached_is_a_failure_and_exits_one(self):
+        err = io.StringIO()
+        with mock.patch.object(query_cases.urllib.request, "urlopen", FakeEngine(refuse=urllib.error.URLError("no route to host"))), contextlib.redirect_stderr(err):
+            code = query_cases.main(["--demo", "--only", "held"])
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL: The demonstration workspace could not be asked", err.getvalue())
+
+    def test_an_answer_with_no_table_is_a_failure(self):
+        def empty(request, timeout=None):
+            return contextlib.closing(io.BytesIO(b'{"tables": []}'))
+
+        with self.assertRaises(query_cases.Failed):
+            query_cases.Demo(empty).run_query("print 1")

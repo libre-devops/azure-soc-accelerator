@@ -44,6 +44,7 @@ module "soar" {
 
   responders                    = var.responders
   default_responder             = var.default_responder
+  skipped                       = var.skipped
   ticket_destinations           = var.ticket_destinations
   claim_stale_minutes           = var.claim_stale_minutes
   sweep                         = var.sweep

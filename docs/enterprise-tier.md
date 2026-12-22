@@ -33,12 +33,13 @@ either tier.
 
 ## The apps
 
-Thirteen apps with the default responders, all on one Isolated v2 plan.
+Fourteen apps with the default responders, all on one Isolated v2 plan.
 
 | App | Started by | Comes in through | Its own identity holds |
 | --- | --- | --- | --- |
-| `dispatcher` | Sentinel automation rules; Sentinel again when sweep or watch ask | Public address, `AzureSentinel` tag only | Ledger, incident rows, Sentinel Responder; may fetch the callback URL of each responder and of sync |
+| `dispatcher` | Sentinel automation rules; Sentinel again when sweep or watch ask | Public address, `AzureSentinel` tag only | Ledger, incident rows, Sentinel Responder; may fetch the callback URL of each responder, of skipped and of sync |
 | `responder-<key>` (seven) | The dispatcher | Its private endpoint only | Ledger, incident rows, Sentinel Responder; may fetch the callback URL of `ticket-servicenow` |
+| `skipped` | The dispatcher | Its private endpoint only | Ledger, incident rows, Sentinel Responder. It calls no other app |
 | `ticket-servicenow` | The responders, sync and intake | Its private endpoint only | No Azure role. The ticket identity is attached to this app alone |
 | `sync` | The dispatcher | Its private endpoint only | Ledger, incident rows, Sentinel Responder; may fetch the callback URL of `ticket-servicenow` |
 | `sweep` | Its timer | Nothing: public access off, no private endpoint | Incident rows, Sentinel Responder, Microsoft Sentinel Playbook Operator on the dispatcher |
@@ -148,12 +149,12 @@ UK South retail, pay as you go, before tax, from the
 | | An hour | A month |
 | --- | --- | --- |
 | ASE v3, one I1v2 instance (an ASE bills one even when empty) | GBP 0.43 | GBP 314 |
-| I1mv2 instead, with twice the memory, if thirteen hosts need it | GBP 0.52 | GBP 378 |
+| I1mv2 instead, with twice the memory, if fourteen hosts need it | GBP 0.52 | GBP 378 |
 | A private endpoint | GBP 0.0076 | GBP 5.55 |
 
-With one shared host storage account there are 13 private endpoints (9 callee apps, the ledger, and
-blob, queue and table for the host), about GBP 72 a month. With an account per app there are 49,
-about GBP 272. So the tier costs about GBP 390 or GBP 590 a month before logs. A live run of about
+With one shared host storage account there are 14 private endpoints (10 callee apps, the ledger, and
+blob, queue and table for the host), about GBP 78 a month. With an account per app there are 53,
+about GBP 294. So the tier costs about GBP 390 or GBP 610 a month before logs. A live run of about
 two hours costs GBP 1 to 2.
 
 ## Proving it
@@ -177,5 +178,5 @@ nothing is left.
 4. **The Defender portal.** Which role Microsoft's UnifiedActions principal needs on Standard apps
    (Logic App Contributor covers only Consumption), and whether its playbook calls also come from
    the `AzureSentinel` tag. The first live run checks both.
-5. **Memory.** Whether thirteen workflow hosts fit one I1v2 instance. The first live run measures
+5. **Memory.** Whether fourteen workflow hosts fit one I1v2 instance. The first live run measures
    it.

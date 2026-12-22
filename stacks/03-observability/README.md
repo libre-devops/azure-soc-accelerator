@@ -50,12 +50,13 @@ on, and its identity.
 | --- | --- | --- |
 | Incidents received and tickets opened | Per hour: incidents that reached the dispatcher, and tickets opened. The lines should track each other. | 1 day |
 | Decisions, and tickets by responder | Per hour: what the dispatcher decided (open, resume, sync, skip, defer), and tickets opened by each product responder. | 1 day |
-| Incidents with no ticket | Sentinel incidents that are not closed or deleted, older than the grace period, with no `opened` row and no other row that names a ticket. Should be empty. | `open_item_lookback` |
+| Incidents with no ticket | Sentinel incidents that are not closed or deleted, older than the grace period, with no `opened` row and no other row that names a ticket. An incident left without a ticket by design is not listed, unless it has held a product its `skipped` row does not name for longer than the grace period. Should be empty. | `open_item_lookback` |
 | Claims that never finished | Incidents whose latest row is `claimed` or `dispatched` and older than the grace period. Should be empty. | `open_item_lookback` |
 | Minutes from incident to ticket, by responder | Median and 95th percentile wait from Sentinel creating the incident to the ticket being opened. | 7 days |
 | Failures by Logic App | `failed` rows, by the Logic App that wrote them and the reason it gave. | 7 days |
 | Closes a ticket system is holding | Incidents closed in Microsoft Sentinel whose ticket would not close with them and has not closed since: since when, how often the close has been asked for, and what the ticket system said. A held close fails no run and fires no alert, since only a person can do what the ticket system is waiting for, so this is where it shows. Each line is a ticket for someone to finish and close. | 30 days |
 | Incidents the default responder took, by product | Tickets the default responder opened, each counted once under every product its incident's alerts came from (`AdditionalData.alertProductNames` in `SecurityIncident`), with the last of them. A product that turns up here often is one no route names: give it a route in the SOAR stack's `responders`. | 30 days |
+| Incidents left without a ticket by design, by product | Incidents no ticket was raised for because every one of their products is named in the SOAR stack's `skipped`, or they carry the label `route:skipped`: each counted once under every product it held when that was last recorded, with the last of them. An incident that got a ticket after all, once another product's alert joined it, is not counted. This is where the list of skipped products shows what it costs: a number that surprises is a reason to look at the list. | 30 days |
 
 ### Logic Apps
 
@@ -66,6 +67,7 @@ label and each tile opening its Logic App:
 | --- | --- |
 | Dispatcher | Microsoft Sentinel's one way in, which decides from the ledger what each incident needs. |
 | Responders | One for each product, each building the ticket for an incident the dispatcher has claimed. |
+| Skipped | The responder that raises no ticket: records an incident left without one by design, and says so on the incident. |
 | Ticket systems | One for each ticket system, opening, noting, closing and reopening its tickets. |
 | Sync | Carries an incident's changes to its ticket, and closes or reopens it. |
 | Watch | Sends a new ticket's incident through the dispatcher again a few times in its first hour or so, so the ticket is told of the alerts and entities Microsoft Sentinel adds after it opens. |
@@ -125,7 +127,7 @@ variable. "Ticket" says whether the alert also raises a ticket, or only emails (
 
 | Alert | Severity | Ticket | Fires when | What to do |
 | --- | --- | --- | --- | --- |
-| An incident has no ticket | 1 | Yes | An incident that is not closed or deleted, older than the grace period, has no `opened` row, and no other row that names a ticket. | Run `incidents-without-ticket.kql` to list them, then the journey query for each. No rows at all means the dispatcher never ran: check the "Sentinel could not run" alert and the automation rule. A `failed` row says which step broke. Raise the ticket by hand if the fix will take a while. |
+| An incident has no ticket | 1 | Yes | An incident that is not closed or deleted, older than the grace period, has no `opened` row, and no other row that names a ticket. One left without a ticket by design does not count while its `skipped` row names every product it has. | Run `incidents-without-ticket.kql` to list them, then the journey query for each. No rows at all means the dispatcher never ran: check the "Sentinel could not run" alert and the automation rule. A `failed` row says which step broke. Raise the ticket by hand if the fix will take a while. |
 | A claim never finished | 2 | Yes | An incident's latest row is `claimed` or `dispatched` and older than the grace period. | Run `unfinished-claims.kql`, then the journey query: the last row names the Logic App and run. Open that run's history; if it failed, the "A Logic App run failed" alert has the error code. |
 | A Logic App run failed | 2 | Yes | A Logic App run ended Failed, TimedOut or Aborted, other than the runs that raise tickets for alerts. Each Logic App has an alert, and a ticket, of its own, whose title names it. Timer runs (the sweep and watch) are covered too: their correlation id is the run's own id. | Run `logic-app-failed-runs.kql`: it gives the workflow, run id, error code and correlation id. Open the run's history in the portal to see the failing action. A failed watch run writes no row: its run history is the only record. A ticket it missed is sent through again at its next offset. |
 | Sentinel could not run a playbook or rule | 1 | Yes | `SentinelHealth` recorded an automation rule run or playbook trigger that did not succeed. | Run `sentinel-health.kql`: `Reason` and `Description` say why, and name the automation rule or playbook to fix. An incident whose playbook never started will usually show under "An incident has no ticket" too. |

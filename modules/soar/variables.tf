@@ -133,7 +133,7 @@ variable "location" {
 }
 
 variable "name_prefix" {
-  description = "What every Logic App name starts with, such as logic-ldo-uks-dev. The role is appended: -dispatcher, -intake, -responder-<key>, -ticket-<system>, -sync, -sweep, -watch. The automation rules take it too."
+  description = "What every Logic App name starts with, such as logic-ldo-uks-dev. The role is appended: -dispatcher, -intake, -responder-<key>, -skipped, -ticket-<system>, -sync, -sweep, -watch. The automation rules take it too."
   type        = string
 }
 
@@ -233,6 +233,9 @@ variable "responders" {
       products = [
         "Microsoft Defender for Endpoint",
         "Microsoft Defender Advanced Threat Protection",
+        # Defender for IoT: its alerts are about devices, as Defender for Endpoint's are.
+        "Microsoft Defender for IoT",
+        "Azure Security Center for IoT",
       ]
     }
     email = {
@@ -249,6 +252,9 @@ variable "responders" {
         "Azure Security Center",
         "Microsoft Defender for Cloud Apps",
         "Microsoft Cloud App Security",
+        # App governance, which is part of Defender for Cloud Apps and raises alerts under a name of
+        # its own.
+        "Microsoft Application Protection",
       ]
     }
     # Last of the routes: an incident from Defender XDR itself, with no alert from a product above.
@@ -271,6 +277,11 @@ variable "responders" {
   validation {
     condition     = alltrue([for h in values(var.responders) : h.title_prefix == null ? true : length(h.title_prefix) <= 40])
     error_message = "A responder's title_prefix is at most 40 characters: the incident's own title follows it, and ServiceNow keeps only the first 160 characters of a title."
+  }
+
+  validation {
+    condition     = alltrue([for k in keys(var.responders) : !contains(["fallback", "skipped", "sync"], k)])
+    error_message = "The responder keys fallback, skipped and sync are taken: the dispatcher uses those names for its own steps, and skipped is the Logic App that raises no ticket."
   }
 }
 
@@ -366,6 +377,33 @@ variable "servicenow" {
   validation {
     condition     = var.servicenow == null || !(try(var.servicenow.table, "") == "incident" && try(var.servicenow.close_fields.state, "") == "3")
     error_message = "With servicenow.table set to incident, set servicenow.close_fields and servicenow.reopen_fields too: the default closes with state 3, which is On Hold in the incident table, so a ticket would be put on hold and recorded as closed. On a stock instance Resolved is 6 and needs a close_code."
+  }
+}
+
+variable "skipped" {
+  description = <<-EOT
+    The incidents no ticket is raised for, by design: a product the SOC does not work from tickets,
+    one another team owns elsewhere, one not taken on yet.
+      products  The alert product names no ticket is raised for, as Microsoft Sentinel gives them in
+                an incident (the current name and the one it replaced, since incidents carry
+                either). Matched whatever the case.
+    An incident is left without a ticket only when every one of its alerts comes from a product
+    named here: one alert from any other product and it is ticketed, by the responder it would have
+    gone to if nothing were skipped. So a product can stay in its route in responders and be named
+    here too. A label route:skipped on an incident does the same for that one incident, whatever
+    its products. Nothing is dropped unseen: the skipped Logic App comments on the incident, writes
+    a skipped row to the incident table and marks the ledger, and never closes the incident. If an
+    alert from another product joins the incident later, its ticket is raised then.
+  EOT
+  type = object({
+    products = optional(list(string), [])
+  })
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = alltrue([for p in var.skipped.products : length(trimspace(p)) > 0])
+    error_message = "skipped.products holds an empty name. Every entry is an alert product name, such as Microsoft Cloud App Security."
   }
 }
 

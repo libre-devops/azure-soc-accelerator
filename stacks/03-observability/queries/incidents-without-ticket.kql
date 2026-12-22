@@ -10,10 +10,17 @@
 // with: a ticket was opened, or the incident was linked to another incident's ticket. A row of any
 // other stage that names a ticket counts as well: sync only tells a ticket that exists, so an incident
 // whose opened row was lost, and whose ticket has been noted or closed since, has a ticket all the
-// same. A "skipped" row that names none does not count: the dispatcher only skips an incident that is
-// closed, which this query never lists, and counting it would hide an incident that was skipped, then
-// opened again. The stack sets all three from its variables; the values here are its defaults, so the
-// query also runs as it stands in Log Analytics.
+// same. A "skipped" row that names no ticket does not count on its own: the dispatcher writes one for
+// an incident that was closed before a ticket was raised, which this query never lists, and counting
+// it would hide an incident that was skipped, then opened again. The stack sets all three from its
+// variables; the values here are its defaults, so the query also runs as it stands in Log Analytics.
+//
+// An incident left without a ticket by design is not one that is waiting. Its newest "skipped" row
+// that names skipped as its responder ends with the products the decision was made on (Products: a,
+// b), and the incident is accounted for while that holds every product it has. Once the incident
+// holds a product the row does not name, an alert has joined it that the decision never saw: the
+// dispatcher is run for it then, and the sweep sends it through again if that run was lost. So it is
+// listed only when it has gone the grace period since it last changed and still has no ticket.
 //
 // SecurityIncident gains a row each time an incident changes, so the latest row per incident holds
 // its current status, and an incident someone deleted has a last row whose status is Deleted: nothing
@@ -24,20 +31,27 @@ let GracePeriod = 20m;
 let Lookback = 2d;
 let AccountedStages = dynamic(["opened", "linked"]);
 let Incidents = union isfuzzy=true
-    (datatable (TimeGenerated: datetime, IncidentName: string, IncidentNumber: int, Title: string, Severity: string, Status: string, CreatedTime: datetime) []),
+    (datatable (TimeGenerated: datetime, IncidentName: string, IncidentNumber: int, Title: string, Severity: string, Status: string, CreatedTime: datetime, AdditionalData: dynamic) []),
     (SecurityIncident);
 let SocIncidents = union isfuzzy=true
-    (datatable (TimeGenerated: datetime, CorrelationId: string, Stage: string, TicketId: string) []),
+    (datatable (TimeGenerated: datetime, CorrelationId: string, Stage: string, TicketId: string, Responder: string, Detail: string) []),
     (SocIncidents_CL);
 let Accounted = SocIncidents
     | where isnotempty(CorrelationId) and (Stage in (AccountedStages) or isnotempty(TicketId))
     | distinct CorrelationId;
+let ByDesign = SocIncidents
+    | where isnotempty(CorrelationId) and Stage == "skipped" and Responder == "skipped" and Detail contains "Products: "
+    | summarize arg_max(TimeGenerated, Detail) by CorrelationId
+    | project SkippedId = CorrelationId, Saw = split(extract(@"Products: (.*)$", 1, Detail), ", ");
 Incidents
 | where isnotempty(IncidentName)
-| summarize arg_max(TimeGenerated, IncidentNumber, Title, Severity, Status, CreatedTime) by IncidentName
+| summarize arg_max(TimeGenerated, IncidentNumber, Title, Severity, Status, CreatedTime, AdditionalData) by IncidentName
 | where Status !in ("Closed", "Deleted")
 | where CreatedTime between (ago(Lookback) .. ago(GracePeriod))
 | join kind=leftanti Accounted on $left.IncidentName == $right.CorrelationId
+| join kind=leftouter ByDesign on $left.IncidentName == $right.SkippedId
+| extend Unseen = set_difference(coalesce(todynamic(tolower(tostring(AdditionalData.alertProductNames))), dynamic([])), coalesce(Saw, dynamic([])))
+| where isnull(Saw) or (array_length(Unseen) > 0 and TimeGenerated < ago(GracePeriod))
 | extend MinutesWaiting = round((now() - CreatedTime) / 1m, 0)
 | project CreatedTime, IncidentNumber, CorrelationId = IncidentName, Title, Severity, Status, MinutesWaiting
 | order by CreatedTime asc

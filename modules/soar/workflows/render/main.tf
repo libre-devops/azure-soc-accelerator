@@ -35,7 +35,7 @@ module "workflows" {
   default_responder   = "default"
   responders = {
     default  = {}
-    cloud    = { products = ["Microsoft Defender for Cloud", "Azure Security Center"], priority = 40 }
+    cloud    = { products = ["Microsoft Defender for Cloud", "Azure Security Center", "Microsoft Defender for Cloud Apps", "Microsoft Cloud App Security"], priority = 40 }
     email    = { products = ["Microsoft Defender for Office 365", "Office 365 Advanced Threat Protection"], priority = 30 }
     endpoint = { products = ["Microsoft Defender for Endpoint", "Microsoft Defender Advanced Threat Protection"], priority = 20 }
     identity = { products = ["Microsoft Entra ID Protection", "Azure Active Directory Identity Protection"], priority = 10 }
@@ -57,6 +57,12 @@ module "workflows" {
         "Insider Risk Management",
       ]
     }
+  }
+  # Left without a ticket in both renders: Defender for Cloud Apps, which the cloud route names too,
+  # as the module's own default does, and Defender for IoT's older name, which no route here names. The
+  # scenario tests run the dispatcher and skipped on these.
+  skipped = {
+    products = ["Microsoft Defender for Cloud Apps", "Microsoft Cloud App Security", "Azure Security Center for IoT"]
   }
   ticket_system = each.key
 

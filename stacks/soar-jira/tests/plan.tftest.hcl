@@ -74,6 +74,7 @@ override_data {
           defaultAction = "Deny"
           resourceAccessRules = [
             { tenantId = "11111111-1111-1111-1111-111111111111", resourceId = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-dispatcher" },
+            { tenantId = "11111111-1111-1111-1111-111111111111", resourceId = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-skipped" },
             { tenantId = "11111111-1111-1111-1111-111111111111", resourceId = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-sync" },
             { tenantId = "11111111-1111-1111-1111-111111111111", resourceId = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-responder-cloud" },
             { tenantId = "11111111-1111-1111-1111-111111111111", resourceId = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-responder-default" },
@@ -139,7 +140,7 @@ run "plans_from_nothing" {
   }
 
   assert {
-    condition     = length(local.upstream.ledger_firewall_resource_ids) == 9 && alltrue([for id in local.upstream.ledger_firewall_resource_ids : strcontains(id, "/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-")])
+    condition     = length(local.upstream.ledger_firewall_resource_ids) == 10 && alltrue([for id in local.upstream.ledger_firewall_resource_ids : strcontains(id, "/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-")])
     error_message = "The ledger firewall's rules are read from the storage account and passed to the SOAR, which checks its Logic Apps against them."
   }
 
@@ -292,5 +293,36 @@ run "purview_tickets_can_be_raised_in_a_destination_of_their_own" {
   assert {
     condition     = jsondecode(module.soar.workflow_definitions["logic-ldo-uks-default-ticket-jira"].parameters.destinations.value).confidential.project == "SEC"
     error_message = "A destination given to the stack reaches the ticket Logic App, with its own project."
+  }
+}
+
+# No ticket is raised for an incident whose alerts all come from a product named in skipped. The
+# stack only passes the list on, so the rule itself lives in one place, the module.
+run "the_products_no_ticket_is_raised_for_reach_the_dispatcher" {
+  command = plan
+
+  variables {
+    skipped = {
+      products = ["Microsoft Cloud App Security", "Microsoft Defender for Cloud Apps"]
+    }
+  }
+
+  assert {
+    condition     = jsondecode(module.soar.workflow_definitions["logic-ldo-uks-default-dispatcher"].parameters.skipped_products.value) == ["microsoft cloud app security", "microsoft defender for cloud apps"]
+    error_message = "The products named in the stack's skipped reach the dispatcher."
+  }
+
+  assert {
+    condition     = output.workflow_names.skipped == "logic-ldo-uks-default-skipped"
+    error_message = "The stack gives back the name of the Logic App that records an incident no ticket is raised for."
+  }
+}
+
+run "nothing_is_left_without_a_ticket_unless_the_stack_is_told" {
+  command = plan
+
+  assert {
+    condition     = jsondecode(module.soar.workflow_definitions["logic-ldo-uks-default-dispatcher"].parameters.skipped_products.value) == []
+    error_message = "With skipped unset the dispatcher is told of no product to leave without a ticket."
   }
 }

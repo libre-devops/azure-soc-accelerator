@@ -65,12 +65,13 @@ run "plans_from_nothing" {
       "logic-ldo-uks-default-responder-xdr",
       "logic-ldo-uks-default-dispatcher",
       "logic-ldo-uks-default-intake",
+      "logic-ldo-uks-default-skipped",
       "logic-ldo-uks-default-sweep",
       "logic-ldo-uks-default-sync",
       "logic-ldo-uks-default-ticket-servicenow",
       "logic-ldo-uks-default-watch",
     ])
-    error_message = "The module should plan one dispatcher, one intake, one sync, one sweep, one watch, one ticket Logic App and one responder per product."
+    error_message = "The module should plan one dispatcher, one intake, one skipped, one sync, one sweep, one watch, one ticket Logic App and one responder per product."
   }
 
   assert {
@@ -356,7 +357,7 @@ run "each_logic_app_holds_its_roles_in_entries_of_its_own" {
 
   assert {
     condition = toset(keys(local.workflow_role_assignments)) == toset(flatten([
-      for holder in ["dispatcher", "sync", "sweep", "responder_cloud", "responder_default", "responder_email", "responder_endpoint", "responder_identity", "responder_purview", "responder_xdr"] : concat(
+      for holder in ["dispatcher", "skipped", "sync", "sweep", "responder_cloud", "responder_default", "responder_email", "responder_endpoint", "responder_identity", "responder_purview", "responder_xdr"] : concat(
         ["${holder}_incident_rows", "${holder}_sentinel"],
         holder == "sweep" ? [] : ["${holder}_ledger"],
       )
@@ -389,7 +390,7 @@ run "fewer_responders_leave_the_others_roles_where_they_were" {
 
   assert {
     condition = toset(keys(local.workflow_role_assignments)) == toset(flatten([
-      for holder in ["dispatcher", "sync", "sweep", "responder_default", "responder_xdr"] : concat(
+      for holder in ["dispatcher", "skipped", "sync", "sweep", "responder_default", "responder_xdr"] : concat(
         ["${holder}_incident_rows", "${holder}_sentinel"],
         holder == "sweep" ? [] : ["${holder}_ledger"],
       )
@@ -574,6 +575,7 @@ run "jira_alone" {
       "logic-ldo-uks-default-responder-xdr",
       "logic-ldo-uks-default-dispatcher",
       "logic-ldo-uks-default-intake",
+      "logic-ldo-uks-default-skipped",
       "logic-ldo-uks-default-sweep",
       "logic-ldo-uks-default-sync",
       "logic-ldo-uks-default-ticket-jira",
@@ -655,7 +657,7 @@ run "both_ticket_systems" {
   }
 
   assert {
-    condition     = length(keys(module.definitions.workflows)) == 14 && alltrue([for system in ["servicenow", "jira"] : contains(keys(module.definitions.workflows), "logic-ldo-uks-default-ticket-${system}")])
+    condition     = length(keys(module.definitions.workflows)) == 15 && alltrue([for system in ["servicenow", "jira"] : contains(keys(module.definitions.workflows), "logic-ldo-uks-default-ticket-${system}")])
     error_message = "With both given settings, each ticket system has its ticket Logic App."
   }
 
@@ -1094,6 +1096,124 @@ run "the_default_responder_must_exist" {
   expect_failures = [var.default_responder]
 }
 
+# Skipped is the responder that raises no ticket. It is always there, and does nothing until a
+# product is named for it or an incident is labelled route:skipped.
+run "skipped_is_always_there_and_takes_nothing_until_a_product_is_named" {
+  command = plan
+
+  assert {
+    condition     = jsondecode(module.definitions.workflows["logic-ldo-uks-default-dispatcher"].parameters.skipped_products.value) == []
+    error_message = "With no product named, the dispatcher is told of none to leave without a ticket."
+  }
+
+  assert {
+    condition     = endswith(jsondecode(module.definitions.workflows["logic-ldo-uks-default-dispatcher"].definition).actions["Scope_-_Dispatcher"].actions["Condition_-_Needs_a_ticket"].actions["Switch_-_Claim_state"].cases.Ours.actions["Switch_-_Responder"].cases.Skipped.actions["Workflow_-_Skipped"].inputs.host.workflow.id, "/logic-ldo-uks-default-skipped")
+    error_message = "The dispatcher hands an incident no ticket is raised for to skipped, as it hands any other to its responder."
+  }
+
+  assert {
+    condition     = module.definitions.workflows["logic-ldo-uks-default-skipped"].access_control.trigger.allowed_ips == []
+    error_message = "Only another Logic App may call skipped, as with a responder."
+  }
+
+  assert {
+    condition     = tolist(jsondecode(module.definitions.workflows["logic-ldo-uks-default-skipped"].parameters.confidential_products.value)) == tolist(jsondecode(module.definitions.workflows["logic-ldo-uks-default-sync"].parameters.confidential_products.value))
+    error_message = "Skipped is told which products are confidential, so its rows say so for an incident that holds one."
+  }
+}
+
+run "the_products_no_ticket_is_raised_for_reach_the_dispatcher_in_small_letters" {
+  command = plan
+
+  variables {
+    skipped = {
+      products = ["Microsoft Cloud App Security", " Microsoft Defender for Cloud Apps ", "microsoft cloud app security"]
+    }
+  }
+
+  assert {
+    condition     = jsondecode(module.definitions.workflows["logic-ldo-uks-default-dispatcher"].parameters.skipped_products.value) == ["microsoft cloud app security", "microsoft defender for cloud apps"]
+    error_message = "A product's name is compared whatever capitals it arrives in, so the dispatcher is given each once, trimmed and in small letters."
+  }
+
+  assert {
+    condition     = contains(jsondecode(module.definitions.workflows["logic-ldo-uks-default-dispatcher"].parameters.routes.value)[4].products, "microsoft cloud app security")
+    error_message = "A product can be on a route and be skipped at once: its route still decides for an incident that also holds a product a ticket is raised for."
+  }
+}
+
+run "a_product_no_ticket_is_raised_for_has_a_name" {
+  command = plan
+
+  variables {
+    skipped = {
+      products = ["Microsoft Cloud App Security", " "]
+    }
+  }
+
+  expect_failures = [var.skipped]
+}
+
+run "skipped_is_no_name_for_a_responder" {
+  command = plan
+
+  variables {
+    responders = {
+      default = {}
+      skipped = { products = ["Microsoft Cloud App Security"] }
+    }
+  }
+
+  expect_failures = [var.responders]
+}
+
+# Every component of Microsoft Defender XDR that raises alerts has a route, under each name its
+# alerts are known to carry in an incident, so each can be ticketed by a responder of its own kind or
+# left without a ticket by naming it in skipped. The names are the ones modules/soar/README.md lists.
+run "every_defender_xdr_component_has_a_route" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      for component, expected in {
+        "Defender for Endpoint"   = { responder = "endpoint", products = ["Microsoft Defender Advanced Threat Protection", "Microsoft Defender for Endpoint"] }
+        "Defender for IoT"        = { responder = "endpoint", products = ["Azure Security Center for IoT", "Microsoft Defender for IoT"] }
+        "Defender for Office 365" = { responder = "email", products = ["Office 365 Advanced Threat Protection", "Microsoft Defender for Office 365"] }
+        "Defender for Identity"   = { responder = "identity", products = ["Azure Advanced Threat Protection", "Microsoft Defender for Identity"] }
+        "Entra ID Protection"     = { responder = "identity", products = ["Azure Active Directory Identity Protection", "Microsoft Entra ID Protection"] }
+        "Defender for Cloud Apps" = { responder = "cloud", products = ["Microsoft Cloud App Security", "Microsoft Defender for Cloud Apps"] }
+        "App governance"          = { responder = "cloud", products = ["Microsoft Application Protection"] }
+        "Defender for Cloud"      = { responder = "cloud", products = ["Azure Security Center", "Microsoft Defender for Cloud"] }
+        "Purview DLP"             = { responder = "purview", products = ["Microsoft Data Loss Prevention", "Microsoft Purview Data Loss Prevention"] }
+        "Purview insider risk"    = { responder = "purview", products = ["Microsoft 365 Insider Risk Management", "Microsoft Purview Insider Risk Management", "Microsoft Insider Risk Management", "Insider Risk Management"] }
+        "Defender XDR"            = { responder = "xdr", products = ["Microsoft 365 Defender", "Microsoft Defender XDR"] }
+        } : alltrue([
+          for product in expected.products : contains(
+            one([for route in jsondecode(module.definitions.workflows["logic-ldo-uks-default-dispatcher"].parameters.routes.value) : route.products if route.responder == expected.responder]),
+            lower(product),
+          )
+      ])
+    ])
+    error_message = "Each Defender XDR component's product names are on the route of the responder that takes it. A name taken off a route sends that component's incidents to the default responder."
+  }
+
+  assert {
+    condition = length(flatten([
+      for route in jsondecode(module.definitions.workflows["logic-ldo-uks-default-dispatcher"].parameters.routes.value) : route.products
+      ])) == length(distinct(flatten([
+        for route in jsondecode(module.definitions.workflows["logic-ldo-uks-default-dispatcher"].parameters.routes.value) : route.products
+    ])))
+    error_message = "No product name is on two routes: the first would always win, and the second would never be told."
+  }
+
+  assert {
+    condition = !contains(flatten([
+      for route in jsondecode(module.definitions.workflows["logic-ldo-uks-default-dispatcher"].parameters.routes.value) : route.products
+    ]), "azure sentinel")
+    error_message = "Microsoft Sentinel's own analytics rules are on no route: their incidents go to the default responder, which is what it is for."
+  }
+}
+
 # First match wins: purview is tried before every other route and xdr after them all, so an incident
 # that spans products goes to the first route one of them matches and never to xdr for spanning them.
 run "the_routes_are_tried_purview_first_and_xdr_last" {
@@ -1400,6 +1520,7 @@ run "the_ledger_firewall_lets_in_every_ledger_logic_app" {
 
       ledger_firewall_resource_ids = [
         "/subscriptions/00000000-0000-0000-0000-000000000000/resourcegroups/RG-LDO-UKS-DEFAULT-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-dispatcher",
+        "/subscriptions/00000000-0000-0000-0000-000000000000/resourcegroups/RG-LDO-UKS-DEFAULT-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-skipped",
         "/subscriptions/00000000-0000-0000-0000-000000000000/resourcegroups/RG-LDO-UKS-DEFAULT-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-sync",
         "/subscriptions/00000000-0000-0000-0000-000000000000/resourcegroups/RG-LDO-UKS-DEFAULT-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-responder-cloud",
         "/subscriptions/00000000-0000-0000-0000-000000000000/resourcegroups/RG-LDO-UKS-DEFAULT-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-responder-default",
@@ -1418,8 +1539,8 @@ run "the_ledger_firewall_lets_in_every_ledger_logic_app" {
   }
 
   assert {
-    condition     = toset(keys(local.ledger_workflow_ids)) == toset([for n in ["dispatcher", "sync", "responder-cloud", "responder-default", "responder-email", "responder-endpoint", "responder-identity", "responder-purview", "responder-xdr"] : "logic-ldo-uks-default-${n}"])
-    error_message = "The dispatcher, sync and every responder use the ledger; the sweep and the ticket Logic Apps do not, so the firewall need not let them in."
+    condition     = toset(keys(local.ledger_workflow_ids)) == toset([for n in ["dispatcher", "skipped", "sync", "responder-cloud", "responder-default", "responder-email", "responder-endpoint", "responder-identity", "responder-purview", "responder-xdr"] : "logic-ldo-uks-default-${n}"])
+    error_message = "The dispatcher, skipped, sync and every responder use the ledger; the sweep and the ticket Logic Apps do not, so the firewall need not let them in."
   }
 }
 
@@ -1437,6 +1558,7 @@ run "a_ledger_logic_app_the_firewall_would_refuse_stops_the_plan" {
 
       ledger_firewall_resource_ids = [
         "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-dispatcher",
+        "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-skipped",
         "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-sync",
         "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-responder-default",
         "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-responder-email",

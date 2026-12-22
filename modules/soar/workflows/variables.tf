@@ -72,7 +72,7 @@ variable "logs_ingestion_uri" {
 }
 
 variable "name_prefix" {
-  description = "What every Logic App name starts with, for example logic-ldo-uks-dev. The role is appended: -dispatcher, -intake, -responder-<key>, -ticket-<system>, -sync, -sweep, -watch."
+  description = "What every Logic App name starts with, for example logic-ldo-uks-dev. The role is appended: -dispatcher, -intake, -responder-<key>, -skipped, -ticket-<system>, -sync, -sweep, -watch."
   type        = string
 }
 
@@ -119,8 +119,8 @@ variable "responders" {
   }
 
   validation {
-    condition     = alltrue([for k in keys(var.responders) : !contains(["fallback", "sync"], k)])
-    error_message = "The responder keys fallback and sync are taken: the dispatcher uses those names for its own steps."
+    condition     = alltrue([for k in keys(var.responders) : !contains(["fallback", "skipped", "sync"], k)])
+    error_message = "The responder keys fallback, skipped and sync are taken: the dispatcher uses those names for its own steps, and skipped is the Logic App that raises no ticket."
   }
 
   validation {
@@ -179,6 +179,24 @@ variable "servicenow" {
     reopen_fields    = map(string)
   })
   default = null
+}
+
+variable "skipped" {
+  description = <<-EOT
+    The incidents no ticket is raised for, by design.
+      products  The alert product names no ticket is raised for, as Microsoft Sentinel gives them in
+                an incident's alertProductNames. Matched without regard to case. An incident is
+                left without a ticket only when every one of its alerts comes from a product named
+                here.
+  EOT
+  type = object({
+    products = optional(list(string), [])
+  })
+
+  validation {
+    condition     = alltrue([for p in var.skipped.products : length(trimspace(p)) > 0])
+    error_message = "skipped.products holds an empty name. Every entry is an alert product name, such as Microsoft Cloud App Security."
+  }
 }
 
 variable "storage_api_version" {

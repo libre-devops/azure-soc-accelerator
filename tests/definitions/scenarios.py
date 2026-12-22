@@ -387,7 +387,7 @@ scenario("a new incident is claimed, routed by product and recorded", "dispatche
 scenario("another run claimed first (409): a duplicate, nothing is raised", "dispatcher", WEBHOOK,
     {"HTTP_-_Read_ledger_row": rows(), "HTTP_-_Claim_incident": refused(409), "HTTP_-_Confirm_claim": rows(row(State="claimed", ClaimedBy="another-run")), "HTTP_-_Record_duplicate": ok(204)}, "Succeeded", [
         ("claim state", lambda run: same(run.gave("Compose_-_Claim_state"), "held")),
-        ("no responder", lambda run: idle(run, "Compose_-_Responder")),
+        ("no responder is called", lambda run: idle(run, "Switch_-_Responder")),
         ("rows", lambda run: same([(r["Stage"], r["Detail"]) for r in run.body("HTTP_-_Record_duplicate")], [("received", ""), ("duplicate", "The claim is held by run another-run")])),
     ])
 
@@ -542,6 +542,136 @@ scenario("the responder cannot be called (400): the run fails and names the call
      "Workflow_-_Responder_identity": refused(400, {"error": {"code": "TriggerInputSchemaMismatch"}}), **EXIT}, "Failed", [
         ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "Workflow_-_Responder_identity failed (400): ")),
     ], exit=True)
+
+# No ticket, by design. The render names three products in skipped.products: Defender for Cloud
+# Apps under both its names, which the cloud route names too, and Defender for IoT's older name,
+# which no route names. An incident is left without a ticket only when every one of its products is
+# one of those, or it carries the label route:skipped. Anything else is routed as if nothing were
+# skipped.
+MDA = "Microsoft Cloud App Security"
+IOT = "Azure Security Center for IoT"
+BY_DESIGN = "No ticket is raised for the incident, by design"
+SKIPPING = {"HTTP_-_Read_ledger_row": rows(), "HTTP_-_Claim_incident": ok(204), "HTTP_-_Confirm_claim": OURS, "Workflow_-_Skipped": ok(202, {}), "HTTP_-_Record_dispatch": ok(204)}
+SKIPPED_ROW = row('W/"skipped"', State="skipped", Responder="skipped", ResponderRunId="an-earlier-run", SkippedProducts=MDA.lower())
+
+scenario("an incident whose alerts all come from a skipped product is claimed and handed to skipped: no responder is called", "dispatcher", routed(MDA), SKIPPING, "Succeeded", [
+    ("decision", lambda run: same(run.gave("Compose_-_Decision_code"), "open")),
+    ("who it is for", lambda run: same(run.gave("Compose_-_Responder"), "skipped")),
+    ("it is claimed as any incident is, so of two runs only one records the decision", lambda run: same(run.body("HTTP_-_Claim_incident")["State"], "claimed")),
+    ("skipped is handed the row version the dispatcher confirmed", lambda run: same((run.body("Workflow_-_Skipped")["ledgerEtag"], run.body("Workflow_-_Skipped")["responder"]), ('W/"e1"', "skipped"))),
+    ("the only Logic App called is skipped", lambda run: same([name for name in called(run) if name.startswith("Workflow_-_")], ["Workflow_-_Skipped"])),
+    ("rows", lambda run: same([(r["Stage"], r["Decision"], r["Responder"], r["Detail"]) for r in run.body("HTTP_-_Record_dispatch")],
+                              [("received", "open", "", ""), ("claimed", "open", "", ""), ("dispatched", "open", "skipped", f"Products: {MDA.lower()}")])),
+])
+
+scenario("a skipped product's name in another case is still skipped", "dispatcher", routed("MICROSOFT DEFENDER FOR CLOUD APPS"), SKIPPING, "Succeeded", [
+    ("who it is for", lambda run: same(run.gave("Compose_-_Responder"), "skipped")),
+])
+
+scenario("two skipped products and nothing else: skipped", "dispatcher", routed(MDA, IOT), SKIPPING, "Succeeded", [
+    ("none of its products is one a ticket is raised for", lambda run: same(run.gave("Filter_-_Ticketed_products"), [])),
+    ("who it is for", lambda run: same(run.gave("Compose_-_Responder"), "skipped")),
+])
+
+scenario("a skipped product beside one that is ticketed: the incident is ticketed, by the responder it would have gone to anyway", "dispatcher",
+    routed(MDA, "Microsoft Defender for Endpoint"), claimed("endpoint"), "Succeeded", [
+    ("the product a ticket is raised for", lambda run: same(run.gave("Filter_-_Ticketed_products"), ["microsoft defender for endpoint"])),
+    ("who it is for", lambda run: same(run.gave("Compose_-_Responder"), "endpoint")),
+    ("skipped is not called", lambda run: idle(run, "Workflow_-_Skipped")),
+])
+
+scenario("a skipped product beside a product no route names: ticketed, and the skipped product's own route still takes it", "dispatcher",
+    routed(MDA, "A product nobody routes"), claimed("cloud"), "Succeeded", [
+    ("who it is for", lambda run: same(run.gave("Compose_-_Responder"), "cloud")),
+    ("skipped is not called", lambda run: idle(run, "Workflow_-_Skipped")),
+])
+
+scenario("a skipped product no route names beside another no route names: ticketed by the default responder", "dispatcher",
+    routed(IOT, "A product nobody routes"), claimed("default"), "Succeeded", [
+    ("who it is for", lambda run: same(run.gave("Compose_-_Responder"), "default")),
+])
+
+scenario("a skipped product beside a confidential one: the confidential responder takes the incident, and the row says so", "dispatcher",
+    routed(MDA, "Microsoft Data Loss Prevention"), claimed("purview"), "Succeeded", [
+    ("who it is for", lambda run: same(run.gave("Compose_-_Responder"), "purview")),
+    ("the dispatched row is confidential", lambda run: same(run.body("HTTP_-_Record_dispatch")[-1]["Confidential"], True)),
+])
+
+scenario("the label route:skipped leaves an incident without a ticket whatever its products", "dispatcher", webhook(labels=[{"labelName": "Route:Skipped", "labelType": "User"}]), SKIPPING, "Succeeded", [
+    ("its product is one a ticket is raised for", lambda run: same(run.gave("Filter_-_Ticketed_products"), [PRODUCT.lower()])),
+    ("who it is for", lambda run: same(run.gave("Compose_-_Responder"), "skipped")),
+    ("no responder is called", lambda run: idle(run, "Workflow_-_Responder_identity")),
+])
+
+scenario("a route label that names a responder tickets an incident whose products are all skipped", "dispatcher",
+    webhook(labels=[{"labelName": "route:endpoint", "labelType": "User"}], additionalData={"alertProductNames": [MDA]}), claimed("endpoint"), "Succeeded", [
+    ("who it is for", lambda run: same(run.gave("Compose_-_Responder"), "endpoint")),
+    ("skipped is not called", lambda run: idle(run, "Workflow_-_Skipped")),
+])
+
+scenario("skipped cannot be called (400): the run fails and names the call", "dispatcher", routed(MDA),
+    {**SKIPPING, "Workflow_-_Skipped": refused(400, {"error": {"code": "TriggerInputSchemaMismatch"}}), **EXIT}, "Failed", [
+    ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "Workflow_-_Skipped failed (400): ")),
+], exit=True)
+
+scenario("an incident the ledger says was skipped changes and is still skipped: nothing is called, and the row names the products as they are now", "dispatcher",
+    webhook(status="Active", additionalData={"alertProductNames": [MDA, IOT]}),
+    {"HTTP_-_Read_ledger_row": rows(SKIPPED_ROW), "HTTP_-_Record_no_action": ok(204)}, "Succeeded", [
+    ("decision", lambda run: same(run.gave("Compose_-_Decision_code"), f"skip:{BY_DESIGN}")),
+    ("the ledger is only read", lambda run: same(called(run), ["HTTP_-_Read_ledger_row", "HTTP_-_Record_no_action"])),
+    ("rows", lambda run: same([(r["Stage"], r["Decision"], r["Responder"], r["Status"], r["Detail"]) for r in run.body("HTTP_-_Record_no_action")],
+                              [("received", "skip", "", "Active", ""), ("skipped", "skip", "skipped", "Active", f"{BY_DESIGN}, as recorded before. Products: {MDA.lower()}, {IOT.lower()}")])),
+])
+
+scenario("a skipped incident is closed: recorded as skipped still, with its new status", "dispatcher", webhook(status="Closed", additionalData={"alertProductNames": [MDA]}),
+    {"HTTP_-_Read_ledger_row": rows(SKIPPED_ROW), "HTTP_-_Record_no_action": ok(204)}, "Succeeded", [
+    ("rows", lambda run: same([(r["Stage"], r["Responder"], r["Status"]) for r in run.body("HTTP_-_Record_no_action")], [("received", "", "Closed"), ("skipped", "skipped", "Closed")])),
+])
+
+scenario("an alert from a ticketed product joins a skipped incident: the row is taken over and the incident goes to that product's responder", "dispatcher",
+    webhook(status="Active", additionalData={"alertProductNames": [MDA, "Microsoft Defender for Endpoint"]}),
+    {"HTTP_-_Read_ledger_row": rows(SKIPPED_ROW), "HTTP_-_Take_over_claim": ok(204), "HTTP_-_Confirm_claim": rows(row('W/"new"', State="claimed", ClaimedBy="offline", Responder="skipped")),
+     "Workflow_-_Responder_endpoint": ok(202, {}), "HTTP_-_Record_dispatch": ok(204)}, "Succeeded", [
+    ("decision", lambda run: same(run.gave("Compose_-_Decision_code"), "resume")),
+    ("only if the row is as it was read", lambda run: same(run.sent("HTTP_-_Take_over_claim")["headers"]["If-Match"], 'W/"skipped"')),
+    ("the row is claimed again", lambda run: same(run.body("HTTP_-_Take_over_claim")["State"], "claimed")),
+    ("the responder is handed the new row version", lambda run: same((run.gave("Compose_-_Envelope")["ledgerEtag"], run.gave("Compose_-_Envelope")["responder"]), ('W/"new"', "endpoint"))),
+    ("rows", lambda run: same([(r["Stage"], r["Decision"], r["Responder"]) for r in run.body("HTTP_-_Record_dispatch")], [("received", "resume", ""), ("claimed", "resume", ""), ("dispatched", "resume", "endpoint")])),
+    ("skipped is not called", lambda run: idle(run, "Workflow_-_Skipped")),
+])
+
+scenario("a skipped incident is given a route label that names a responder: taken over and ticketed", "dispatcher",
+    webhook(labels=[{"labelName": "route:identity", "labelType": "User"}], additionalData={"alertProductNames": [MDA]}),
+    {"HTTP_-_Read_ledger_row": rows(SKIPPED_ROW), "HTTP_-_Take_over_claim": ok(204), "HTTP_-_Confirm_claim": rows(row('W/"new"', State="claimed", ClaimedBy="offline")), **DISPATCH}, "Succeeded", [
+    ("decision", lambda run: same(run.gave("Compose_-_Decision_code"), "resume")),
+    ("who it is for", lambda run: same(run.gave("Compose_-_Responder"), "identity")),
+])
+
+scenario("a skipped incident that would be ticketed now, but is closed: no ticket is raised for a closed incident", "dispatcher",
+    webhook(status="Closed", additionalData={"alertProductNames": [MDA, "Microsoft Defender for Endpoint"]}),
+    {"HTTP_-_Read_ledger_row": rows(SKIPPED_ROW), "HTTP_-_Record_no_action": ok(204)}, "Succeeded", [
+    ("rows", lambda run: same([(r["Stage"], r["Responder"], r["Detail"]) for r in run.body("HTTP_-_Record_no_action")],
+                              [("received", "", ""), ("skipped", "", "The incident was closed before a ticket was raised")])),
+])
+
+scenario("two runs take a skipped incident up for a ticket at once: the one refused (412) records a duplicate", "dispatcher",
+    webhook(additionalData={"alertProductNames": [MDA, "Microsoft Defender for Endpoint"]}),
+    {"HTTP_-_Read_ledger_row": rows(SKIPPED_ROW), "HTTP_-_Take_over_claim": refused(412), "HTTP_-_Confirm_claim": rows(row('W/"theirs"', State="claimed", ClaimedBy="the-other-run")), "HTTP_-_Record_duplicate": ok(204)}, "Succeeded", [
+    ("claim state", lambda run: same(run.gave("Compose_-_Claim_state"), "held")),
+    ("no responder is called", lambda run: idle(run, "Switch_-_Responder")),
+])
+
+scenario("a claim gone quiet on an incident that is for skipped: taken over and handed to skipped again", "dispatcher", routed(MDA),
+    {"HTTP_-_Read_ledger_row": rows(row('W/"old"', State="claimed", ClaimedBy="another-run", Responder="skipped", LastTouched="2026-01-09T23:44:00.0000000Z")), "HTTP_-_Take_over_claim": ok(204),
+     "HTTP_-_Confirm_claim": rows(row('W/"new"', State="claimed", ClaimedBy="offline")), "Workflow_-_Skipped": ok(202, {}), "HTTP_-_Record_dispatch": ok(204)}, "Succeeded", [
+    ("decision", lambda run: same(run.gave("Compose_-_Decision_code"), "resume")),
+    ("skipped is handed the decision", lambda run: same(run.body("Workflow_-_Skipped")["decision"], "resume")),
+])
+
+scenario("an incident with a ticket whose products are all skipped now: its ticket is still kept in step", "dispatcher", webhook(status="Active", additionalData={"alertProductNames": [MDA]}),
+    {"HTTP_-_Read_ledger_row": rows(row(State="open", TicketSystem="servicenow", TicketId="9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b", TicketNumber="SIR0010042", TicketUrl="https://x")), "Workflow_-_Sync": ok(202, {}), "HTTP_-_Record_sync_dispatch": ok(204)}, "Succeeded", [
+    ("decision", lambda run: same(run.gave("Compose_-_Decision_code"), "sync")),
+])
 
 # Responders --------------------------------------------------------------------------------------
 
@@ -937,6 +1067,114 @@ scenario("the ticket already existed: the opened row says so", "responder-identi
     {**RAISED, "Workflow_-_Open_ticket": ok(200, {**TICKET, "created": False})}, "Succeeded", [
     ("detail", lambda run: starts(run.body("HTTP_-_Record_opened")[0]["Detail"], "The ticket already existed for this correlation id.")),
 ])
+
+# Skipped -----------------------------------------------------------------------------------------
+
+SKIP = handed_to("skipped", envelope(additionalData={"alertsCount": 2, "alertProductNames": [MDA]}))
+SKIP_TAKEN = {"HTTP_-_Take_incident": ok(204), "HTTP_-_Confirm_take": rows(row('W/"h1"', State="claimed", ClaimedBy="dispatcher-run", Responder="skipped", ResponderRunId="offline"))}
+SKIP_RECORDED = {**SKIP_TAKEN, "HTTP_-_Comment_on_incident": ok(201), "HTTP_-_Record_skipped": ok(204), "HTTP_-_Record_skip_on_ledger": ok(204)}
+EVERY_ALERT = "every alert on it comes from a product no ticket is raised for"
+
+scenario("skipped: takes the incident, comments on it, writes the skipped row and marks the ledger last; no ticket Logic App is called", "skipped", SKIP, SKIP_RECORDED, "Succeeded", [
+    ("the take names this run and leaves the state alone", lambda run: same({key: value for key, value in run.body("HTTP_-_Take_incident").items() if key != "LastTouched"}, {"Responder": "skipped", "ResponderRunId": "offline"})),
+    ("only with the row version the dispatcher held", lambda run: same(run.sent("HTTP_-_Take_incident")["headers"]["If-Match"], ETAG)),
+    ("take state", lambda run: same(run.gave("Compose_-_Take_state"), "ours")),
+    ("the comment has the id a responder's ticket comment has, so a ticket raised later takes its place", lambda run: same(run.sent("HTTP_-_Comment_on_incident")["uri"].rsplit("/", 1)[1].split("?")[0], "000000c1-2222-3333-4444-555555555555")),
+    ("the comment says there is no ticket, that it is a decision, and why", lambda run: same(run.body("HTTP_-_Comment_on_incident")["properties"]["message"],
+        f"No ticket is raised for this incident, by design: {EVERY_ALERT}. Its alerts' products: {MDA}. The incident is left as it is for whoever works it, "
+        f"and a ticket is raised if an alert from a product that is ticketed joins it. Correlation id: {CID}.")),
+    ("row", lambda run: same({key: run.body("HTTP_-_Record_skipped")[0][key] for key in ("Stage", "Decision", "Responder", "TicketSystem", "TicketId", "TicketNumber", "TicketUrl", "Confidential", "Detail")},
+        {"Stage": "skipped", "Decision": "open", "Responder": "skipped", "TicketSystem": "", "TicketId": "", "TicketNumber": "", "TicketUrl": "", "Confidential": False,
+         "Detail": f"{BY_DESIGN}: {EVERY_ALERT}. Products: {MDA.lower()}"})),
+    ("one row", lambda run: same(len(run.body("HTTP_-_Record_skipped")), 1)),
+    ("the ledger is marked skipped, with the products", lambda run: same({key: run.body("HTTP_-_Record_skip_on_ledger")[key] for key in ("State", "SkippedProducts")}, {"State": "skipped", "SkippedProducts": MDA.lower()})),
+    ("only with the row version this run confirmed", lambda run: same(run.sent("HTTP_-_Record_skip_on_ledger")["headers"]["If-Match"], 'W/"h1"')),
+    ("everything it called", lambda run: same(called(run), sorted(SKIP_RECORDED))),
+    ("the incident is not changed: the only call to Microsoft Sentinel is the comment", lambda run: same([name for name in called(run) if "management.azure.com" in str(run.sent(name).get("uri", ""))], ["HTTP_-_Comment_on_incident"])),
+    ("no fault", lambda run: same(run.gave("Compose_-_Run_result"), "ok")),
+])
+
+scenario("skipped: an incident sent here by its label says so, and names the products it has", "skipped",
+    handed_to("skipped", envelope(labels=[{"labelName": "rehearsal", "labelType": "User"}, {"labelName": "Route:Skipped", "labelType": "User"}])), SKIP_RECORDED, "Succeeded", [
+    ("why", lambda run: same(run.gave("Compose_-_Reason"), "it carries the label route:skipped")),
+    ("row", lambda run: same(run.body("HTTP_-_Record_skipped")[0]["Detail"], f"{BY_DESIGN}: it carries the label route:skipped. Products: {PRODUCT.lower()}")),
+    ("comment", lambda run: starts(run.body("HTTP_-_Comment_on_incident")["properties"]["message"], f"No ticket is raised for this incident, by design: it carries the label route:skipped. Its alerts' products: {PRODUCT}. ")),
+])
+
+NO_PRODUCTS = without(handed_to("skipped", ENVELOPE), "alerts", "relatedEntities", "description")
+NO_PRODUCTS["incident"]["properties"]["labels"] = [{"labelName": "route:skipped", "labelType": "User"}]
+
+scenario("skipped: an incident with no products recorded, sent here by its label", "skipped", NO_PRODUCTS, SKIP_RECORDED, "Succeeded", [
+    ("row", lambda run: same(run.body("HTTP_-_Record_skipped")[0]["Detail"], f"{BY_DESIGN}: it carries the label route:skipped. Products: ")),
+    ("comment", lambda run: holds(run.body("HTTP_-_Comment_on_incident")["properties"]["message"], "Its alerts' products: none recorded. ")),
+    ("ledger", lambda run: same(run.body("HTTP_-_Record_skip_on_ledger")["SkippedProducts"], "")),
+])
+
+scenario("skipped: an incident that holds a confidential product's alert is still marked confidential in the table", "skipped",
+    handed_to("skipped", envelope(additionalData={"alertsCount": 1, "alertProductNames": ["Microsoft Purview Data Loss Prevention"]})), SKIP_RECORDED, "Succeeded", [
+    ("confidential", lambda run: same(run.gave("Compose_-_Confidential"), True)),
+    ("row", lambda run: same(run.body("HTTP_-_Record_skipped")[0]["Confidential"], True)),
+])
+
+scenario("skipped: handed an incident whose claim was taken over, it records what the run that resumed it decided", "skipped", {**SKIP, "decision": "resume"}, SKIP_RECORDED, "Succeeded", [
+    ("row", lambda run: same(run.body("HTTP_-_Record_skipped")[0]["Decision"], "resume")),
+])
+
+scenario("skipped: the incident was taken over before this run (412): a duplicate, and nothing is said on the incident", "skipped", SKIP,
+    {"HTTP_-_Take_incident": refused(412), "HTTP_-_Confirm_take": rows(row('W/"moved"', State="claimed", ClaimedBy="a-later-dispatcher-run")), "HTTP_-_Record_duplicate": ok(204)}, "Succeeded", [
+    ("take state", lambda run: same(run.gave("Compose_-_Take_state"), "held")),
+    ("no comment", lambda run: idle(run, "HTTP_-_Comment_on_incident")),
+    ("the ledger is not marked", lambda run: idle(run, "HTTP_-_Record_skip_on_ledger")),
+    ("row", lambda run: same((run.body("HTTP_-_Record_duplicate")[0]["Stage"], run.body("HTTP_-_Record_duplicate")[0]["Responder"]), ("duplicate", "skipped"))),
+])
+
+scenario("skipped: the take's answer was lost and retried (412, but the row is this run's): carries on", "skipped", SKIP,
+    {**SKIP_RECORDED, "HTTP_-_Take_incident": refused(412)}, "Succeeded", [
+    ("take state", lambda run: same(run.gave("Compose_-_Take_state"), "ours")),
+    ("the ledger is marked", lambda run: same(run.body("HTTP_-_Record_skip_on_ledger")["State"], "skipped")),
+])
+
+scenario("skipped: the take is refused (403) and the row is unchanged: the run fails", "skipped", SKIP,
+    {"HTTP_-_Take_incident": refused(403), "HTTP_-_Confirm_take": rows(row(ETAG, State="claimed", ClaimedBy="dispatcher-run")), **EXIT}, "Failed", [
+    ("take state", lambda run: same(run.gave("Compose_-_Take_state"), "refused")),
+    ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "HTTP_-_Take_incident failed (403)")),
+    ("failed row", lambda run: same({key: run.body("HTTP_-_Record_failure")[0][key] for key in ("Stage", "Responder", "Decision", "Confidential")}, {"Stage": "failed", "Responder": "skipped", "Decision": "open", "Confidential": False})),
+    ("the failure comment has an id of its own, apart from the comment that says there is no ticket", lambda run: same(run.sent("HTTP_-_Comment_failure_on_incident")["uri"].rsplit("/", 1)[1].split("?")[0], "000000f4-2222-3333-4444-555555555555")),
+], exit=True)
+
+scenario("skipped: a failed run on an incident that holds a confidential product's alert still says so", "skipped",
+    handed_to("skipped", envelope(additionalData={"alertsCount": 1, "alertProductNames": ["Microsoft Data Loss Prevention"]})),
+    {"HTTP_-_Take_incident": refused(403), "HTTP_-_Confirm_take": rows(row(ETAG, State="claimed", ClaimedBy="dispatcher-run")), **EXIT}, "Failed", [
+    ("failed row", lambda run: same(run.body("HTTP_-_Record_failure")[0]["Confidential"], True)),
+], exit=True)
+
+# The trigger's schema refuses an envelope with no row version before a run starts (see the refusals
+# below). This is the run's own guard behind it, so the scenario goes past the trigger on purpose.
+scenario("skipped: a call that carries no row version is refused: the take is never unconditional", "skipped", {**SKIP, "ledgerEtag": ""},
+    {"HTTP_-_Take_incident": refused(400), "HTTP_-_Confirm_take": rows(row('W/"h0"', State="claimed", ClaimedBy="dispatcher-run")), **EXIT}, "Failed", [
+    ("the take cannot match any row", lambda run: same(run.sent("HTTP_-_Take_incident")["headers"]["If-Match"], "missing")),
+    ("take state", lambda run: same(run.gave("Compose_-_Take_state"), "refused")),
+    ("no comment", lambda run: idle(run, "HTTP_-_Comment_on_incident")),
+], exit=True, fits=False)
+
+scenario("skipped: the comment cannot be written (403): the run fails with no row and the ledger not marked, so the run that takes the claim over does it all again", "skipped", SKIP,
+    {**SKIP_TAKEN, "HTTP_-_Comment_on_incident": refused(403, {"error": {"code": "AuthorizationFailed"}}), **EXIT}, "Failed", [
+    ("no skipped row", lambda run: idle(run, "HTTP_-_Record_skipped")),
+    ("the ledger is not marked", lambda run: idle(run, "HTTP_-_Record_skip_on_ledger")),
+    ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "HTTP_-_Comment_on_incident failed (403): ")),
+], exit=True)
+
+scenario("skipped: the skipped row cannot be written (503): the ledger is not marked", "skipped", SKIP,
+    {**SKIP_TAKEN, "HTTP_-_Comment_on_incident": ok(201), "HTTP_-_Record_skipped": refused(503), **EXIT}, "Failed", [
+    ("the ledger is not marked", lambda run: idle(run, "HTTP_-_Record_skip_on_ledger")),
+    ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "HTTP_-_Record_skipped failed (503)")),
+], exit=True)
+
+scenario("skipped: the ledger write is refused (412, the run was overtaken): the run fails with the comment and the row already written", "skipped", SKIP,
+    {**SKIP_RECORDED, "HTTP_-_Record_skip_on_ledger": refused(412), **EXIT}, "Failed", [
+    ("the comment was written", lambda run: same(run.status("HTTP_-_Comment_on_incident"), "Succeeded")),
+    ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "HTTP_-_Record_skip_on_ledger failed (412)")),
+], exit=True)
 
 # The ServiceNow ticket Logic App -------------------------------------------------------------------
 
@@ -3108,6 +3346,9 @@ refusal("a note that asks to be carried on with something other than true or fal
 refusal("a note that is not text", "ticket-servicenow", {"operation": "note", "correlationId": "change-4471", "ticketId": "9f3c0a1b9f3c0a1b9f3c0a1b9f3c0a1b", "note": {"text": "x"}})
 refusal("an envelope with no row version", "responder-identity", {key: value for key, value in ENVELOPE.items() if key != "ledgerEtag"})
 refusal("an envelope with an empty row version", "responder-identity", {**ENVELOPE, "ledgerEtag": ""})
+refusal("an envelope with no row version", "skipped", {key: value for key, value in SKIP.items() if key != "ledgerEtag"})
+refusal("an envelope with an empty row version", "skipped", {**SKIP, "ledgerEtag": ""})
+refusal("an envelope with no incident", "skipped", {key: value for key, value in SKIP.items() if key != "incident"})
 refusal("an envelope with no incident", "sync", {key: value for key, value in SYNC.items() if key != "incident"})
 
 scenario("the ticket Logic App refuses a ticket request: the caller is given the refusal as it was, and the run fails", "intake", REQUEST,

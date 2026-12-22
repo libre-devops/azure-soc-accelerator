@@ -1309,6 +1309,8 @@ def parse(argv):
         parser.error("--environment must be a Terraform workspace name, such as dev")
     if getattr(arguments, "responder", None) and not RESPONDER_KEY.match(arguments.responder):
         parser.error("--responder must be a responder's key, such as identity")
+    if getattr(arguments, "responder", None) == "skipped" and (arguments.command == "e2e" or getattr(arguments, "wait", False)):
+        parser.error("--responder skipped leaves the incident without a ticket, by design, so there is none to wait for: raise it without --wait, or run the suite's skipped scenario (just suite --only skipped)")
     for responder in getattr(arguments, "responders", None) or []:
         if not RESPONDER_KEY.match(responder):
             parser.error("a responder to rehearse must be a responder's key, such as identity, or all")

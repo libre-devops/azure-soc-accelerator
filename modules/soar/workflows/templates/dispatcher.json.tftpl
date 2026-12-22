@@ -27,6 +27,9 @@
     "sentinel_api_version": {
       "type": "String"
     },
+    "skipped_products": {
+      "type": "Array"
+    },
     "storage_api_version": {
       "type": "String"
     }
@@ -116,12 +119,74 @@
             ]
           }
         },
-        "Compose_-_Decision_code": {
-          "type": "Compose",
-          "description": "Decides from state, not from the event: the incident's status and its ledger row. No row and not closed: open. A row with no ticket yet belongs to another run (defer), unless that run has been quiet for longer than claim_stale_minutes, when this run takes it over (resume); the two times are compared as sortable text, and a row with no time on it counts as quiet. A row with a ticket: sync, unless both are already closed (skip). A reason follows the colon.",
-          "inputs": "@if(empty(outputs('Compose_-_Ledger_row')), if(equals(outputs('Compose_-_Facts')?['status'], 'Closed'), 'skip:The incident was closed before a ticket was raised', 'open'), if(or(equals(outputs('Compose_-_Ledger_row')?['State'], 'claimed'), equals(outputs('Compose_-_Ledger_row')?['State'], 'opening')), if(less(formatDateTime(coalesce(outputs('Compose_-_Ledger_row')?['LastTouched'], '2000-01-01T00:00:00Z'), 's'), formatDateTime(addMinutes(utcNow(), mul(-1, parameters('claim_stale_minutes'))), 's')), 'resume', 'defer:Another run is raising the ticket'), if(and(equals(outputs('Compose_-_Ledger_row')?['State'], 'closed'), equals(outputs('Compose_-_Facts')?['status'], 'Closed')), 'skip:The incident and its ticket are both closed', 'sync')))",
+        "Select_-_Product_names": {
+          "type": "Select",
+          "description": "The products that raised the incident's alerts, in lower case, so the route table is matched without regard to case.",
+          "inputs": {
+            "from": "@coalesce(triggerBody()?['object']?['properties']?['additionalData']?['alertProductNames'], json('[]'))",
+            "select": "@toLower(item())"
+          },
           "runAfter": {
             "Compose_-_Ledger_row": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Filter_-_Route_label": {
+          "type": "Query",
+          "description": "A tag of the form route:<responder> on the incident overrides the route table. It is how an automation rule or an analyst sends an incident to a responder without changing this workflow, and route:skipped is how one says no ticket is to be raised for it.",
+          "inputs": {
+            "from": "@coalesce(triggerBody()?['object']?['properties']?['labels'], json('[]'))",
+            "where": "@startsWith(toLower(coalesce(item()?['labelName'], '')), 'route:')"
+          },
+          "runAfter": {
+            "Select_-_Product_names": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Filter_-_Ticketed_products": {
+          "type": "Query",
+          "description": "The incident's products that a ticket is raised for: all of them but the ones named in skipped_products. An incident is left without a ticket only when it has products and none of them is left here, so one alert from any other product, known to a route or not, is enough for the incident to be ticketed.",
+          "inputs": {
+            "from": "@body('Select_-_Product_names')",
+            "where": "@not(contains(parameters('skipped_products'), item()))"
+          },
+          "runAfter": {
+            "Filter_-_Route_label": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Filter_-_Matching_routes": {
+          "type": "Query",
+          "description": "The route table is an ordered list of responders and the products each one takes. Every route that names one of this incident's products is kept, and the first one wins. Every product counts here, a skipped one too: an incident that is ticketed goes to the responder it would go to if nothing were skipped, so one that holds a confidential alert still goes to the confidential responder.",
+          "inputs": {
+            "from": "@parameters('routes')",
+            "where": "@greater(length(intersection(item()?['products'], body('Select_-_Product_names'))), 0)"
+          },
+          "runAfter": {
+            "Filter_-_Ticketed_products": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Compose_-_Responder": {
+          "type": "Compose",
+          "description": "Who the incident is for: the route tag if there is one; else skipped, the Logic App that raises no ticket, when the incident has products and every one of them is a skipped product; else the first matching route; else the default responder. It is worked out before the decision, because an incident the ledger says was skipped is decided on it: left alone while it is still skipped, and taken up for a ticket once it is not.",
+          "inputs": "@if(greater(length(body('Filter_-_Route_label')), 0), toLower(trim(last(split(coalesce(first(body('Filter_-_Route_label'))?['labelName'], ''), ':')))), if(and(greater(length(body('Select_-_Product_names')), 0), equals(length(body('Filter_-_Ticketed_products')), 0)), 'skipped', coalesce(first(body('Filter_-_Matching_routes'))?['responder'], parameters('default_responder'))))",
+          "runAfter": {
+            "Filter_-_Matching_routes": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Compose_-_Decision_code": {
+          "type": "Compose",
+          "description": "Decides from state, not from the event: the incident's status, its ledger row and who it is for. No row and not closed: open. A row with no ticket yet belongs to another run (defer), unless that run has been quiet for longer than claim_stale_minutes, when this run takes it over (resume); the two times are compared as sortable text, and a row with no time on it counts as quiet. A row that says the incident was left without a ticket by design: skip while it is still for skipped, or once it is closed; otherwise it needs a ticket now, and this run takes the row over (resume). A row with a ticket: sync, unless both are already closed (skip). A reason follows the colon.",
+          "inputs": "@if(empty(outputs('Compose_-_Ledger_row')), if(equals(outputs('Compose_-_Facts')?['status'], 'Closed'), 'skip:The incident was closed before a ticket was raised', 'open'), if(or(equals(outputs('Compose_-_Ledger_row')?['State'], 'claimed'), equals(outputs('Compose_-_Ledger_row')?['State'], 'opening')), if(less(formatDateTime(coalesce(outputs('Compose_-_Ledger_row')?['LastTouched'], '2000-01-01T00:00:00Z'), 's'), formatDateTime(addMinutes(utcNow(), mul(-1, parameters('claim_stale_minutes'))), 's')), 'resume', 'defer:Another run is raising the ticket'), if(equals(outputs('Compose_-_Ledger_row')?['State'], 'skipped'), if(equals(outputs('Compose_-_Responder'), 'skipped'), 'skip:No ticket is raised for the incident, by design', if(equals(outputs('Compose_-_Facts')?['status'], 'Closed'), 'skip:The incident was closed before a ticket was raised', 'resume')), if(and(equals(outputs('Compose_-_Ledger_row')?['State'], 'closed'), equals(outputs('Compose_-_Facts')?['status'], 'Closed')), 'skip:The incident and its ticket are both closed', 'sync'))))",
+          "runAfter": {
+            "Compose_-_Responder": [
               "Succeeded"
             ]
           }
@@ -158,7 +223,7 @@
         },
         "Condition_-_Needs_a_ticket": {
           "type": "If",
-          "description": "An incident with no ticket (open) or with a claim that went quiet (resume) is claimed and handed to a product responder. Everything else is a sync, or a row that says why nothing was done.",
+          "description": "An incident with no ticket (open), or with a row no run is working on and no ticket (resume), is claimed and handed on: to a product responder, or to skipped when no ticket is raised for it. Everything else is a sync, or a row that says why nothing was done.",
           "expression": {
             "or": [
               {
@@ -178,7 +243,7 @@
           "actions": {
             "Switch_-_Claim": {
               "type": "Switch",
-              "description": "Takes the incident for this run. A new incident is claimed by inserting its row; a quiet one is taken over by updating the row it already has.",
+              "description": "Takes the incident for this run. A new incident is claimed by inserting its row; one whose claim went quiet, or that was left without a ticket and now needs one, is taken over by updating the row it already has.",
               "expression": "@outputs('Compose_-_Row')?['Decision']",
               "cases": {
                 "Open": {
@@ -222,7 +287,7 @@
                   "actions": {
                     "HTTP_-_Take_over_claim": {
                       "type": "Http",
-                      "description": "Takes over a claim whose run went quiet before a ticket existed. If-Match carries the version read above, so of two runs resuming the same incident only one update is accepted and the other is refused with 412.",
+                      "description": "Takes over a row that has no ticket and no run at work on it: a claim whose run went quiet, or an incident left without a ticket by design that now needs one. If-Match carries the version read above, so of two runs resuming the same incident only one update is accepted and the other is refused with 412.",
                       "inputs": {
                         "method": "PATCH",
                         "uri": "@{parameters('ledger_table_url')}(PartitionKey='@{outputs('Compose_-_Facts')?['workspaceId']}',RowKey='@{outputs('Compose_-_Facts')?['correlationId']}')",
@@ -308,51 +373,6 @@
                 "Ours": {
                   "case": "ours",
                   "actions": {
-                    "Select_-_Product_names": {
-                      "type": "Select",
-                      "description": "The products that raised the incident's alerts, in lower case, so the route table is matched without regard to case.",
-                      "inputs": {
-                        "from": "@coalesce(triggerBody()?['object']?['properties']?['additionalData']?['alertProductNames'], json('[]'))",
-                        "select": "@toLower(item())"
-                      },
-                      "runAfter": {}
-                    },
-                    "Filter_-_Route_label": {
-                      "type": "Query",
-                      "description": "A tag of the form route:<responder> on the incident overrides the route table. It is how an automation rule or an analyst sends an incident to a responder without changing this workflow.",
-                      "inputs": {
-                        "from": "@coalesce(triggerBody()?['object']?['properties']?['labels'], json('[]'))",
-                        "where": "@startsWith(toLower(coalesce(item()?['labelName'], '')), 'route:')"
-                      },
-                      "runAfter": {
-                        "Select_-_Product_names": [
-                          "Succeeded"
-                        ]
-                      }
-                    },
-                    "Filter_-_Matching_routes": {
-                      "type": "Query",
-                      "description": "The route table is an ordered list of responders and the products each one takes. Every route that names one of this incident's products is kept, and the first one wins.",
-                      "inputs": {
-                        "from": "@parameters('routes')",
-                        "where": "@greater(length(intersection(item()?['products'], body('Select_-_Product_names'))), 0)"
-                      },
-                      "runAfter": {
-                        "Filter_-_Route_label": [
-                          "Succeeded"
-                        ]
-                      }
-                    },
-                    "Compose_-_Responder": {
-                      "type": "Compose",
-                      "description": "The responder for this incident: the route tag if there is one, else the first matching route, else the default responder.",
-                      "inputs": "@if(greater(length(body('Filter_-_Route_label')), 0), toLower(trim(last(split(coalesce(first(body('Filter_-_Route_label'))?['labelName'], ''), ':')))), coalesce(first(body('Filter_-_Matching_routes'))?['responder'], parameters('default_responder')))",
-                      "runAfter": {
-                        "Filter_-_Matching_routes": [
-                          "Succeeded"
-                        ]
-                      }
-                    },
                     "Compose_-_Envelope": {
                       "type": "Compose",
                       "description": "What a responder is given: the correlation id, where the incident lives, the version of the ledger row this run holds (the responder can only take the incident with it, so a claim that was taken over in the meantime cannot raise a second ticket), and the incident as Sentinel sent it, alerts and entities included, so the responder makes no call to read it again.",
@@ -365,17 +385,32 @@
                         "responder": "@{outputs('Compose_-_Responder')}",
                         "incident": "@triggerBody()?['object']"
                       },
-                      "runAfter": {
-                        "Compose_-_Responder": [
-                          "Succeeded"
-                        ]
-                      }
+                      "runAfter": {}
                     },
                     "Switch_-_Responder": {
                       "type": "Switch",
-                      "description": "One Logic App per product. Each answers 202 at once and does its work in its own run, so this run does not wait for a ticket; the claim on the ledger is the record that a ticket is owed, and the sweep resumes a claim that goes quiet.",
+                      "description": "One Logic App per product, and skipped for an incident no ticket is raised for. Each answers 202 at once and does its work in its own run, so this run does not wait for a ticket; the claim on the ledger is the record that the incident is still to be dealt with, and the sweep resumes a claim that goes quiet.",
                       "expression": "@outputs('Compose_-_Responder')",
                       "cases": {
+                        "Skipped": {
+                          "case": "skipped",
+                          "actions": {
+                            "Workflow_-_Skipped": {
+                              "type": "Workflow",
+                              "description": "Hands the incident to skipped, the Logic App that raises no ticket and records that none is raised, with why. It is called as a responder is, with the claim, so of two runs for one incident only one records the decision.",
+                              "inputs": {
+                                "host": {
+                                  "triggerName": "When_called",
+                                  "workflow": {
+                                    "id": "${skipped_workflow_id}"
+                                  }
+                                },
+                                "body": "@outputs('Compose_-_Envelope')"
+                              },
+                              "runAfter": {}
+                            }
+                          }
+                        },
 %{ for i, h in responders ~}
                         "Responder_${h.key}": {
                           "case": "${h.key}",
@@ -560,7 +595,7 @@
                   "actions": {
                     "HTTP_-_Record_no_action": {
                       "type": "Http",
-                      "description": "Doing nothing is a decision, so it is recorded with its reason and the incident table accounts for every incident Sentinel sent. A skip is final (stage skipped). A defer leaves the incident to the run that holds it (stage duplicate), which the sweep does not count as an answer: if that run never finishes, the incident is driven again.",
+                      "description": "Doing nothing is a decision, so it is recorded with its reason and the incident table accounts for every incident Sentinel sent. A skip stands until the incident changes (stage skipped). One made because no ticket is raised for the incident by design names skipped as its responder and the products it was made on, as the row the skipped Logic App wrote first does, so the newest such row always says what the decision has seen. A defer leaves the incident to the run that holds it (stage duplicate), which the sweep does not count as an answer: if that run never finishes, the incident is driven again.",
                       "inputs": {
                         "method": "POST",
                         "uri": "@parameters('logs_ingestion_uri')",
@@ -569,7 +604,7 @@
                         },
                         "body": [
                           "@outputs('Compose_-_Row')",
-                          "@setProperty(setProperty(setProperty(outputs('Compose_-_Row'), 'Stage', if(equals(outputs('Compose_-_Row')?['Decision'], 'defer'), 'duplicate', 'skipped')), 'Detail', last(split(outputs('Compose_-_Decision_code'), ':'))), 'TimeGenerated', utcNow())"
+                          "@setProperty(setProperty(setProperty(setProperty(outputs('Compose_-_Row'), 'Stage', if(equals(outputs('Compose_-_Row')?['Decision'], 'defer'), 'duplicate', 'skipped')), 'Responder', if(equals(outputs('Compose_-_Decision_code'), 'skip:No ticket is raised for the incident, by design'), 'skipped', '')), 'Detail', concat(last(split(outputs('Compose_-_Decision_code'), ':')), if(equals(outputs('Compose_-_Decision_code'), 'skip:No ticket is raised for the incident, by design'), concat(', as recorded before. Products: ', join(body('Select_-_Product_names'), ', ')), ''))), 'TimeGenerated', utcNow())"
                         ],
                         "authentication": {
                           "type": "ManagedServiceIdentity",

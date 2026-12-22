@@ -420,11 +420,16 @@ query file *args:
 # Reads nothing from the workspace and writes nothing: the two tables each query reads are replaced
 # by made-up rows, and the workspace only lends its query engine. scripts/query_cases.py holds the
 # cases, for the sweep's query, watch's, the alert's for an incident with no ticket, and the
-# dashboard's for a close a ticket system is holding. Run it after any change to one of them:
-# modules/soar/workflows/queries/sweep.kql and watch.kql, and incidents-without-ticket.kql and
-# held-closes.kql in stacks/03-observability/queries. Pass --only sweep, watch, no-ticket or held
-# for one of them, and --print to see the queries it would run.
-[doc("Prove the queries that read an incident's state on made-up incidents, in the environment workspace's own query engine. Example: just query-cases --only watch")]
+# dashboard's for a close a ticket system is holding and for the incidents left without a ticket by
+# design. Run it after any change to one of them: modules/soar/workflows/queries/sweep.kql and
+# watch.kql, and incidents-without-ticket.kql, held-closes.kql and skipped-by-design.kql in
+# stacks/03-observability/queries. Pass --only sweep, watch, no-ticket, held or skipped for one of
+# them, and --print to see the queries it would run.
+#
+# With --demo nothing has to be deployed and nobody has to be signed in: the queries run in
+# Microsoft's public demonstration workspace, which answers anyone with the key Microsoft publishes
+# for it. It is sent the queries and their made-up rows, and nothing of the environment's.
+[doc("Prove the queries that read an incident's state on made-up incidents, in the environment workspace's own query engine, or with --demo in Microsoft's public one. Example: just query-cases --demo --only sweep")]
 [group('prove it')]
 [positional-arguments]
 query-cases *args:

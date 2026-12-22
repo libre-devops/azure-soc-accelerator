@@ -213,6 +213,24 @@ variable "short" {
   default     = "ldo"
 }
 
+variable "skipped" {
+  description = <<-EOT
+    The incidents no ticket is raised for, by design. products lists alert product names, as
+    Microsoft Sentinel gives them in an incident (the current name and the one it replaced, since
+    incidents carry either), matched whatever the case. An incident is left without a ticket only
+    when every one of its alerts comes from a product named here: one alert from any other product
+    and it is ticketed, by the responder it would have gone to anyway, so a product can stay in its
+    route in responders and be named here too. A label route:skipped on an incident does the same
+    for that one incident. The skipped Logic App comments on the incident, writes a skipped row to
+    the incident table and marks the ledger, and never closes the incident. Unset means no product
+    is skipped.
+  EOT
+  type = object({
+    products = optional(list(string), [])
+  })
+  default = null
+}
+
 variable "storage_api_version" {
   description = "Version of the Azure Table storage REST API the Logic Apps read and write the ledger with (the x-ms-version header). Unset means 2019-02-02."
   type        = string

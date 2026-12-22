@@ -12,6 +12,14 @@
 // would not close the ticket of a closed incident, so the two still differ, and the close is asked
 // for again at the pace below.
 //
+// An incident left without a ticket by design has a skipped row that names skipped as its responder
+// and ends with the products the decision was made on (Products: a, b). It is dealt with for as
+// long as that holds every product the incident has. Once the incident holds a product the row does
+// not name, an alert has joined it that the decision never saw, and it is returned: the dispatcher
+// then raises its ticket, or records the decision again with the products as they are now. Nothing
+// else about such an incident is out of step: it has no ticket for its status or severity to differ
+// from.
+//
 // Lookback bounds how far back incidents are read. Grace is how long an incident may sit after its
 // last change before it counts, so the dispatcher and the responder have time to finish. Batch caps how many
 // incidents one sweep drives, oldest first. RetryCap is the longest the sweep waits between two tries
@@ -45,22 +53,25 @@ let Grace = 20m;
 let Batch = 20;
 let RetryCap = 4h;
 let Incidents = union isfuzzy=true
-    (datatable (TimeGenerated: datetime, IncidentName: string, IncidentNumber: int, ProviderIncidentId: string, Title: string, Severity: string, Status: string, LastModifiedTime: datetime) []),
+    (datatable (TimeGenerated: datetime, IncidentName: string, IncidentNumber: int, ProviderIncidentId: string, Title: string, Severity: string, Status: string, LastModifiedTime: datetime, AdditionalData: dynamic) []),
     (SecurityIncident)
     | where TimeGenerated > ago(Lookback) and isnotempty(IncidentName)
-    | summarize arg_max(TimeGenerated, IncidentNumber, ProviderIncidentId, Title, Severity, Status, LastModifiedTime) by IncidentName
+    | summarize arg_max(TimeGenerated, IncidentNumber, ProviderIncidentId, Title, Severity, Status, LastModifiedTime, AdditionalData) by IncidentName
+    | extend Products = todynamic(tolower(tostring(AdditionalData.alertProductNames)))
+    | project-away AdditionalData
     | extend Deleted = Status == "Deleted"
     | extend Since = iff(Deleted, TimeGenerated, LastModifiedTime)
     | where Since < ago(Grace);
 let Rows = union isfuzzy=true
-    (datatable (TimeGenerated: datetime, CorrelationId: string, Stage: string, Severity: string, Status: string, TicketId: string) []),
+    (datatable (TimeGenerated: datetime, CorrelationId: string, Stage: string, Severity: string, Status: string, TicketId: string, Responder: string, Detail: string) []),
     (SocIncidents_CL)
     | where isnotempty(CorrelationId)
-    | project TimeGenerated, CorrelationId, Stage, Severity, Status, TicketId;
+    | project TimeGenerated, CorrelationId, Stage, Severity, Status, TicketId, Responder, Detail;
 let Told = Rows
     | where Stage in ("opened", "noted", "closed", "skipped", "linked")
-    | summarize arg_max(TimeGenerated, Stage, Severity, Status) by CorrelationId
-    | project ToldId = CorrelationId, ToldAt = TimeGenerated, ToldStage = Stage, ToldSeverity = Severity, ToldStatus = Status;
+    | summarize arg_max(TimeGenerated, Stage, Severity, Status, Responder, Detail) by CorrelationId
+    | extend Saw = iff(Stage == "skipped" and Responder == "skipped" and Detail contains "Products: ", split(extract(@"Products: (.*)$", 1, Detail), ", "), dynamic(null))
+    | project ToldId = CorrelationId, ToldAt = TimeGenerated, ToldStage = Stage, ToldSeverity = Severity, ToldStatus = Status, Saw;
 let Failed = Rows
     | where Stage == "failed"
     | summarize FailedAt = max(TimeGenerated) by FailedId = CorrelationId;
@@ -79,9 +90,10 @@ Incidents
     Deleted and TicketStage in ("opened", "noted", "held"), "The incident was deleted in Microsoft Sentinel, and its ticket has not been told",
     Deleted, "",
     isnull(ToldAt) and Status != "Closed", "The incident has no ticket",
-    isnotnull(ToldAt) and Status != ToldStatus, strcat("The incident's status is ", Status, " and its ticket was last told ", ToldStatus),
-    isnotnull(ToldAt) and Status == "Closed" and ToldStage == "opened", "The incident was closed when its ticket was raised, and the ticket has not been told to close",
-    isnotnull(ToldAt) and Severity != ToldSeverity, strcat("The incident's severity is ", Severity, " and its ticket was last told ", ToldSeverity),
+    isnotnull(Saw) and Status != "Closed" and array_length(set_difference(coalesce(Products, dynamic([])), Saw)) > 0, "The incident was left without a ticket by design, and has since gained an alert from another product",
+    isnull(Saw) and isnotnull(ToldAt) and Status != ToldStatus, strcat("The incident's status is ", Status, " and its ticket was last told ", ToldStatus),
+    isnull(Saw) and isnotnull(ToldAt) and Status == "Closed" and ToldStage == "opened", "The incident was closed when its ticket was raised, and the ticket has not been told to close",
+    isnull(Saw) and isnotnull(ToldAt) and Severity != ToldSeverity, strcat("The incident's severity is ", Severity, " and its ticket was last told ", ToldSeverity),
     isnotnull(FailedAt) and (isnull(ToldAt) or FailedAt > ToldAt), "A run for the incident failed after its ticket was last told",
     "")
 | where isnotempty(Reason)

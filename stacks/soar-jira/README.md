@@ -34,6 +34,21 @@ it; give it a project only the people cleared to see it can browse, as
 [A destination for confidential tickets](../../modules/soar/README.md#a-destination-for-confidential-tickets)
 shows.
 
+Not every product needs an issue. `skipped` names the alert products none is raised for:
+
+```hcl
+skipped = {
+  products = ["Microsoft Cloud App Security", "Microsoft Defender for Cloud Apps"]
+}
+```
+
+An incident is left without an issue only when every one of its alerts comes from a product named
+there, and the `skipped` Logic App then says so on the incident and in `SocIncidents_CL`; one alert
+from any other product and the incident gets its issue as usual.
+[No ticket, by design](../../modules/soar/README.md#no-ticket-by-design) has the rule in full, and
+[Microsoft Defender XDR, component by component](../../modules/soar/README.md#microsoft-defender-xdr-component-by-component)
+the name each product's alerts carry.
+
 Once the issue exists, a change of status, severity or owner, or an alert added to the incident,
 reaches it through `sync`, and the sweep drives any incident whose issue is missing or out of step.
 A close the workflow will not make is noted on the issue once and asked for again later, and an
@@ -66,7 +81,7 @@ registration the Forge app accepts tokens for. The stack needs three values:
 Everything else has a default. The Jira ones (`jira_issue_type`, `jira_priority_map`, `jira_labels`,
 the statuses and the resolution) are described in `variables.tf` and in the guide; a value left
 unset takes the module's own default. So do `responders`, the routes and what each responder does
-with its tickets, and `ticket_destinations`, the other projects a responder or an intake caller can
+with its tickets, `skipped`, the products no issue is raised for, and `ticket_destinations`, the other projects a responder or an intake caller can
 raise an issue in by name, which the module passes to `ticket-jira`.
 
 The two timers are set the same way: `sweep`, and `watch`, which runs every 5 minutes and sends an

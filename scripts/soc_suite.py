@@ -14,6 +14,8 @@ The scenarios:
   no-description   an incident with no description still gets a ticket
   confidential     an incident for the purview responder is raised as confidential, and its rows say so
   route-<key>      each other responder takes an incident labelled route:<key>
+  skipped          an incident labelled route:skipped gets no ticket, and a comment and a row that say
+                   so; run again it stays as it is; with the label taken off, it gets its ticket
   severity         a change of severity is noted on the ticket, and the ticket's own severity is left alone
   owner            a change of owner is noted on the ticket
   reopen           a reopened incident reopens its ticket, or is carried on in a new one
@@ -24,7 +26,7 @@ The scenarios:
   alert            an Azure Monitor alert raises a ticket through intake, and a resolved one is noted
   rehearsal-<key>  each rehearsal rule the workspace has (stacks/02-content, rehearsal_rules)
 
-A whole run takes about 40 minutes and raises about 25 tickets, each closed again but the deleted
+A whole run takes about 40 minutes and raises about 28 tickets, each closed again but the deleted
 incident's, which the suite closes by hand when it can. Two scenarios set the pace: held-close and
 deleted wait out the sweep's own waiting period (sweep.grace_minutes, 20 by default) before they run
 the sweep, since the sweep leaves an incident alone for that long after its last change.
@@ -67,6 +69,10 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import servicenow_setup
 import soc_live
 from soc_live import Failed, Skipped
+
+# How the comment on an incident no ticket is raised for begins, and how its row's Detail does.
+NO_TICKET_COMMENT = "No ticket is raised for this incident, by design"
+NO_TICKET_ROW = "No ticket is raised for the incident, by design"
 
 # A ticket the suite may close by hand has one of these in its title: nothing else is touched.
 TEST_TITLES = (soc_live.TEST_MARK, "Rehearsal (", "Azure Monitor alert")
@@ -492,6 +498,92 @@ def route(responder):
     return scenario
 
 
+def by_design(rows):
+    """The rows that say no ticket is raised for an incident by design: sync writes skipped rows too,
+    for a change a ticket does not show, and names itself as their responder."""
+    return [row for row in rows if row.get("Stage") == "skipped" and row.get("Responder") == "skipped"]
+
+
+def skipped(bench, case):
+    """An incident no ticket is raised for, by design. A label is the one way a test incident can be
+    one: it has no alerts, so no product of its own to be on the list of those that are skipped."""
+    sentinel = bench.sentinel
+    if "skipped" not in sentinel.workflows_by_name():
+        raise Skipped("this SOAR has no skipped Logic App")
+    title = f"{soc_live.TEST_MARK} of the ticket automation: no ticket, by design"
+    case.incident = incident = sentinel.raise_incident(title, soc_live.TEST_DESCRIPTION, "Low", "skipped")
+    number = incident["properties"].get("incidentNumber")
+    case.say(f"Raised incident {number} (Low, labelled route:skipped). Waiting for it to be left without a ticket...")
+
+    def ticketing(runs):
+        return sorted({run["workflow"] for run in runs if run["workflow"].startswith(("responder-", "ticket-"))})
+
+    def left():
+        runs = sentinel.runs(incident["name"])
+        if soc_live.broken(runs):
+            raise Failed(f"{soc_live.describe(soc_live.broken(runs)[0])}, so the incident was not left as designed.")
+        if ticketing(runs):
+            raise Failed(f"{' and '.join(ticketing(runs))} ran for incident {number}, which carries the label route:skipped: no ticket is raised for it.")
+        if {"dispatcher", "skipped"} <= {run["workflow"] for run in runs} and all(run["status"] in soc_live.FINAL for run in runs):
+            return runs
+        return None
+
+    first = bench.wait(left, f"incident {number} to be left without a ticket")
+    comments = sentinel.comments(incident)
+    expect(soc_live.ticket_from(comments) is None, f"A comment on incident {number} names a ticket, and none should have been raised.")
+    said = [comment for comment in comments if comment["message"].startswith(NO_TICKET_COMMENT)]
+    expect(len(said) == 1, f"{len(said)} comments on incident {number} say no ticket is raised for it by design: there should be one, for whoever works the incident.")
+    expect("route:skipped" in said[0]["message"], f"The comment on incident {number} does not say why no ticket is raised: it should name the label route:skipped.")
+    if bench.desk:
+        held = bench.desk.tickets_for(incident["name"])
+        expect(not held, f"{len(held)} tickets carry incident {number}'s correlation id, and none should have been raised: {', '.join(held)}.")
+    rows = rows_with(bench, case, ("dispatched", "skipped"))
+    recorded = by_design(rows)
+    expect(len(recorded) == 1, f"SocIncidents_CL has {len(recorded)} rows that say no ticket is raised for incident {number} by design, and should have one.")
+    detail = recorded[0].get("Detail") or ""
+    expect(detail.startswith(NO_TICKET_ROW) and "route:skipped" in detail, f'The row\'s detail is "{detail}": it should start "{NO_TICKET_ROW}" and name the label route:skipped.')
+    expect(not [row for row in rows if row.get("Stage") == "opened"], f"SocIncidents_CL has an opened row for incident {number}, and no ticket should have been raised.")
+
+    # Run again, it is left as it is: nothing is called, no second comment, and a row says so.
+    seen = {run["id"] for run in first}
+    sentinel.run_dispatcher(incident)
+    case.say(f"Ran the dispatcher on incident {number} a second time. Waiting for it to say the incident is still left...")
+
+    def left_again():
+        runs = [run for run in sentinel.runs(incident["name"]) if run["id"] not in seen]
+        if soc_live.broken(runs):
+            raise Failed(f"{soc_live.describe(soc_live.broken(runs)[0])}, when the dispatcher was run a second time.")
+        found = soc_live.recorded(sentinel, incident, ("skipped",))
+        if runs and all(run["status"] in soc_live.FINAL for run in runs) and found and len(by_design(found)) > 1:
+            return runs, found
+        return None
+
+    again, rows = bench.wait(left_again, f"the row that says incident {number} is still left without a ticket")
+    others = sorted({run["workflow"] for run in again} - {"dispatcher"})
+    expect(not others, f"{' and '.join(others)} ran when the dispatcher was run a second time: an incident already left without a ticket is recorded by the dispatcher alone.")
+    expect("as recorded before" in (by_design(rows)[-1].get("Detail") or ""), "The second row does not say the incident was left without a ticket before.")
+    said = [comment for comment in sentinel.comments(incident) if comment["message"].startswith(NO_TICKET_COMMENT)]
+    expect(len(said) == 1, f"{len(said)} comments on incident {number} say no ticket is raised for it, after the dispatcher ran again: there should still be one.")
+    expect((sentinel.read_incident(incident)["properties"].get("status")) == "New", f"Incident {number} is no longer New: leaving it without a ticket must not change it.")
+
+    # With the label gone it is an incident like any other, and the next change to it raises its ticket.
+    sentinel.update_incident(incident, {"labels": [], "severity": "Medium"}, "take the label off")
+    case.say(f"Took the label off incident {number} and changed its severity, Low to Medium. Its ticket should be raised now.")
+    ticket = soc_live.follow_open(sentinel, incident, bench.minutes, case.say, bench.sleep)
+    comments = sentinel.comments(incident)
+    said = [comment for comment in comments if comment["message"].startswith(NO_TICKET_COMMENT)]
+    expect(not said, f"Incident {number} still carries the comment that no ticket is raised for it, beside the one that names ticket {ticket['number']}: the second replaces the first.")
+    if bench.desk:
+        held = bench.desk.tickets_for(incident["name"])
+        expect(held == [ticket["number"]], f"{len(held)} tickets carry incident {number}'s correlation id, and there should be one: {', '.join(held)}.")
+    rows = rows_with(bench, case, ("opened",))
+    opens = [row for row in rows if row.get("Stage") == "opened"]
+    expect(len(opens) == 1, f"SocIncidents_CL has {len(opens)} opened rows for incident {number}, and should have one.")
+    expect(opens[0].get("Decision") == "resume", f"The opened row's decision is {opens[0].get('Decision')}: an incident left without a ticket is carried on from where it was left, which is resume.")
+    finished(bench, case)
+    return f"incident {number} was left without a ticket, with a comment and a row that say why, stayed so when run again, and got ticket {ticket['number']} once its label was gone"
+
+
 def severity(bench, case):
     _, ticket = raised(bench, case, "a change of severity")
     number = ticket["number"]
@@ -822,6 +914,7 @@ def scenarios(workflows, rules):
         if name.startswith("responder-") and name not in ("responder-default", "responder-purview"):
             found[f"route-{name[len('responder-'):]}"] = route(name[len("responder-"):])
     found.update({
+        "skipped": skipped,
         "severity": severity,
         "owner": owner,
         "reopen": reopen,

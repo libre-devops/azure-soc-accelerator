@@ -14,6 +14,7 @@ locals {
   names = {
     dispatcher = "${var.name_prefix}-dispatcher"
     intake     = "${var.name_prefix}-intake"
+    skipped    = "${var.name_prefix}-skipped"
     sync       = "${var.name_prefix}-sync"
     sweep      = "${var.name_prefix}-sweep"
     watch      = "${var.name_prefix}-watch"
@@ -28,6 +29,7 @@ locals {
   ids = {
     dispatcher = "${local.workflow_id_prefix}/${local.names.dispatcher}"
     intake     = "${local.workflow_id_prefix}/${local.names.intake}"
+    skipped    = "${local.workflow_id_prefix}/${local.names.skipped}"
     sync       = "${local.workflow_id_prefix}/${local.names.sync}"
     responders = { for k, n in local.names.responders : k => "${local.workflow_id_prefix}/${n}" }
     tickets    = { for k, n in local.names.tickets : k => "${local.workflow_id_prefix}/${n}" }
@@ -42,6 +44,12 @@ locals {
       products  = [for p in var.responders[split("/", entry)[1]].products : lower(p)]
     }
   ]
+
+  # The products no ticket is raised for, lower-cased as the routes' are. An incident is left without
+  # a ticket only when every one of its products is here (see the dispatcher), so a product can be
+  # named here and in a route: the route still takes an incident that holds it beside another
+  # product's alert.
+  skipped_products = sort(distinct([for p in var.skipped.products : lower(trimspace(p))]))
 
   # Each responder's enrichment fragment: the one it names, else the one named after it, else default.
   enrich = {
@@ -78,8 +86,9 @@ locals {
 
   # The comment a responder leaves on an incident to name its ticket takes its id from the
   # incident's own, with these eight characters in place of the first eight, as each workflow's
-  # failure comment does with a prefix of its own (000000f1 to f3). Recording the ticket a second
-  # time then rewrites that comment instead of adding another.
+  # failure comment does with a prefix of its own (000000f1 to f4). Recording the ticket a second
+  # time then rewrites that comment instead of adding another. The comment skipped leaves, that no
+  # ticket is raised, has the same id, so an incident carries one or the other and never both.
   ticket_comment_prefix = "000000c1"
 }
 
@@ -90,6 +99,7 @@ locals {
   dispatcher_tokens = {
     responders                    = [for k in sort(keys(var.responders)) : { key = k, workflow_id = local.ids.responders[k] }]
     default_responder_workflow_id = local.ids.responders[var.default_responder]
+    skipped_workflow_id           = local.ids.skipped
     sync_workflow_id              = local.ids.sync
   }
   dispatcher_calls = distinct(flatten(regexall(local.call_pattern, templatefile(local.dispatcher_template, merge(local.dispatcher_tokens, local.no_failure)))))
@@ -146,6 +156,31 @@ locals {
   }
 }
 
+# Skipped -----------------------------------------------------------------------------------------
+
+locals {
+  # The Logic App the dispatcher hands an incident to when no ticket is raised for it, by design. It
+  # is called as a responder is and takes the claim the same way, and it writes its comment under the
+  # id a responder's ticket comment has, so a ticket raised for the incident later replaces it.
+  skipped_template = "${path.module}/templates/skipped.json.tftpl"
+  skipped_tokens = {
+    ticket_comment_prefix = local.ticket_comment_prefix
+  }
+  skipped_calls = distinct(flatten(regexall(local.call_pattern, templatefile(local.skipped_template, merge(local.skipped_tokens, local.no_failure)))))
+  skipped_definition = templatefile(local.skipped_template, merge(local.skipped_tokens, {
+    failure_actions = templatefile("${path.module}/templates/fragments/failure.json.tftpl", {
+      scope          = "Scope_-_Skipped"
+      calls          = local.skipped_calls
+      incident       = "triggerBody()?['incident']"
+      decision       = "triggerBody()?['decision']"
+      responder      = "'skipped'"
+      confidential   = "coalesce(actions('Compose_-_Confidential')?['outputs'], false)"
+      comment_prefix = "000000f4"
+      terminate_code = "SkippedFailed"
+    })
+  }))
+}
+
 # Sync --------------------------------------------------------------------------------------------
 
 locals {
@@ -160,8 +195,8 @@ locals {
 
   # The responders marked confidential, and the products they take in small letters. Sync keeps the
   # detail of an alert from one of these products off a ticket that none of these responders raised,
-  # and the dispatcher, the responders and sync say in a row's Confidential column when the incident
-  # is one of theirs.
+  # and the dispatcher, the responders, skipped and sync say in a row's Confidential column when the
+  # incident is one of theirs.
   confidential_responders = sort([for k, h in var.responders : k if h.confidential])
   confidential_products   = sort(distinct(flatten([for k, h in var.responders : [for p in h.products : lower(p)] if h.confidential])))
 
@@ -379,13 +414,15 @@ locals {
       (local.names.dispatcher) = {
         title      = "Microsoft Sentinel incident - the one way in: decides from the ledger what an incident needs and hands it on"
         definition = local.dispatcher_definition
-        # The dispatcher calls the responders and sync, which call the ticket Logic App, so it deploys last.
+        # The dispatcher calls the responders, skipped and sync, and the first and last of those call the
+        # ticket Logic App, so it deploys last.
         deploy_tier = 2
         parameters = merge(local.common_parameters, {
           claim_stale_minutes     = { type = "Int", value = tostring(var.claim_stale_minutes) }
           confidential_responders = { type = "Array", value = jsonencode(local.confidential_responders) }
           default_responder       = { type = "String", value = var.default_responder }
           routes                  = { type = "Array", value = jsonencode(local.routes) }
+          skipped_products        = { type = "Array", value = jsonencode(local.skipped_products) }
         })
         connections = {
           azuresentinel = {
@@ -412,6 +449,16 @@ locals {
           ticket_system = { type = "String", value = var.ticket_system }
         }
         access_control = length(var.intake_allowed_caller_ips) > 0 ? { trigger = { allowed_ips = var.intake_allowed_caller_ips } } : null
+      }
+
+      (local.names.skipped) = {
+        title       = "Request - skipped: records that no ticket is raised for an incident, by design, and why"
+        definition  = local.skipped_definition
+        deploy_tier = 1
+        parameters = merge(local.common_parameters, {
+          confidential_products = { type = "Array", value = jsonencode(local.confidential_products) }
+        })
+        access_control = local.called_by_logic_apps_only
       }
 
       (local.names.sync) = {

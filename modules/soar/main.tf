@@ -192,6 +192,7 @@ module "definitions" {
   claim_stale_minutes           = var.claim_stale_minutes
   default_responder             = var.default_responder
   responders                    = var.responders
+  skipped                       = var.skipped
   dispatcher_allowed_caller_ips = var.dispatcher_allowed_caller_ips
   intake_allowed_caller_ips     = var.intake_allowed_caller_ips
   ticket_destinations           = var.ticket_destinations
@@ -269,7 +270,7 @@ locals {
 
   # The workflows that read and write the ledger, write incident rows and comment on incidents.
   # Intake is not one of them: it has no identity, so it holds no role and is let through no firewall.
-  ledger_workflows = concat([local.names.dispatcher, local.names.sync], values(local.names.responders))
+  ledger_workflows = concat([local.names.dispatcher, local.names.skipped, local.names.sync], values(local.names.responders))
 
   # Every workflow that writes rows to the incident table. A ticket Logic App writes none.
   row_writers = concat(local.ledger_workflows, [local.names.sweep])
@@ -279,7 +280,7 @@ locals {
   # The same Logic Apps, keyed by the label their role assignments are known by: their part in the
   # SOAR, which stays the same whichever other Logic Apps there are.
   ledger_holders = merge(
-    { dispatcher = local.names.dispatcher, sync = local.names.sync },
+    { dispatcher = local.names.dispatcher, skipped = local.names.skipped, sync = local.names.sync },
     { for key, name in local.names.responders : "responder_${key}" => name },
   )
   row_writer_holders = merge(local.ledger_holders, { sweep = local.names.sweep })

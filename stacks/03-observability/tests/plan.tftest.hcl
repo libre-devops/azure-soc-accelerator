@@ -53,7 +53,7 @@ override_data {
   target = data.azapi_resource_action.estate
   values = {
     output = {
-      totalRecords = 19
+      totalRecords = 20
       data = [
         { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-intake", name = "logic-ldo-uks-default-intake", type = "microsoft.logic/workflows" },
         { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-sweep", name = "logic-ldo-uks-default-sweep", type = "microsoft.logic/workflows" },
@@ -62,6 +62,7 @@ override_data {
         { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-dispatcher", name = "logic-ldo-uks-default-dispatcher", type = "microsoft.logic/workflows" },
         { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-sync", name = "logic-ldo-uks-default-sync", type = "microsoft.logic/workflows" },
         { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-responder-default", name = "logic-ldo-uks-default-responder-default", type = "microsoft.logic/workflows" },
+        { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Logic/workflows/logic-ldo-uks-default-skipped", name = "logic-ldo-uks-default-skipped", type = "microsoft.logic/workflows" },
         { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-ldo-uks-default-001", name = "id-ldo-uks-default-001", type = "microsoft.managedidentity/userassignedidentities" },
         { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Web/connections/azuresentinel", name = "azuresentinel", type = "microsoft.web/connections" },
         { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-001/providers/Microsoft.Storage/storageAccounts/saldouksdefault001", name = "saldouksdefault001", type = "microsoft.storage/storageaccounts" },
@@ -83,8 +84,8 @@ run "the_whole_estate_is_pinned_once_in_order" {
   command = plan
 
   assert {
-    condition     = length(local.pinned) == 24 && length(local.pinned_in_order) == 24
-    error_message = "Twenty-four pins: the 19 resources Resource Graph found, less the dashboard and the workbook, less the action group and alert rule it found again, plus this stack's two action groups, five alert rules and two activity log alerts."
+    condition     = length(local.pinned) == 25 && length(local.pinned_in_order) == 25
+    error_message = "Twenty-five pins: the 20 resources Resource Graph found, less the dashboard and the workbook, less the action group and alert rule it found again, plus this stack's two action groups, five alert rules and two activity log alerts."
   }
 
   assert {
@@ -111,6 +112,7 @@ run "the_whole_estate_is_pinned_once_in_order" {
     condition = [for g in local.soar_groups : [for r in g.pins : r.name]] == [
       ["logic-ldo-uks-default-dispatcher"],
       ["logic-ldo-uks-default-responder-default"],
+      ["logic-ldo-uks-default-skipped"],
       ["logic-ldo-uks-default-ticket-servicenow"],
       ["logic-ldo-uks-default-sync"],
       ["logic-ldo-uks-default-watch"],
@@ -123,7 +125,7 @@ run "the_whole_estate_is_pinned_once_in_order" {
   }
 
   assert {
-    condition     = [for b in local.role_bands : b.parts[0].metadata.settings.content.title if b.parts[0].x == 0] == ["Dispatcher", "Responders", "Ticket systems", "Sync", "Watch", "Sweep", "Intake", "Connections and identities"]
+    condition     = [for b in local.role_bands : b.parts[0].metadata.settings.content.title if b.parts[0].x == 0] == ["Dispatcher", "Responders", "Skipped", "Ticket systems", "Sync", "Watch", "Sweep", "Intake", "Connections and identities"]
     error_message = "Each role's row is led by its label, and a role with nothing in it has no row."
   }
 
@@ -207,7 +209,7 @@ run "the_whole_estate_is_pinned_once_in_order" {
   }
 
   assert {
-    condition     = [for m in local.metric_metadata.logic_app_runs_failed.inputs[0].value.chart.metrics : m.metricVisualization.displayName] == ["dispatcher", "responder-default", "ticket-servicenow", "sync", "watch", "sweep", "intake"]
+    condition     = [for m in local.metric_metadata.logic_app_runs_failed.inputs[0].value.chart.metrics : m.metricVisualization.displayName] == ["dispatcher", "responder-default", "skipped", "ticket-servicenow", "sync", "watch", "sweep", "intake"]
     error_message = "Each Logic App chart has a series for every Logic App, named without the shared prefix."
   }
 
@@ -240,9 +242,9 @@ run "the_whole_estate_is_pinned_once_in_order" {
     condition = slice(
       [for p in local.dashboard_parts : try(p.metadata.settings.content.PartTitle, p.metadata.settings.content.title, "")],
       index([for p in local.dashboard_parts : try(p.metadata.settings.content.PartTitle, p.metadata.settings.content.title, "")], "Minutes from incident to ticket, by responder"),
-      index([for p in local.dashboard_parts : try(p.metadata.settings.content.PartTitle, p.metadata.settings.content.title, "")], "Minutes from incident to ticket, by responder") + 5
-    ) == ["Minutes from incident to ticket, by responder", "Failures by Logic App", "Closes a ticket system is holding", "Incidents the default responder took, by product", "Logic Apps"]
-    error_message = "The held closes sit under the wait and the failures, and the tile of incidents the default responder took closes the Incidents section."
+      index([for p in local.dashboard_parts : try(p.metadata.settings.content.PartTitle, p.metadata.settings.content.title, "")], "Minutes from incident to ticket, by responder") + 6
+    ) == ["Minutes from incident to ticket, by responder", "Failures by Logic App", "Closes a ticket system is holding", "Incidents the default responder took, by product", "Incidents left without a ticket by design, by product", "Logic Apps"]
+    error_message = "The held closes sit under the wait and the failures, and the two tiles of what the routes did with a product, took by default or left by design, close the Incidents section side by side."
   }
 
   assert {
@@ -261,8 +263,33 @@ run "the_whole_estate_is_pinned_once_in_order" {
   }
 
   assert {
-    condition     = one([for p in local.dashboard_parts : p.position if try(p.metadata.settings.content.PartTitle, "") == "Incidents the default responder took, by product"]) == { x = 0, y = one([for p in local.dashboard_parts : p.position.y + p.position.rowSpan if try(p.metadata.settings.content.PartTitle, "") == "Closes a ticket system is holding"]), colSpan = 18, rowSpan = 4 }
-    error_message = "The tile of incidents the default responder took spans the 18 columns, four rows deep, straight under the held closes."
+    condition     = one([for p in local.dashboard_parts : p.position if try(p.metadata.settings.content.PartTitle, "") == "Incidents the default responder took, by product"]) == { x = 0, y = one([for p in local.dashboard_parts : p.position.y + p.position.rowSpan if try(p.metadata.settings.content.PartTitle, "") == "Closes a ticket system is holding"]), colSpan = 9, rowSpan = 4 }
+    error_message = "The tile of incidents the default responder took is the left half, four rows deep, straight under the held closes."
+  }
+
+  assert {
+    condition     = one([for p in local.dashboard_parts : p.position if try(p.metadata.settings.content.PartTitle, "") == "Incidents left without a ticket by design, by product"]) == { x = 9, y = one([for p in local.dashboard_parts : p.position.y if try(p.metadata.settings.content.PartTitle, "") == "Incidents the default responder took, by product"]), colSpan = 9, rowSpan = 4 }
+    error_message = "The tile of incidents left without a ticket by design is the right half, beside the tile of incidents the default responder took."
+  }
+
+  # No ticket by design is a choice someone made, and the tile is where it is counted.
+  assert {
+    condition = (
+      local.grid_tiles.skipped_by_design.time_range == "P30D"
+      && strcontains(output.queries.skipped_by_design, "Stage == \"skipped\" and Responder == \"skipped\"")
+      && strcontains(output.queries.skipped_by_design, "join kind=leftanti Ticketed")
+    )
+    error_message = "The tile of incidents left without a ticket by design reads 30 days of the rows that name skipped as their responder, and leaves out an incident that has a ticket after all."
+  }
+
+  # An incident left by design is not one that is waiting for a ticket, while its row names every
+  # product it has.
+  assert {
+    condition = (
+      strcontains(output.queries.incidents_without_ticket, "Stage == \"skipped\" and Responder == \"skipped\"")
+      && strcontains(output.queries.incidents_without_ticket, "| where isnull(Saw) or (array_length(Unseen) > 0 and TimeGenerated < ago(GracePeriod))")
+    )
+    error_message = "The alert for an incident with no ticket leaves out one left without a ticket by design, until it has held a product its row does not name for longer than the grace period."
   }
 
   assert {

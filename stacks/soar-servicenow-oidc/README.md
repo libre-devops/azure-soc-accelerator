@@ -33,6 +33,21 @@ give it a table and an assignment group only the people cleared to see it can re
 [A destination for confidential tickets](../../modules/soar/README.md#a-destination-for-confidential-tickets)
 shows.
 
+Not every product needs a SIR. `skipped` names the alert products none is raised for:
+
+```hcl
+skipped = {
+  products = ["Microsoft Cloud App Security", "Microsoft Defender for Cloud Apps"]
+}
+```
+
+An incident is left without a SIR only when every one of its alerts comes from a product named
+there, and the `skipped` Logic App then says so on the incident and in `SocIncidents_CL`; one alert
+from any other product and the incident gets its SIR as usual.
+[No ticket, by design](../../modules/soar/README.md#no-ticket-by-design) has the rule in full, and
+[Microsoft Defender XDR, component by component](../../modules/soar/README.md#microsoft-defender-xdr-component-by-component)
+the name each product's alerts carry.
+
 Once the SIR exists, a change of status, severity or owner, or an alert added to the incident,
 reaches it through `sync`, and the sweep drives any incident whose SIR is missing or out of step.
 A close ServiceNow will not make (a SIR with an open response task, say) is noted on the SIR once
@@ -65,7 +80,7 @@ create app registrations. The stack needs two values:
 Everything else has a default. The ServiceNow ones (`servicenow_table`, `servicenow_severity_map`,
 `servicenow_close_fields` and the rest) are described in `variables.tf` and in the guide; a value
 left unset takes the module's own default. So do `responders`, the routes and what each responder
-does with its tickets, and `ticket_destinations`, the other tables a responder or an intake caller
+does with its tickets, `skipped`, the products no SIR is raised for, and `ticket_destinations`, the other tables a responder or an intake caller
 can raise a SIR in by name, which the module passes to `ticket-servicenow`.
 
 The two timers are set the same way: `sweep`, and `watch`, which runs every 5 minutes and sends an

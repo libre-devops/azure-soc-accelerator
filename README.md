@@ -101,7 +101,10 @@ instead, follow [docs/jira.md](docs/jira.md), and name it before each recipe, as
    incident needs (open a ticket, resume a claim that stalled, tell the ticket what changed, or
    nothing), claims the incident by inserting its row, and calls the Logic App for the product
    that raised it, a responder: the first route, in priority order, that names one of the
-   incident's alert products, or the default responder when none does.
+   incident's alert products, or the default responder when none does. An incident whose products
+   are all ones you have said need no ticket goes to `skipped` instead, which raises none and says
+   so on the incident and in the table: see
+   [No ticket, by design](modules/soar/README.md#no-ticket-by-design).
 3. A responder builds a ticket in a form no ticket system owns, and calls the one Logic App for the
    ticket system in use, `ticket-servicenow` or `ticket-jira`. Only that Logic App knows the ticket
    system. A responder can raise its tickets in a destination of their own: the Microsoft Purview
@@ -148,8 +151,8 @@ An environment has the three numbered stacks and one SOAR stack.
 | `stacks/soar-jira` | The whole SOAR, raising its tickets in Jira Cloud through the Forge app in `apps/jira` |
 | `stacks/urbac` | Microsoft Defender XDR unified RBAC: the SOC's custom roles, each assigned to one security group over the data sources it names. Tenant-wide, opt in, and never part of `all`: see [Defender unified RBAC](#defender-unified-rbac) |
 
-A SOAR stack is the Logic Apps (the dispatcher, the product responders, the ticket Logic App, sync,
-the sweep, watch and intake), the ticket identity, the roles, the Sentinel connection and the
+A SOAR stack is the Logic Apps (the dispatcher, the product responders, skipped, the ticket Logic
+App, sync, the sweep, watch and intake), the ticket identity, the roles, the Sentinel connection and the
 automation rules.
 Each one is a short call to [modules/soar](modules/soar/README.md) with the settings of its ticket
 system, so the SOAR is the same whichever system holds the tickets. The SOAR stacks give their
@@ -316,7 +319,7 @@ just check     # every stack and module formatted, initialised without its backe
 | `just rehearse <responder>` | Runs a responder end to end with an incident Microsoft Sentinel raises itself, from a rehearsal rule: see [Proving it works](#proving-it-works) |
 | `just suite` | Proves everything a deployed SOAR does, each behaviour on a test incident of its own, against the real ticket system: see [Proving it works](#proving-it-works) |
 | `just query <file>` | Runs a KQL file in the environment's workspace, such as an analytics rule's query, and changes nothing |
-| `just query-cases` | Proves the four queries that read an incident's state (the sweep's, watch's, the alert's for an incident with no ticket, and the dashboard's for a close a ticket system is holding) on made-up incidents in the environment workspace's own query engine: it reads nothing from the workspace and changes nothing |
+| `just query-cases` | Proves the five queries that read an incident's state (the sweep's, watch's, the alert's for an incident with no ticket, and the dashboard's for a close a ticket system is holding and for the incidents left without a ticket by design) on made-up incidents in the environment workspace's own query engine: it reads nothing from the workspace and changes nothing. With `--demo` it needs no deployment and no sign-in: the queries run in Microsoft's public demonstration workspace, which is sent the made-up rows and nothing else |
 
 The checks walk `stacks/*/`, each stack's `prerequisites/` and `modules/*/`, so a new stack or
 module needs no change to the justfile, and every Terraform call runs the version in
@@ -431,6 +434,7 @@ held:
 | `no-description` | An incident with no description still gets a ticket that has one |
 | `confidential` | An incident for the `purview` responder is raised as confidential, and its rows in `SocIncidents_CL` say so |
 | `route-<key>` | Each other responder takes an incident labelled `route:<key>` |
+| `skipped` | An incident labelled `route:skipped` gets no ticket, and a comment and a row that say so; run again it is left as it is; with the label taken off, its next change raises its ticket and the comment gives way to the ticket's |
 | `severity` | A change of severity is told to the ticket in a note, and the ticket's own severity stays as it was raised |
 | `owner` | A change of owner is told to the ticket in a note |
 | `reopen` | A reopened incident reopens its ticket, or is carried on in a new one where the ticket system keeps a closed ticket closed |
@@ -444,7 +448,7 @@ held:
 | `rehearsal-<key>` | Each rehearsal rule the workspace has, as `just rehearse` |
 
 ```sh
-just suite                            # everything: about 40 minutes, and about 27 real tickets
+just suite                            # everything: about 40 minutes, and about 28 real tickets
 just suite --list                     # the scenarios this environment has
 just suite --only severity reopen     # some of them
 just suite --skip rehearsal alert     # all but some: route and rehearsal name every one of theirs
@@ -470,7 +474,7 @@ suite needs Microsoft Sentinel Contributor on the workspace and Logic App Contri
 resource group, and for `alert` Monitoring Contributor on the platform's. `request` reads the signed
 address of intake's trigger, which Logic App Contributor allows, holds it in memory and never
 prints it. The suite has run against a deployment that raises its tickets in ServiceNow; with Jira
-it has run only against a stand-in.
+it has run only against a stand-in, and so has its newest scenario, `skipped`, with either.
 
 `scripts/soc_live.py` is the script behind the incident, alert and rehearsal recipes, and
 `scripts/soc_suite.py` the one behind `just suite`; `--help` lists everything each takes.

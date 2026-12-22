@@ -27,8 +27,8 @@ What the platform builds in its resource group, and what the stacks after it tak
 The ledger's storage account turns every network away (default action `Deny`, bypass `None`) and
 lets in each Logic App named in `ledger_logic_apps`, by its own managed identity, through a
 resource instance rule that names its full resource id, never a wildcard. The default names the
-dispatcher, sync and the seven responders: nine rules. The sweep and the ticket Logic Apps are not
-named, because they never call the ledger. People get in only from an address in
+dispatcher, skipped, sync and the seven responders: ten rules. The sweep and the ticket Logic Apps
+are not named, because they never call the ledger. People get in only from an address in
 `ledger_allowed_address_prefixes`, and the Terraform runner only with `allow_runner_ip`; both are off
 by default. Shared keys are off, so whoever passes the firewall still signs in with Microsoft Entra
 ID and needs a data role on the table. The SOAR stack gives each named Logic App Storage Table Data

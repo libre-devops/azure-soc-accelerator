@@ -3,7 +3,7 @@
 
 The stand-in answers the calls the suite makes to Azure, and does to a made-up ticket system what
 the SOAR is built to do: open a ticket, note a change, close, hold a close, carry on, tell a ticket
-its incident was deleted. Each scenario is run against it behaving as designed, and again with one
+its incident was deleted, leave an incident without a ticket when that is the design. Each scenario is run against it behaving as designed, and again with one
 behaviour broken, to prove the scenario fails for that reason and says so.
 
 This proves the suite's own logic, and nothing about the SOAR: the stand-in is written from the same
@@ -31,7 +31,7 @@ import soc_suite  # noqa: E402
 from test_soc_live import PREFIX, FakeAzure  # noqa: E402
 from test_soc_rehearse import rule  # noqa: E402
 
-WORKFLOWS = ("dispatcher", "intake", "responder-default", "responder-identity", "responder-purview", "sweep", "sync", "ticket-servicenow", "watch")
+WORKFLOWS = ("dispatcher", "intake", "responder-default", "responder-identity", "responder-purview", "skipped", "sweep", "sync", "ticket-servicenow", "watch")
 PERSON = {"objectId": "66666666-6666-6666-6666-666666666666", "userPrincipalName": "sam@example.com", "assignedTo": "Sam Example"}
 
 
@@ -94,6 +94,7 @@ class FakeSoar(FakeAzure):
         self.pending = []
         self.carrying = None
         self.responder = None
+        self.left = False
         self.gone = None
         self.sentinel_says_deleted = False
         self.deletion_told = 0
@@ -224,6 +225,8 @@ class FakeSoar(FakeAzure):
         elif old["status"] == "Closed" and sent["status"] != "Closed":
             assert "classification" not in sent, "an open incident has no classification"
             self.pending.append(self.reopen_ticket)
+        elif self.left:
+            self.pending.append(self.changed_while_left)
         else:
             lines = []
             if old.get("severity") != sent.get("severity"):
@@ -255,10 +258,48 @@ class FakeSoar(FakeAzure):
         tail = f" It carries on from {carried_from}." if carried_from else ""
         self.comment(f"Ticket {number} (servicenow) holds this incident: https://example.service-now.com/x?n={number}. Correlation id: {name}.{tail}")
 
-    def open_ticket(self):
+    def routed(self):
+        labels = [label["labelName"] for label in self.incident["properties"].get("labels") or []]
+        return next((label[len("route:"):] for label in labels if label.startswith("route:")), "default")
+
+    def leave(self):
+        """No ticket is raised for an incident labelled route:skipped: a comment and a row say so."""
+        self.left = True
+        self.responder = "skipped"
+        self.ran("dispatcher", "skipped")
+        why = "" if self.broken == "the comment on an incident left without a ticket does not say why" else ": it carries the label route:skipped"
+        if self.broken != "an incident left without a ticket gets no comment":
+            self.comment(f"No ticket is raised for this incident, by design{why}. Its alerts' products: none recorded. Correlation id: {self.incident['name']}.")
+        self.rows.append({"Stage": "dispatched", "Responder": "skipped", "Detail": "Products: ", "Confidential": False})
+        if self.broken != "an incident left without a ticket is not recorded":
+            self.row("skipped", responder="skipped", Detail="No ticket is raised for the incident, by design: it carries the label route:skipped. Products: ")
+
+    def left_again(self):
+        """Run on an incident it left before, the dispatcher records that and calls nothing."""
+        if self.broken == "an incident left without a ticket is left again at every run":
+            self.leave()
+            return
+        self.ran("dispatcher")
+        self.row("skipped", responder="skipped", Detail="No ticket is raised for the incident, by design, as recorded before. Products: ")
+
+    def changed_while_left(self):
+        """A change to an incident that was left without a ticket: it is left again while its label
+        says so, and is raised its ticket, carried on from where it was left, once it does not."""
+        if self.routed() == "skipped" or self.broken == "an incident left without a ticket never gets one":
+            self.left_again()
+            return
+        self.left = False
+        if self.broken != "the comment that no ticket is raised stays beside the ticket's":
+            # The ticket's comment is written under the id the first was, so it takes its place.
+            self.comments = [comment for comment in self.comments if not comment["message"].startswith("No ticket is raised")]
+        self.open_ticket(decision="open" if self.broken == "a ticket raised after an incident was left is a new claim" else "resume")
+
+    def open_ticket(self, decision="open"):
         properties = self.incident["properties"]
-        labels = [label["labelName"] for label in properties.get("labels") or []]
-        routed = next((label[len("route:"):] for label in labels if label.startswith("route:")), "default")
+        routed = self.routed()
+        if routed == "skipped" and self.broken != "the route label is ignored":
+            self.leave()
+            return
         self.responder = "default" if self.broken == "the route label is ignored" else routed
         title = f"{'Confidential: ' if self.responder == 'purview' else ''}Sentinel incident {properties['incidentNumber']}: {properties['title']}"
         description = properties.get("description") or ("" if self.broken == "no description leaves the ticket's empty" else "The incident has no description.")
@@ -266,7 +307,7 @@ class FakeSoar(FakeAzure):
         self.ran("dispatcher", f"responder-{self.responder}", "ticket-servicenow")
         self.names(self.carrying)
         self.rows.append({"Stage": "dispatched", "Responder": self.responder, "Detail": "", "Confidential": self.confidential()})
-        self.row("opened", responder=self.responder)
+        self.row("opened", responder=self.responder, Decision=decision)
 
     def carry_on(self):
         """A closed ServiceNow security incident is final, so the incident goes on in a new ticket."""
@@ -323,6 +364,9 @@ class FakeSoar(FakeAzure):
         self.row("noted")
 
     def dispatcher_again(self):
+        if self.left:
+            self.left_again()
+            return
         if self.incident["properties"]["status"] == "Closed":
             self.close_ticket()
             return
@@ -441,6 +485,41 @@ class ScenarioTests(unittest.TestCase):
     def test_each_other_responder_has_a_route_scenario(self):
         self.passes("route-identity", "went to responder-identity, opened ticket SIR0010001 and closed it")
         self.fails("route-identity", "the route label is ignored", "went to responder-default, not responder-identity")
+
+    def test_skipped(self):
+        fake, _ = self.passes("skipped", "incident 7 was left without a ticket, with a comment and a row that say why, stayed so when run again, and got ticket SIR0010001 once its label was gone")
+        self.assertEqual(fake.dispatcher_by_hand, 1)
+        self.assertEqual([run["properties"]["status"] for run in fake.runs["skipped"]], ["Succeeded"])
+        self.assertEqual(fake.desk.tickets["SIR0010001"]["state"], "closed")
+        # The label is taken off and the severity changed in one write, so one run raises the ticket.
+        self.assertEqual([(put["properties"].get("labels"), put["properties"]["severity"]) for put in fake.puts[:2]], [([{"labelName": "route:skipped"}], "Low"), ([], "Medium")])
+
+    def test_skipped_fails_when_a_ticket_is_raised_all_the_same(self):
+        self.fails("skipped", "the route label is ignored", "responder-default and ticket-servicenow ran for incident 7, which carries the label route:skipped: no ticket is raised for it.")
+
+    def test_skipped_fails_when_nothing_on_the_incident_says_so(self):
+        self.fails("skipped", "an incident left without a ticket gets no comment", "0 comments on incident 7 say no ticket is raised for it by design")
+        self.fails("skipped", "the comment on an incident left without a ticket does not say why", "The comment on incident 7 does not say why no ticket is raised")
+
+    def test_skipped_fails_when_it_is_not_recorded(self):
+        self.fails("skipped", "an incident left without a ticket is not recorded", "Gave up after 30 minutes waiting for incident 7's dispatched and skipped rows.")
+
+    def test_skipped_fails_when_a_second_run_leaves_it_all_over_again(self):
+        self.fails("skipped", "an incident left without a ticket is left again at every run", "skipped ran when the dispatcher was run a second time")
+
+    def test_skipped_fails_when_it_gets_no_ticket_once_its_label_is_gone(self):
+        self.fails("skipped", "an incident left without a ticket never gets one", "Gave up after 30 minutes waiting for incident 7's ticket.")
+
+    def test_skipped_fails_when_both_comments_are_left_on_the_incident(self):
+        self.fails("skipped", "the comment that no ticket is raised stays beside the ticket's", "Incident 7 still carries the comment that no ticket is raised for it, beside the one that names ticket SIR0010001")
+
+    def test_skipped_fails_when_its_ticket_is_not_carried_on_from_where_it_was_left(self):
+        self.fails("skipped", "a ticket raised after an incident was left is a new claim", "The opened row's decision is open")
+
+    def test_skipped_is_not_run_without_the_logic_app(self):
+        code, out, _ = suite(FakeSoar(workflows=tuple(name for name in WORKFLOWS if name != "skipped")), "--only", "skipped")
+        self.assertEqual(code, 0)
+        self.assertIn("skipped  SKIP  this SOAR has no skipped Logic App", out)
 
     def test_severity(self):
         fake, _ = self.passes("severity", "was told of the new severity in a note, and its own severity was left alone")
@@ -670,7 +749,7 @@ class ChoosingTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(
             out.split("\n"),
-            ["open-close", "no-description", "confidential", "route-identity", "severity", "owner", "reopen", "closed-by-hand", "held-close", "deleted", "again", "at-once", "request", "alert", "rehearsal-endpoint"],
+            ["open-close", "no-description", "confidential", "route-identity", "skipped", "severity", "owner", "reopen", "closed-by-hand", "held-close", "deleted", "again", "at-once", "request", "alert", "rehearsal-endpoint"],
         )
 
     def test_skip_leaves_scenarios_out_and_a_family_is_named_by_its_start(self):

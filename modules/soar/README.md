@@ -18,6 +18,7 @@ group of its own.
 | Resource group | `resource_group_name`; the stacks name it `rg-<short>-<loc>-<env>-002` | Holds everything below. Microsoft Sentinel and the Defender portal are given their roles over playbooks here and nowhere else. |
 | Logic App | `logic-<short>-<loc>-<env>-dispatcher` | The one way in. Sentinel runs it for every incident it creates or changes. |
 | Logic Apps | `logic-<short>-<loc>-<env>-responder-<key>` | One for each product. Builds the ticket for an incident that product raised. |
+| Logic App | `logic-<short>-<loc>-<env>-skipped` | The responder that raises no ticket. Records that an incident is left without one by design, and says so on the incident. See [No ticket, by design](#no-ticket-by-design). |
 | Logic Apps | `logic-<short>-<loc>-<env>-ticket-<system>` | One for each ticket system given settings: `ticket-servicenow`, `ticket-jira`. The only ones that know a ticket system. |
 | Logic App | `logic-<short>-<loc>-<env>-sync` | Tells the ticket what changed on the incident, and closes or reopens it. |
 | Logic App | `logic-<short>-<loc>-<env>-sweep` | A timer. Finds incidents whose ticket is missing or out of step and sends them through the dispatcher again, and hands an incident someone deleted to `sync`. |
@@ -39,11 +40,11 @@ the sweep's and watch's timers run: see [Cost](#cost).
 
    | Decision | When | What happens |
    | --- | --- | --- |
-   | `open` | The ledger has no row, and the incident is not closed. | The dispatcher claims the incident and calls the product's responder. |
-   | `resume` | A claim was made, no ticket followed, and the claim is older than `claim_stale_minutes`. | The dispatcher takes the claim over and calls the responder. |
+   | `open` | The ledger has no row, and the incident is not closed. | The dispatcher claims the incident and calls the product's responder, or `skipped` when no ticket is raised for it. |
+   | `resume` | A claim was made, no ticket followed, and the claim is older than `claim_stale_minutes`. Or the incident was left without a ticket by design, and now needs one. | The dispatcher takes the claim over and calls the responder. |
    | `defer` | A claim was made and is still fresh. | Nothing. Another run is raising the ticket. |
    | `sync` | The incident has a ticket. | The dispatcher calls `sync`. |
-   | `skip` | The incident was closed before a ticket was raised, or it and its ticket are both closed. | Nothing. |
+   | `skip` | The incident was closed before a ticket was raised, or it and its ticket are both closed, or it was left without a ticket by design and is still to be. | Nothing is called. The row says which. |
 
 3. The responder takes the claim, builds the ticket in a form no ticket system owns, and calls the
    ticket Logic App, naming its destination when it has one. It comments on the incident with the
@@ -81,7 +82,8 @@ has changed since.
   ticket system. A responder that was overtaken raises nothing.
 
 The row's partition key is the workspace's id and its row key is the correlation id. It moves
-through `claimed`, `opening`, `open` and `closed`, and holds the ticket's system, id, number and
+through `claimed`, `opening`, `open` and `closed`, or from `claimed` to `skipped` for an incident
+no ticket is raised for, and holds the ticket's system, id, number and
 address, the destination it was raised in (`TicketDestination`, empty for where new tickets go),
 the responder that raised it, and what the ticket was last told (status, severity, owner, number of
 alerts, the alerts and entities it has been told of, and how recently the incident it was told of
@@ -248,9 +250,9 @@ history expires and cannot be queried; the table can.
 | --- | --- | --- |
 | `received` | dispatcher | A run started for the incident. The row carries the decision. |
 | `claimed` | dispatcher | The ledger confirmed this run holds the incident. |
-| `dispatched` | dispatcher | The responder, or `sync`, was called. |
-| `duplicate` | dispatcher, responder | Another run holds the incident, so this one stopped. |
-| `skipped` | dispatcher, sync | Nothing needed doing, and the row says why. |
+| `dispatched` | dispatcher | The responder, `skipped` or `sync` was called. The row names the incident's products. |
+| `duplicate` | dispatcher, responder, skipped | Another run holds the incident, so this one stopped. |
+| `skipped` | dispatcher, sync, skipped | Nothing needed doing, and the row says why. A row that names `skipped` as its responder says no ticket is raised for the incident, by design, and ends with the products that was decided on. |
 | `opened` | responder | The ticket was raised, or one that already existed was found. The row carries its number and address. |
 | `noted` | sync | The ticket was told what changed. |
 | `closed` | sync | The ticket was closed. |
@@ -270,6 +272,8 @@ table can tell these incidents apart without knowing which responders or product
 
 - the dispatcher's `dispatched` row, when the responder it chose is a confidential one;
 - every row a confidential responder writes;
+- the rows `skipped` writes for an incident that holds an alert from a confidential responder's
+  product;
 - the rows `sync` writes when a confidential responder raised the incident's ticket, or when the
   incident holds a confidential alert that joined an ordinary ticket
   ([What sync does with a change](#what-sync-does-with-a-change)).
@@ -347,10 +351,13 @@ existed has no value in it.
 `responder-<key>`, rendered from one template (`workflows/templates/responder.json.tftpl`), and every
 key with products is a route. The dispatcher sends each incident to one responder:
 
-1. A label `route:<key>` on the incident sends it to that responder, whatever its products.
-2. Otherwise the routes are tried by `priority`, lowest first, and the first that names one of the
+1. A label `route:<key>` on the incident sends it to that responder, whatever its products, and
+   the label `route:skipped` leaves it without a ticket.
+2. Otherwise an incident whose alert products are all named in `skipped.products` is left without
+   a ticket: see [No ticket, by design](#no-ticket-by-design).
+3. Otherwise the routes are tried by `priority`, lowest first, and the first that names one of the
    incident's alert products (`alertProductNames`, matched whatever the case) takes the incident.
-3. An incident no route matches goes to `default_responder`.
+4. An incident no route matches goes to `default_responder`.
 
 The first match takes the whole incident. An incident with alerts from several products goes to the
 first route one of them matches, never to `xdr` because it spans products: a Defender XDR incident
@@ -361,27 +368,83 @@ holding an endpoint alert goes to `endpoint`, and one holding a data loss preven
 | --- | --- | --- | --- |
 | 5 | `purview` | Microsoft Data Loss Prevention, Microsoft Purview Data Loss Prevention, Microsoft Insider Risk Management, Microsoft 365 Insider Risk Management, Microsoft Purview Insider Risk Management, Insider Risk Management | Handling first, then subject accounts, insider risk indicators, the policies and rules matched, files, mail, URLs, devices, cloud applications, each alert's link and triage steps. Titled Confidential. |
 | 10 | `identity` | Microsoft Entra ID Protection, Azure Active Directory Identity Protection, Microsoft Defender for Identity, Azure Advanced Threat Protection | Accounts and IP addresses. |
-| 20 | `endpoint` | Microsoft Defender for Endpoint, Microsoft Defender Advanced Threat Protection | Devices, accounts, files, file hashes and processes. |
+| 20 | `endpoint` | Microsoft Defender for Endpoint, Microsoft Defender Advanced Threat Protection, Microsoft Defender for IoT, Azure Security Center for IoT | Devices, accounts, files, file hashes and processes. |
 | 30 | `email` | Microsoft Defender for Office 365, Office 365 Advanced Threat Protection | Mail messages, mailboxes and URLs. |
-| 40 | `cloud` | Microsoft Defender for Cloud, Azure Security Center, Microsoft Defender for Cloud Apps, Microsoft Cloud App Security | Azure resources, cloud applications, accounts and IP addresses. |
+| 40 | `cloud` | Microsoft Defender for Cloud, Azure Security Center, Microsoft Defender for Cloud Apps, Microsoft Cloud App Security, Microsoft Application Protection | Azure resources, cloud applications, accounts and IP addresses. |
 | 90 | `xdr` | Microsoft Defender XDR, Microsoft 365 Defender | The Defender incident's id and link, MITRE ATT&CK tactics and techniques, accounts, devices, IP addresses, files, file hashes, URLs and domains. |
 | | `default` | any other | The incident's entities and URLs. |
 
 A product's name is the one its alerts carry, and Microsoft renames products, so a route lists the
-names an incident may carry, old and new. Of the names `purview` and `xdr` add:
+names an incident may carry, old and new. An incident's names are in `SecurityIncident`, as
+`AdditionalData.alertProductNames`, and `03-observability`'s tile "Incidents the default responder
+took, by product" lists any that no route names.
 
-- on record: `Microsoft 365 Insider Risk Management`, which Microsoft's own Microsoft Sentinel
-  analytics rule for insider risk alerts filters `SecurityAlert` on; `Microsoft Data Loss
-  Prevention`, which data loss prevention alerts are seen to carry in `SecurityAlert`, though no
-  Microsoft page lists it; `Microsoft 365 Defender`, which Defender XDR's own alerts carry;
-- likely: `Microsoft Purview Data Loss Prevention`, `Microsoft Insider Risk Management`,
-  `Microsoft Purview Insider Risk Management`, `Insider Risk Management` and
-  `Microsoft Defender XDR`, the names the products go by now, there so that a rename in the alerts
-  does not send their incidents to the default responder.
+### Microsoft Defender XDR, component by component
 
-An incident's names are in `SecurityIncident`, as `AdditionalData.alertProductNames`, and
-`03-observability`'s tile "Incidents the default responder took, by product" lists any that no
-route names.
+Every part of Microsoft Defender XDR that raises alerts has a route, so each one can be given to a
+responder of its kind, or left without a ticket by naming it in `skipped.products`. Most alerts
+still carry the name their product had years ago, so a route lists that name first and the name the
+product goes by now beside it, in case a rename reaches the alerts. `tests/plan.tftest.hcl` holds
+this table too, and fails when a name is taken off its route.
+
+| Component | The name its alerts carry | Also on the route | Responder |
+| --- | --- | --- | --- |
+| Microsoft Defender for Endpoint | `Microsoft Defender Advanced Threat Protection` | `Microsoft Defender for Endpoint` | `endpoint` |
+| Microsoft Defender for IoT | `Azure Security Center for IoT` | `Microsoft Defender for IoT` | `endpoint` |
+| Microsoft Defender for Office 365 | `Office 365 Advanced Threat Protection` | `Microsoft Defender for Office 365` | `email` |
+| Microsoft Defender for Identity | `Azure Advanced Threat Protection` | `Microsoft Defender for Identity` | `identity` |
+| Microsoft Entra ID Protection | `Azure Active Directory Identity Protection` | `Microsoft Entra ID Protection` | `identity` |
+| Microsoft Defender for Cloud Apps | `Microsoft Cloud App Security` | `Microsoft Defender for Cloud Apps` | `cloud` |
+| App governance | `Microsoft Application Protection` | | `cloud` |
+| Microsoft Defender for Cloud | `Azure Security Center` | `Microsoft Defender for Cloud` | `cloud` |
+| Microsoft Purview Data Loss Prevention | `Microsoft Data Loss Prevention` | `Microsoft Purview Data Loss Prevention` | `purview` |
+| Microsoft Purview Insider Risk Management | `Microsoft 365 Insider Risk Management` | `Microsoft Purview Insider Risk Management`, `Microsoft Insider Risk Management`, `Insider Risk Management` | `purview` |
+| Microsoft Defender XDR's own detections | `Microsoft 365 Defender`, `Microsoft Defender XDR` | | `xdr` |
+| Microsoft Sentinel's analytics rules | `Azure Sentinel` | | `default_responder`, by design |
+
+How far each name can be relied on:
+
+- **On record with Microsoft.** The Microsoft Sentinel API's own list of products
+  (`MicrosoftSecurityProductName`) holds `Microsoft Cloud App Security`, `Azure Security Center`,
+  `Azure Advanced Threat Protection`, `Azure Active Directory Identity Protection` and
+  `Azure Security Center for IoT`. Microsoft's Defender XDR data connector filters `SecurityAlert`
+  on `Microsoft Defender Advanced Threat Protection`, `Office 365 Advanced Threat Protection`,
+  `Microsoft 365 Defender` and `Microsoft Defender XDR`, and its insider risk connector on
+  `Microsoft 365 Insider Risk Management`.
+- **Seen here.** `Azure Sentinel` is what an incident from a scheduled rule carried in a
+  deployment of this module.
+- **Reported by others, on no Microsoft page.** `Microsoft Data Loss Prevention` and
+  `Microsoft Application Protection`, each seen in other people's workspaces.
+- **A guess at a rename.** Every name in the third column: none has been seen on an alert. They
+  cost nothing while they are wrong, and keep a product on its route if Microsoft renames it.
+
+Parts with no name on record are on no route: Microsoft Threat Intelligence, the detections of
+Microsoft Security Copilot, Defender for AI services, and alerts Defender XDR takes in from another
+vendor's product. Their incidents go to the default responder, so each still gets a ticket, and
+the dashboard's tile shows the name each one carried: that is the name to put on a route or in
+`skipped.products`. Defender Vulnerability Management and Security Exposure Management are not
+among the sources Microsoft lists for alerts. To see every name a workspace really holds:
+
+```kusto
+SecurityAlert
+| where TimeGenerated > ago(90d)
+| summarize Alerts = count() by ProductName, ProviderName
+```
+
+Two things Microsoft does decide which of these incidents arrive at all:
+
+- **Data loss prevention.** Since 12 October 2026 a built-in alert tuning rule in the Defender
+  portal, "Set-As-Behavior - Data Loss Prevention (DLP) Alerts", records a policy match as a
+  behaviour: no alert, so no incident and no ticket. `purview` sees data loss prevention again
+  once that rule is disabled (System, Settings, Microsoft Defender XDR, Alert tuning), from that
+  moment on.
+- **Insider risk.** Microsoft says an insider risk incident that Defender XDR shares with
+  Microsoft Sentinel holds no alerts. An incident with no alerts names no product, so no route
+  takes it: it would go to the default responder as an ordinary ticket, not a confidential one.
+  Microsoft recommends its Microsoft Purview Insider Risk Management data connector for Microsoft
+  Sentinel instead, whose alerts carry the name `purview` takes. Until this is proven on a tenant
+  that has the product ([Not yet proven in Azure](#not-yet-proven-in-azure)), bring insider risk
+  in through that connector and turn off its sharing with Defender XDR.
 
 ### What every ticket carries
 
@@ -445,6 +508,65 @@ none from a product above it. Its sections give the Defender incident's
 id and its link, the MITRE ATT&CK tactics and techniques Microsoft Sentinel recorded for the
 incident, then the accounts, devices, IP addresses, files, file hashes, URLs and domains among its
 entities.
+
+### No ticket, by design
+
+Some products are worked where they raise their alerts, or not at all, and a ticket for each of
+their incidents only buries the ones that matter. `skipped` names them:
+
+```hcl
+skipped = {
+  products = ["Microsoft Cloud App Security", "Microsoft Defender for Cloud Apps"]
+}
+```
+
+`skipped` is the responder that raises no ticket: a Logic App of its own, always deployed, that
+does nothing until a product is named for it or an incident is labelled for it. The rule is
+narrow on purpose:
+
+- An incident is left without a ticket only when it has alert products and **every one** of them
+  is named. One alert from any other product, on a route or not, and the incident is routed over
+  all its products as if nothing were named. Defender XDR joins alerts from several products into
+  one incident, and an alert that is noise alone is evidence beside another: an incident holding a
+  Defender for Cloud Apps alert and an endpoint alert goes to `endpoint`, and its ticket lists
+  both.
+- So a product can be on a route and be named here at once. Leave it on its route: that is what
+  decides for the incident that holds something else too.
+- A label decides before either. `route:skipped` leaves any incident without a ticket, and a label
+  that names a responder tickets an incident whose products are all named here.
+- An incident with no alert products is never left: nothing says where it came from.
+- Names are compared whole and whatever the case, as a route's are. Give both the name the alerts
+  carry and the product's name today ([the table above](#microsoft-defender-xdr-component-by-component)).
+
+Nothing is dropped silently. The dispatcher claims the incident and calls `skipped` as it would a
+responder, and `skipped` takes the claim and then:
+
+1. comments on the incident: no ticket is raised for it, by design, why (its products, or its
+   label), and that one is raised if an alert from a ticketed product joins it;
+2. writes a `skipped` row to `SocIncidents_CL` that names `skipped` as its responder, with the
+   reason and the incident's products;
+3. marks the ledger row `skipped`, last, so a run that failed part way is taken over and done
+   again.
+
+It never closes or changes the incident, which stays in the queue for whoever works it in the
+Defender portal. What happens later:
+
+| What happens | What is done |
+| --- | --- |
+| The incident changes and is still one no ticket is raised for | The dispatcher writes a `skipped` row with the products as they are now. Nothing is called and no second comment is left. |
+| An alert from a product that is ticketed joins it, or its label is changed to a responder's | `resume`: the responder takes the ledger row over and raises the ticket, which lists every alert. The ticket's comment replaces the one that said none is raised. |
+| It is closed | Nothing: there is no ticket to close. Reopened, it is looked at again as above. |
+| A run for it is lost | The sweep sends it through the dispatcher again once it holds a product its last `skipped` row does not name. |
+
+A change to the list itself reaches an open incident at that incident's next change, not at
+once: nothing reads the open incidents again when a product is taken off. And naming a product
+changes nothing for an incident that already has a ticket, which is kept in step until it closes.
+
+`03-observability` counts what is left out, in the tile "Incidents left without a ticket by
+design, by product", so the list stays a choice someone can see. Its alert for an incident with
+no ticket does not fire for one left by design, unless that incident has held a product its row
+does not name for longer than the grace period. A row `skipped` writes is marked confidential when
+the incident holds an alert from a confidential responder's product.
 
 ### Adding a product
 
@@ -850,9 +972,9 @@ Microsoft's pages: [cases in the Defender portal](https://learn.microsoft.com/de
 
 | Identity | Role | Scope | Why |
 | --- | --- | --- | --- |
-| dispatcher, responders, sync | Storage Table Data Contributor | the ledger table | Claim, read and update rows. |
-| dispatcher, responders, sync, sweep | Monitoring Metrics Publisher | the data collection rule | Write rows to `SocIncidents_CL`. |
-| dispatcher, responders, sync, sweep | Microsoft Sentinel Responder | the Sentinel workspace | Read incidents and comment on them; for the sweep, query the workspace and ask Sentinel to run the dispatcher. |
+| dispatcher, responders, skipped, sync | Storage Table Data Contributor | the ledger table | Claim, read and update rows. |
+| dispatcher, responders, skipped, sync, sweep | Monitoring Metrics Publisher | the data collection rule | Write rows to `SocIncidents_CL`. |
+| dispatcher, responders, skipped, sync, sweep | Microsoft Sentinel Responder | the Sentinel workspace | Read incidents and comment on them; for the sweep, query the workspace and ask Sentinel to run the dispatcher. |
 | sweep | Microsoft Sentinel Playbook Operator | dispatcher | Name the dispatcher as the playbook to run. |
 | watch | Microsoft Sentinel Responder | the Sentinel workspace | Query the workspace and ask Sentinel to run the dispatcher on an incident. It writes no row and never touches the ledger, so it holds nothing else. |
 | watch | Microsoft Sentinel Playbook Operator | dispatcher | Name the dispatcher as the playbook to run. |
@@ -876,7 +998,7 @@ with API version `2025-05-31-preview` through `libre-devops/user-assigned-manage
 since the azurerm provider has no such property. `ticket_identity_isolation_scope`,
 `ticket_identity_assignment_restrictions` and `ticket_identity_api_version` change or lift either.
 
-Responders, `sync` and the ticket Logic Apps take calls from other Logic Apps only; the sweep's
+Responders, `skipped`, `sync` and the ticket Logic Apps take calls from other Logic Apps only; the sweep's
 hand-off of a deleted incident to `sync` is such a call, and needs no role. The dispatcher's
 trigger is open to any address by default, with the signed address Sentinel holds as the gate,
 because the addresses Sentinel calls from are a long list that changes;
@@ -884,7 +1006,8 @@ because the addresses Sentinel calls from are a long list that changes;
 `intake_allowed_caller_ips` narrows it.
 
 The ledger's storage account refuses shared keys, and its firewall turns every network away. It
-lets in each Logic App that reads or writes the ledger (the dispatcher, `sync` and every responder)
+lets in each Logic App that reads or writes the ledger (the dispatcher, `skipped`, `sync` and every
+responder)
 by its own managed identity, through a resource instance rule naming that Logic App, which
 `01-platform` sets from its `ledger_logic_apps`; no address needs to be allowed for them, and no
 other Logic App gets through. A caller still needs a data role on the table. Given the firewall's
@@ -909,6 +1032,7 @@ The ones most often changed:
 | --- | --- | --- |
 | `responders` | default, purview, identity, endpoint, email, cloud, xdr | The product responders, the alert products each takes and its priority among the routes; a responder's optional `title_prefix` and `destination`, and whether it is `confidential`. See [Routes and responders](#routes-and-responders). |
 | `default_responder` | `default` | Where an incident goes when no route names one of its products. |
+| `skipped` | no products | The alert products no ticket is raised for. An incident is left without a ticket only when every one of its products is named. See [No ticket, by design](#no-ticket-by-design). |
 | `claim_stale_minutes` | `15` | How long a claim may sit with no ticket before another run takes it over. At least 10, so a claim outlasts the longest open ([Asking twice](#asking-twice)). |
 | `sweep` | every 15 minutes, 7 days back, 20 minutes' grace, 20 a run, waits of up to 4 hours | The sweep's timer and limits. `grace_minutes` must be longer than `claim_stale_minutes`, and `retry_cap_minutes` at least `grace_minutes`. |
 | `watch` | every 5 minutes; 5, 15, 35 and 75 minutes after a ticket opens | Watch's timer, and when it sends a new ticket's incident through again. A shorter interval follows the offsets more closely and costs more runs. |
@@ -987,6 +1111,12 @@ each because it needs something that deployment did not have:
   alert being named after the policy and rule that matched, and an insider risk alert's
   description holding its indicators; a Microsoft Purview alert's time, link and description
   arriving with it;
+- an insider risk incident that Defender XDR shares arriving with no alerts, as Microsoft says it
+  does, and so reaching the default responder and not `purview`;
+- `skipped`, all of it: an incident left without a ticket, its comment and its row, a second run
+  leaving it as it is, and its ticket being raised once it needs one. `just suite --only skipped`
+  is written to prove this with an incident labelled `route:skipped`. An incident left for its
+  products, and one that gains an alert from a ticketed product, need those products' alerts;
 - an entity that arrives on its own being named on the ticket by a run watch started. Watch
   starting its runs, and `sync` naming an alert that arrived late, are proven;
 - the Defender portal accepting Logic App Contributor alone for UnifiedActions on Consumption Logic
@@ -1023,8 +1153,8 @@ Sentinel trigger. Check the price for your region and currency.
 | One watch run that finds nothing | 9: its timer's trigger and 8 actions | 0.000225 |
 | A month of those, every 5 minutes (the default) | 8,760 runs (12 an hour for 730 hours), 78,840 executions | about 1.97 |
 | A month of those, every 15 minutes | 2,920 runs, 26,280 executions | about 0.66 |
-| One incident sent through once | 63 built-in (1 in watch, 13 in the dispatcher, 49 in `sync` with its trigger) and 1 standard connector | about 0.0017 |
-| One incident at the four default offsets | 252 built-in and 4 standard connector | about 0.007, a little more when a note is sent |
+| One incident sent through once | 68 built-in (1 in watch, 18 in the dispatcher, 49 in `sync` with its trigger) and 1 standard connector | about 0.0018 |
+| One incident at the four default offsets | 272 built-in and 4 standard connector | about 0.007, a little more when a note is sent |
 
 Every run's log is billed too, as `AzureDiagnostics` data in the workspace: about 20 events for a
 watch run that finds nothing, some 175,000 a month at the default interval. At a kilobyte or two

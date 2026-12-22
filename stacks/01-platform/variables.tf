@@ -43,13 +43,14 @@ variable "ledger_logic_apps" {
     The Logic Apps the ledger's firewall lets in, by their own managed identities, one resource
     instance rule each. Each is named by the part of its name after logic-<short>-<loc>-<env>- in the
     SOAR resource group. The default is every Logic App the SOAR stacks build that reads or writes
-    the ledger: the dispatcher, sync and one responder for each responder key. A SOAR stack refuses
-    to plan while one of its ledger Logic Apps is missing here, so a new responder is added here, and
-    this stack applied, first.
+    the ledger: the dispatcher, skipped, sync and one responder for each responder key. A SOAR stack
+    refuses to plan while one of its ledger Logic Apps is missing here, so a new responder is added
+    here, and this stack applied, first.
   EOT
   type        = list(string)
   default = [
     "dispatcher",
+    "skipped",
     "sync",
     "responder-cloud",
     "responder-default",

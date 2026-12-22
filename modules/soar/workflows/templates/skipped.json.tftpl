@@ -1,0 +1,395 @@
+{
+  "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "confidential_products": {
+      "type": "Array"
+    },
+    "ledger_table_url": {
+      "type": "String"
+    },
+    "logs_ingestion_uri": {
+      "type": "String"
+    },
+    "sentinel_api_version": {
+      "type": "String"
+    },
+    "storage_api_version": {
+      "type": "String"
+    }
+  },
+  "triggers": {
+    "When_called": {
+      "type": "Request",
+      "kind": "Http",
+      "description": "Called by the dispatcher only, for an incident it has claimed and no ticket is to be raised for: every alert on it comes from a product named in skipped.products, or it carries the label route:skipped. It takes the same body a responder takes, and the body is checked against the schema before a run starts, so a run never begins without the ledger row version it needs to take the incident. The client tracking id is the correlation id.",
+      "inputs": {
+        "schema": {
+          "type": "object",
+          "required": [
+            "correlationId",
+            "incidentArmId",
+            "workspaceId",
+            "ledgerEtag",
+            "incident"
+          ],
+          "properties": {
+            "correlationId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "incidentArmId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "workspaceId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "ledgerEtag": {
+              "type": "string",
+              "minLength": 1
+            },
+            "decision": {
+              "type": "string"
+            },
+            "responder": {
+              "type": "string"
+            },
+            "incident": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      "operationOptions": "EnableSchemaValidation",
+      "correlation": {
+        "clientTrackingId": "@{coalesce(triggerBody()?['correlationId'], 'refused-at-the-trigger')}"
+      }
+    }
+  },
+  "actions": {
+    "Initialize_variable_-_Fault": {
+      "type": "InitializeVariable",
+      "description": "Empty unless the work below finds something it cannot carry on from without any step failing, such as a take the ledger does not show. The failure exit reads it, so that case fails the run like any other.",
+      "inputs": {
+        "variables": [
+          {
+            "name": "fault",
+            "type": "string",
+            "value": ""
+          }
+        ]
+      },
+      "runAfter": {}
+    },
+    "Scope_-_Skipped": {
+      "type": "Scope",
+      "description": "All of this Logic App's work, so the one failure exit below sees anything that goes wrong in it.",
+      "actions": {
+        "Response_-_Accepted": {
+          "type": "Response",
+          "kind": "Http",
+          "description": "Answers the dispatcher at once, so the dispatcher does not wait. From here the ledger row is the record that the incident is still to be dealt with.",
+          "inputs": {
+            "statusCode": 202,
+            "headers": {
+              "Content-Type": "application/json"
+            },
+            "body": {
+              "correlationId": "@{triggerBody()?['correlationId']}",
+              "runId": "@{workflow()?['run']?['name']}"
+            }
+          },
+          "runAfter": {}
+        },
+        "Select_-_Product_names": {
+          "type": "Select",
+          "description": "The products that raised the incident's alerts, in lower case, as the dispatcher reads them. They go on the row and the ledger, so anyone reading either can see what the decision to raise no ticket was made on.",
+          "inputs": {
+            "from": "@coalesce(triggerBody()?['incident']?['properties']?['additionalData']?['alertProductNames'], json('[]'))",
+            "select": "@toLower(item())"
+          },
+          "runAfter": {
+            "Response_-_Accepted": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Compose_-_Confidential": {
+          "type": "Compose",
+          "description": "Whether the incident holds an alert from a product a confidential responder takes, such as data loss prevention or insider risk. Leaving such an incident without a ticket does not make it any less confidential, so the rows this run writes say so in their Confidential column, as a confidential responder's rows would.",
+          "inputs": "@greater(length(intersection(body('Select_-_Product_names'), parameters('confidential_products'))), 0)",
+          "runAfter": {
+            "Select_-_Product_names": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Compose_-_Row": {
+          "type": "Compose",
+          "description": "The columns every row this run writes to the incident table has in common. The responder is skipped on all of them, which is how a reader of the table tells an incident left without a ticket by design from one a run found nothing to do for.",
+          "inputs": {
+            "TimeGenerated": "@{utcNow()}",
+            "CorrelationId": "@{triggerBody()?['correlationId']}",
+            "IncidentNumber": "@triggerBody()?['incident']?['properties']?['incidentNumber']",
+            "IncidentTitle": "@{triggerBody()?['incident']?['properties']?['title']}",
+            "Severity": "@{triggerBody()?['incident']?['properties']?['severity']}",
+            "Status": "@{triggerBody()?['incident']?['properties']?['status']}",
+            "IncidentCreatedTime": "@triggerBody()?['incident']?['properties']?['createdTimeUtc']",
+            "ProviderIncidentId": "@{triggerBody()?['incident']?['properties']?['providerIncidentId']}",
+            "Stage": "skipped",
+            "Decision": "@{triggerBody()?['decision']}",
+            "Responder": "skipped",
+            "TicketSystem": "",
+            "TicketId": "",
+            "TicketNumber": "",
+            "TicketUrl": "",
+            "Workflow": "@{workflow()?['name']}",
+            "RunId": "@{workflow()?['run']?['name']}",
+            "Detail": "",
+            "Confidential": "@outputs('Compose_-_Confidential')"
+          },
+          "runAfter": {
+            "Compose_-_Confidential": [
+              "Succeeded"
+            ]
+          }
+        },
+        "HTTP_-_Take_incident": {
+          "type": "Http",
+          "description": "Takes the incident from the dispatcher by updating its ledger row, as a responder does. If-Match carries the row version the dispatcher held, so if the claim was taken over in the meantime the ledger answers 412 and this run records nothing. A 412 shows here as a failed step and is a designed answer, which the read-back below settles. The row stays claimed until the last step: a run that fails part way leaves a claim that goes quiet, and the run that takes it over does all of this again.",
+          "inputs": {
+            "method": "PATCH",
+            "uri": "@{parameters('ledger_table_url')}(PartitionKey='@{triggerBody()?['workspaceId']}',RowKey='@{triggerBody()?['correlationId']}')",
+            "headers": {
+              "Accept": "application/json;odata=nometadata",
+              "Content-Type": "application/json",
+              "If-Match": "@{if(empty(coalesce(triggerBody()?['ledgerEtag'], '')), 'missing', triggerBody()?['ledgerEtag'])}",
+              "x-ms-date": "@{utcNow('R')}",
+              "x-ms-version": "@parameters('storage_api_version')"
+            },
+            "body": {
+              "Responder": "skipped",
+              "ResponderRunId": "@{workflow()?['run']?['name']}",
+              "LastTouched": "@{utcNow()}"
+            },
+            "authentication": {
+              "type": "ManagedServiceIdentity",
+              "audience": "https://storage.azure.com/"
+            }
+          },
+          "runAfter": {
+            "Compose_-_Row": [
+              "Succeeded"
+            ]
+          }
+        },
+        "HTTP_-_Confirm_take": {
+          "type": "Http",
+          "description": "Reads the row back to see which run holds the incident. It runs whether the take succeeded or was refused: a retried write that had already landed is refused too, so the run recorded on the row is what says whether this run may go on.",
+          "inputs": {
+            "method": "GET",
+            "uri": "@{parameters('ledger_table_url')}()",
+            "queries": {
+              "$filter": "PartitionKey eq '@{triggerBody()?['workspaceId']}' and RowKey eq '@{triggerBody()?['correlationId']}'"
+            },
+            "headers": {
+              "Accept": "application/json;odata=fullmetadata",
+              "x-ms-date": "@{utcNow('R')}",
+              "x-ms-version": "@parameters('storage_api_version')"
+            },
+            "authentication": {
+              "type": "ManagedServiceIdentity",
+              "audience": "https://storage.azure.com/"
+            }
+          },
+          "runAfter": {
+            "HTTP_-_Take_incident": [
+              "Succeeded",
+              "Failed"
+            ]
+          }
+        },
+        "Compose_-_Ledger_row": {
+          "type": "Compose",
+          "description": "The row as it stands after the take, or an empty object when there is none.",
+          "inputs": "@coalesce(first(coalesce(body('HTTP_-_Confirm_take')?['value'], json('[]'))), json('{}'))",
+          "runAfter": {
+            "HTTP_-_Confirm_take": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Compose_-_Take_state": {
+          "type": "Compose",
+          "description": "Who holds the incident, read from the ledger alone: this run when the row names it (ours); another run when the row has moved on from the version the dispatcher held (held); nobody this run can name when there is no row, or the row is unchanged, so this run's write never landed (refused). A call that carries no row version is refused as well: without one the take would be unconditional. Refused is a fault, such as a missing role, so it is handed to the failure exit, which fails the run.",
+          "inputs": "@if(empty(coalesce(triggerBody()?['ledgerEtag'], '')), 'refused', if(equals(outputs('Compose_-_Ledger_row')?['ResponderRunId'], workflow()?['run']?['name']), 'ours', if(and(not(empty(outputs('Compose_-_Ledger_row'))), not(equals(coalesce(outputs('Compose_-_Ledger_row')?['odata.etag'], ''), triggerBody()?['ledgerEtag']))), 'held', 'refused')))",
+          "runAfter": {
+            "Compose_-_Ledger_row": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Switch_-_Take_state": {
+          "type": "Switch",
+          "description": "Only the run named on the row records the decision. A run that finds the incident held elsewhere records a duplicate and stops. A refused take does nothing here and is failed after the scope.",
+          "expression": "@outputs('Compose_-_Take_state')",
+          "cases": {
+            "Ours": {
+              "case": "ours",
+              "actions": {
+                "Filter_-_Route_label": {
+                  "type": "Query",
+                  "description": "A label of the form route:<name> on the incident is how an automation rule or an analyst overrides the route table, and the dispatcher sent the incident here. So when the incident carries one, the label is why no ticket is raised, and the products are not.",
+                  "inputs": {
+                    "from": "@coalesce(triggerBody()?['incident']?['properties']?['labels'], json('[]'))",
+                    "where": "@startsWith(toLower(coalesce(item()?['labelName'], '')), 'route:')"
+                  },
+                  "runAfter": {}
+                },
+                "Compose_-_Reason": {
+                  "type": "Compose",
+                  "description": "Why no ticket is raised, in words the comment and the row share: the incident's label, or its products.",
+                  "inputs": "@{if(greater(length(body('Filter_-_Route_label')), 0), 'it carries the label route:skipped', 'every alert on it comes from a product no ticket is raised for')}",
+                  "runAfter": {
+                    "Filter_-_Route_label": [
+                      "Succeeded"
+                    ]
+                  }
+                },
+                "HTTP_-_Comment_on_incident": {
+                  "type": "Http",
+                  "description": "Tells the analyst, on the incident itself, that it has no ticket and that this is a decision and not a fault, so an incident with no ticket never looks like one the automation lost. The comment has the id a responder gives the comment that names a ticket, made from the incident's own. So if a ticket is raised for the incident later, because an alert from a product that is ticketed joins it, that comment takes this one's place and the incident never carries both.",
+                  "inputs": {
+                    "method": "PUT",
+                    "uri": "https://management.azure.com@{triggerBody()?['incidentArmId']}/comments/@{concat('${ticket_comment_prefix}', substring(coalesce(triggerBody()?['correlationId'], '00000000-0000-0000-0000-000000000000'), 8))}",
+                    "queries": {
+                      "api-version": "@parameters('sentinel_api_version')"
+                    },
+                    "body": {
+                      "properties": {
+                        "message": "No ticket is raised for this incident, by design: @{outputs('Compose_-_Reason')}. Its alerts' products: @{if(empty(body('Select_-_Product_names')), 'none recorded', join(coalesce(triggerBody()?['incident']?['properties']?['additionalData']?['alertProductNames'], json('[]')), ', '))}. The incident is left as it is for whoever works it, and a ticket is raised if an alert from a product that is ticketed joins it. Correlation id: @{triggerBody()?['correlationId']}."
+                      }
+                    },
+                    "authentication": {
+                      "type": "ManagedServiceIdentity",
+                      "audience": "https://management.azure.com/"
+                    }
+                  },
+                  "runAfter": {
+                    "Compose_-_Reason": [
+                      "Succeeded"
+                    ]
+                  }
+                },
+                "HTTP_-_Record_skipped": {
+                  "type": "Http",
+                  "description": "The skipped row: the incident has no ticket, by design, and the row says why and names the products the decision was made on. Those last words, after Products, are read by the sweep and by the alert for an incident with no ticket: an incident that has since gained an alert from a product this row does not name is one the decision has not seen, and is sent through the dispatcher again.",
+                  "inputs": {
+                    "method": "POST",
+                    "uri": "@parameters('logs_ingestion_uri')",
+                    "headers": {
+                      "Content-Type": "application/json"
+                    },
+                    "body": [
+                      "@setProperty(setProperty(outputs('Compose_-_Row'), 'Detail', concat('No ticket is raised for the incident, by design: ', outputs('Compose_-_Reason'), '. Products: ', join(body('Select_-_Product_names'), ', '))), 'TimeGenerated', utcNow())"
+                    ],
+                    "authentication": {
+                      "type": "ManagedServiceIdentity",
+                      "audience": "https://monitor.azure.com"
+                    }
+                  },
+                  "runAfter": {
+                    "HTTP_-_Comment_on_incident": [
+                      "Succeeded"
+                    ]
+                  }
+                },
+                "HTTP_-_Record_skip_on_ledger": {
+                  "type": "Http",
+                  "description": "Marks the ledger row skipped, which is what every later run for the incident reads first: the dispatcher then raises nothing while the incident's route still says so, and takes the row over to raise a ticket the moment it does not. If-Match carries the row version this run confirmed as its own, so a run that has been overtaken cannot overwrite the row. It is the last thing recorded: a run that fails before it leaves the claim to go quiet, and the run that takes it over writes the comment and the row again.",
+                  "inputs": {
+                    "method": "PATCH",
+                    "uri": "@{parameters('ledger_table_url')}(PartitionKey='@{triggerBody()?['workspaceId']}',RowKey='@{triggerBody()?['correlationId']}')",
+                    "headers": {
+                      "Accept": "application/json;odata=nometadata",
+                      "Content-Type": "application/json",
+                      "If-Match": "@{outputs('Compose_-_Ledger_row')?['odata.etag']}",
+                      "x-ms-date": "@{utcNow('R')}",
+                      "x-ms-version": "@parameters('storage_api_version')"
+                    },
+                    "body": {
+                      "State": "skipped",
+                      "SkippedAt": "@{utcNow()}",
+                      "SkippedProducts": "@{join(body('Select_-_Product_names'), ', ')}",
+                      "LastTouched": "@{utcNow()}"
+                    },
+                    "authentication": {
+                      "type": "ManagedServiceIdentity",
+                      "audience": "https://storage.azure.com/"
+                    }
+                  },
+                  "runAfter": {
+                    "HTTP_-_Record_skipped": [
+                      "Succeeded"
+                    ]
+                  }
+                }
+              }
+            },
+            "Held": {
+              "case": "held",
+              "actions": {
+                "HTTP_-_Record_duplicate": {
+                  "type": "Http",
+                  "description": "Another run holds the incident, so this one records no decision and says so in the incident table.",
+                  "inputs": {
+                    "method": "POST",
+                    "uri": "@parameters('logs_ingestion_uri')",
+                    "headers": {
+                      "Content-Type": "application/json"
+                    },
+                    "body": [
+                      "@setProperty(setProperty(setProperty(outputs('Compose_-_Row'), 'Stage', 'duplicate'), 'Detail', concat('The incident was taken over before this run could take it. The ledger row is held by run ', coalesce(outputs('Compose_-_Ledger_row')?['ClaimedBy'], 'unknown'))), 'TimeGenerated', utcNow())"
+                    ],
+                    "authentication": {
+                      "type": "ManagedServiceIdentity",
+                      "audience": "https://monitor.azure.com"
+                    }
+                  },
+                  "runAfter": {}
+                }
+              }
+            }
+          },
+          "default": {
+            "actions": {
+              "Set_variable_-_Take_not_confirmed": {
+                "type": "SetVariable",
+                "description": "Nobody this run can name holds the incident: its own write did not land and no other run's did. That is a fault, such as a missing role or a blocked network path, and never a duplicate, so it is handed to the failure exit, which fails the run.",
+                "inputs": {
+                  "name": "fault",
+                  "value": "The ledger did not confirm that this run holds the incident, and no other run holds it"
+                },
+                "runAfter": {}
+              }
+            }
+          },
+          "runAfter": {
+            "Compose_-_Take_state": [
+              "Succeeded"
+            ]
+          }
+        }
+      },
+      "runAfter": {
+        "Initialize_variable_-_Fault": [
+          "Succeeded"
+        ]
+      }
+    },
+${failure_actions}
+  },
+  "outputs": {}
+}
