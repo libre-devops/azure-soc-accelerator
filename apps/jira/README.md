@@ -57,6 +57,20 @@ npm test
 `npm test` compiles the app and its tests, then runs the tests with the Node.js test runner.
 `npm run typecheck` checks the types and writes nothing.
 
+The tests compile the app with `tsc`, not with the Forge CLI. To check that the Forge CLI will
+bundle the app, without deploying it, run this from the repository root on a machine that has the
+Forge CLI:
+
+```sh
+just bundle-app
+```
+
+It runs [scripts/forge_bundle.mjs](../../scripts/forge_bundle.mjs), which bundles the app with the
+installed CLI's own bundler and TypeScript, then calls the bundled function once. It needs no
+sign-in and uploads nothing. The script reads the bundler's configuration from the CLI's own files,
+which are not a public interface. It was written against Forge CLI 16.2.0 and reports it if a newer
+CLI has moved them.
+
 The tests need Node.js 22 or later and the packages `npm ci` installs. They need no Forge account
 and no network. They generate their own key pair, sign their own tokens, and mock both the endpoint
 that serves the tenant's keys and Jira.

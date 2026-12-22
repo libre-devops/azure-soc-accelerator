@@ -465,5 +465,6 @@ npm test
 
 After a change, run `forge lint` and `forge deploy -e production` to release it. `forge deploy`
 compiles and type-checks the app again with the Forge CLI's own TypeScript, so a type error stops
-the deploy. A change to the app's scopes or the addresses it can reach creates a new major version,
+the deploy. `just bundle-app` runs that compile step on its own, with no sign-in and nothing
+uploaded, so you can check a change before you deploy it. A change to the app's scopes or the addresses it can reach creates a new major version,
 which a site picks up with `forge install --upgrade`.

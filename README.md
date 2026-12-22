@@ -358,6 +358,7 @@ just check     # checks every stack and module is formatted, initialises without
 | `just test` | Runs `terraform test` in every stack and module that has tests |
 | `just test-scripts` | Runs the scripts' own tests against a local mock, and tests the rename on a copy of the repository |
 | `just test-app` | Installs the Jira app's locked packages, compiles its TypeScript, and runs its tests against mocks of Microsoft Entra ID's signing keys and of Jira |
+| `just bundle-app` | Bundles the Jira app with the installed Forge CLI's own bundler, as `forge deploy` does, and calls the bundled function once. No sign-in, nothing uploaded. Needs the Forge CLI, so `just ci` does not run it |
 | `just pwsh-analyze` | Runs PSScriptAnalyzer over the PowerShell scripts |
 | `just secrets` | Scans the working tree for secrets with gitleaks |
 | `just dashes` | Fails on an en dash or em dash in any file. The house style uses a comma, a colon or brackets instead |
@@ -718,6 +719,7 @@ passes only under the current names is caught before anyone renames the estate.
 | A renamed estate | a test, a render or a check that passes only under the estate's current names, and would fail after a rename | `just rebrand-check`; CI, with the tests |
 | PowerShell | a PSScriptAnalyzer error or warning in the deploy script | `just pwsh-analyze`, CI |
 | App tests | a type error in the Jira app, a token the app should reject but accepts, or an operation that does the wrong thing in Jira | `just test-app`, CI |
+| App bundle | code the tests accept but `forge deploy` would refuse to bundle, or a manifest that names a function the bundle does not export | `just bundle-app`, on a machine with the Forge CLI |
 | Unified RBAC model | a role that breaks one of the twelve rules, a permission catalogue that does not match the model, an out-of-date role matrix, or a fault in the tool, with Microsoft Graph mocked | `just urbac-lint`, `just urbac-test`, CI |
 | Dependencies | an npm package the Jira app depends on, or a Python package the unified RBAC tool depends on, with a known vulnerability | `just scan`, CI |
 | Secrets | a key, token or password in the working tree, or in any commit | `just secrets`, CI |

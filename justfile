@@ -165,6 +165,11 @@ test-scripts:
 test-app:
     cd apps/jira && npm ci --ignore-scripts --no-audit --no-fund && npm test
 
+# Bundles the Jira app the way `forge deploy` does, with the installed Forge CLI's own bundler and TypeScript, then calls the bundled function once. It fails on what a deploy would refuse (a type error, an import the bundler cannot resolve), without a sign-in and without uploading anything. It needs the Forge CLI on the PATH, or the folder of its package in FORGE_CLI, so `just ci` does not run it.
+[group('check')]
+bundle-app:
+    cd apps/jira && npm ci --ignore-scripts --no-audit --no-fund && node ../../scripts/forge_bundle.mjs
+
 # PSScriptAnalyzer over the PowerShell scripts: an error or a warning fails.
 [group('check')]
 pwsh-analyze:
