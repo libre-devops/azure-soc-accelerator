@@ -15,8 +15,10 @@ locals {
 
   # How a callee knows its caller (var.app_call_authentication). With entra_id the audience is
   # api://<application id>, and the application id is what App Service authentication is given.
+  # A plan with entra_id and no audience stops at the variable's validation. A linter reads no
+  # validation, so the null is allowed for here too.
   entra              = var.app_call_authentication == "entra_id"
-  app_call_client_id = local.entra ? trimprefix(var.app_call_audience, "api://") : null
+  app_call_client_id = local.entra && var.app_call_audience != null ? trimprefix(var.app_call_audience, "api://") : null
   token_issuer       = "${var.microsoft_entra_authority}/${data.azurerm_client_config.current.tenant_id}/v2.0"
 
   # A storage account name is at most 24 lowercase letters and digits, and unique in Azure. An app's

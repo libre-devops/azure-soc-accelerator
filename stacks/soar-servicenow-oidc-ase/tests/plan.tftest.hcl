@@ -138,6 +138,10 @@ variables {
   servicenow_audience     = "api://44444444-4444-4444-4444-444444444444"
 
   ticket_system_address_prefixes = ["203.0.113.0/24"]
+
+  # One app calls another with a Microsoft Entra ID token unless the stack is told otherwise, and
+  # that needs the audience the prerequisites folder gives.
+  app_call_audience = "api://99999999-9999-9999-9999-999999999999"
 }
 
 run "plans_from_nothing" {
@@ -190,7 +194,12 @@ run "plans_from_nothing" {
       "logic-ldo-uks-default-sweep"              = tolist(["logic-ldo-uks-default-sync"])
       "logic-ldo-uks-default-sync"               = tolist(["logic-ldo-uks-default-ticket-servicenow"])
     }
-    error_message = "Each app may read the callback URL of the apps its own definition calls, and of no other."
+    error_message = "Each app calls the apps its own definition calls, and no other."
+  }
+
+  assert {
+    condition     = output.app_call_authentication == "entra_id" && module.hosting.callback_role_definition_id == null
+    error_message = "Unless the stack is told otherwise one app calls another with a Microsoft Entra ID token, and there is no role to read a callback URL."
   }
 
   assert {
@@ -295,13 +304,9 @@ run "with_the_azure_monitor_private_link_scope_nothing_leaves_for_azure_monitors
   }
 }
 
+# The default: nothing is set here but what the whole file sets.
 run "with_a_microsoft_entra_id_token_no_app_asks_for_a_callback_url" {
   command = plan
-
-  variables {
-    app_call_authentication = "entra_id"
-    app_call_audience       = "api://99999999-9999-9999-9999-999999999999"
-  }
 
   assert {
     condition     = output.app_call_authentication == "entra_id" && length(output.app_callers) == 10
@@ -337,11 +342,33 @@ run "with_a_microsoft_entra_id_token_no_app_asks_for_a_callback_url" {
     ])
     error_message = "Every call to another app posts to that app's host name in this App Service Environment, and asks for a token for the audience the stack was given."
   }
+}
+
+run "with_a_signed_url_each_caller_reads_the_callback_url_of_the_apps_it_calls" {
+  command = plan
+
+  variables {
+    app_call_authentication = "signed_url"
+    app_call_audience       = null
+  }
+
+  assert {
+    condition     = output.app_call_authentication == "signed_url"
+    error_message = "signed_url is a choice the stack can still be given, and it needs no audience."
+  }
+
+  assert {
+    condition = (
+      sum([for name, app in module.soar.standard_apps : length(regexall("/listCallbackUrl\"", app.workflow_json))]) >= 19
+      && alltrue([for name, app in module.soar.standard_apps : length(regexall("\"audience\":\\s*\"api://99999999", app.workflow_json)) == 0])
+    )
+    error_message = "With a signed URL every call first asks Azure Resource Manager for the callee's callback URL, at least once for each of the nineteen pairs, and none asks for a token for the apps' audience."
+  }
 
   # The pairs are the same whichever way a callee knows its caller.
   assert {
     condition     = module.hosting.callback_readers == run.plans_from_nothing.callback_readers
-    error_message = "Each app calls the same apps with a Microsoft Entra ID token as with a signed callback URL."
+    error_message = "Each app calls the same apps with a signed callback URL as with a Microsoft Entra ID token."
   }
 }
 
@@ -349,10 +376,35 @@ run "a_microsoft_entra_id_token_needs_the_audience" {
   command = plan
 
   variables {
-    app_call_authentication = "entra_id"
+    app_call_audience = null
   }
 
   expect_failures = [var.app_call_authentication]
+}
+
+# A variable of the deploy workflow that is not set reaches Terraform as an empty string.
+run "an_empty_audience_is_no_audience" {
+  command = plan
+
+  variables {
+    app_call_audience = ""
+  }
+
+  expect_failures = [var.app_call_authentication]
+}
+
+run "a_signed_url_plans_with_an_empty_audience" {
+  command = plan
+
+  variables {
+    app_call_authentication = "signed_url"
+    app_call_audience       = ""
+  }
+
+  assert {
+    condition     = output.app_call_authentication == "signed_url" && local.app_call_audience == null
+    error_message = "An empty audience is treated as none, so a deploy workflow with no audience set can still choose signed_url."
+  }
 }
 
 run "the_ticket_systems_addresses_must_be_named" {

@@ -44,7 +44,7 @@ jobs:
       id-token: write
     env:
       # What the SOAR stacks need to know about their ticket system: soar-servicenow-oidc reads the
-      # first two, soar-servicenow-oidc-ase the first three, soar-jira the last three, and Terraform
+      # first two, soar-servicenow-oidc-ase the first three, soar-jira the three after those, and Terraform
       # ignores a TF_VAR_ for a variable the stack does not have. They are addresses and names, not credentials, and are set as variables on
       # the repository or the environment. A run's log shows the plan, and so these values, to
       # whoever may read it: set as secrets of the same names instead, GitHub masks them there.
@@ -54,6 +54,11 @@ jobs:
       TF_VAR_jira_web_trigger_url: ${{ secrets.JIRA_WEB_TRIGGER_URL || vars.JIRA_WEB_TRIGGER_URL }}
       TF_VAR_jira_audience: ${{ secrets.JIRA_AUDIENCE || vars.JIRA_AUDIENCE }}
       TF_VAR_jira_project: ${{ vars.JIRA_PROJECT }}
+      # How one app calls another, which only soar-servicenow-oidc-ase reads: the audience its
+      # prerequisites folder gives, and the method, entra_id unless APP_CALL_AUTHENTICATION says
+      # signed_url, which needs no audience.
+      TF_VAR_app_call_audience: ${{ secrets.APP_CALL_AUDIENCE || vars.APP_CALL_AUDIENCE }}
+      TF_VAR_app_call_authentication: ${{ vars.APP_CALL_AUTHENTICATION || 'entra_id' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

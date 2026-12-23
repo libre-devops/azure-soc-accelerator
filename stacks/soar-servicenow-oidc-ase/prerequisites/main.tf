@@ -4,8 +4,8 @@
 # and nothing more: nothing signs in as it, so it has no secret, certificate or federated
 # credential, asks for no API permission, and is granted no role anywhere.
 #
-# It is needed only when the stack's app_call_authentication is entra_id. The ServiceNow instance
-# has an app registration of its own, from stacks/soar-servicenow-oidc/prerequisites.
+# It is needed when the stack's app_call_authentication is entra_id, its default. The ServiceNow
+# instance has an app registration of its own, from stacks/soar-servicenow-oidc/prerequisites.
 
 data "azuread_client_config" "current" {}
 

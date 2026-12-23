@@ -27,6 +27,10 @@ locals {
   appi_name       = "appi-${var.short}-${var.loc}-${local.env}-001"
   ampls_name      = "ampls-${var.short}-${var.loc}-${local.env}-001"
 
+  # A variable of the deploy workflow that is not set reaches Terraform as an empty string, so an
+  # empty audience counts as none.
+  app_call_audience = var.app_call_audience == "" ? null : var.app_call_audience
+
   # An External App Service Environment's domain: every app's host name is <app>.<this>.
   app_host_suffix = "${local.ase_name}.p.azurewebsites.net"
 

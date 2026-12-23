@@ -304,8 +304,9 @@ Inbound:
 - The dispatcher's access restriction allows only the Sentinel tag, and intake's allows only the
   action group tag.
 - Every other app accepts calls only through its private endpoint, from an app it is told to let
-  in, or accepts no calls. By default the caller holds a role to fetch its callback URL. With
-  `app_call_authentication = "entra_id"` the caller signs in with its managed identity instead.
+  in, or accepts no calls. By default the caller signs in with a Microsoft Entra ID token for its
+  managed identity. With `app_call_authentication = "signed_url"` it holds a role to fetch the called
+  app's signed callback URL instead.
 - No scm site accepts external traffic.
 - The apps' own storage has public access disabled and is reached through private endpoints. The
   apps reach the ledger through a private endpoint as well.
@@ -638,6 +639,8 @@ give that environment its own subscription or state.
 | `SERVICENOW_INSTANCE_URL` | For `soar-servicenow-oidc` and `soar-servicenow-oidc-ase`: the ServiceNow instance tickets are raised in, such as `https://example.service-now.com` |
 | `SERVICENOW_AUDIENCE` | For `soar-servicenow-oidc` and `soar-servicenow-oidc-ase`: the audience the ticket identity requests a token for, `api://<application id>`. See [docs/servicenow.md](docs/servicenow.md) |
 | `TICKET_SYSTEM_ADDRESS_PREFIXES` | For `soar-servicenow-oidc-ase`: where the apps may reach ServiceNow on HTTPS, as a list such as `["203.0.113.0/24"]`. See [its README](stacks/soar-servicenow-oidc-ase/README.md#network-rules) |
+| `APP_CALL_AUDIENCE` | For `soar-servicenow-oidc-ase`: the audience one app requests a token for to call another, `api://<application id>`. It is the `app_call_audience` output of [the stack's prerequisites](stacks/soar-servicenow-oidc-ase/prerequisites/README.md). Not needed with `APP_CALL_AUTHENTICATION` set to `signed_url` |
+| `APP_CALL_AUTHENTICATION` | For `soar-servicenow-oidc-ase`, optional: `signed_url` to call between apps with a signed callback URL. Unset, it is `entra_id` |
 | `JIRA_WEB_TRIGGER_URL` | For `soar-jira`: the web trigger of the Forge app on your Jira site. See [docs/jira.md](docs/jira.md) |
 | `JIRA_AUDIENCE` | For `soar-jira`: the audience the ticket identity requests a token for, `api://<application id>` |
 | `JIRA_PROJECT` | For `soar-jira`: the key of the Jira project issues are raised in |

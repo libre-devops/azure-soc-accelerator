@@ -8,7 +8,7 @@ ServiceNow and destroyed in one sitting.
 | Logic App definitions for Standard | Built. `modules/soar/workflows` takes `hosting = "standard"`. `just gate` renders them, checks them and runs the scenario tests against them |
 | Stack, network, ASE, apps, roles | Built: `stacks/soar-servicenow-oidc-ase`, with `modules/soar-standard-hosting`. Applied in Azure at the first attempt |
 | Tests in Azure | `just e2e` passed, and so did every `just suite` scenario that runs on this tier. [Live test results](#live-test-results) has the numbers and the limits found |
-| Calls between apps with a Microsoft Entra ID token | Built as a setting, `app_call_authentication = "entra_id"`, and tested in Azure on an ASE: `just e2e` passed, all 25 `just suite` scenarios that run on this tier passed in one run, and a caller the called app does not name was refused ([results](#a-call-with-a-microsoft-entra-id-token-in-azure)). The default is still `signed_url` |
+| Calls between apps with a Microsoft Entra ID token | Built as `app_call_authentication = "entra_id"`, and tested in Azure on an ASE: `just e2e` passed, all 25 `just suite` scenarios that run on this tier passed in one run, and a caller the called app does not name was refused ([results](#a-call-with-a-microsoft-entra-id-token-in-azure)). It is the stack's default |
 | Application Insights for every app | Built: one component on the Sentinel workspace, with no instrumentation key, that each app sends its telemetry to signed in as its identity ([Observability](#observability)). Tested in Azure on an ASE: telemetry arrived from all fourteen apps |
 | Azure Monitor through a private endpoint | Built as a setting, `monitor_private_link`, which is off unless chosen ([why](#azure-monitor-no-private-link-scope-by-default)). Tested in Azure by switching it on in a running estate: telemetry, workspace queries and incident rows then went through the private endpoint, after 11 minutes in which rows were refused on and off ([results](#application-insights-and-the-azure-monitor-private-link-scope-in-azure)) |
 | Dashboard and alerts on Standard run history | Not built |
@@ -93,15 +93,15 @@ action can reach only workflows in the same app. With one app per workflow, each
 an HTTPS request to the callee's trigger, through the callee's private endpoint. The stack's
 `app_call_authentication` chooses how the callee knows its caller. No secret is stored either way.
 
-| | `signed_url` (the default) | `entra_id` |
+| | `entra_id` (the default) | `signed_url` |
 | --- | --- | --- |
-| Steps in the caller | Two: request the callee's callback URL from Azure Resource Manager, then post to it | One: post to the callee's own address with a Microsoft Entra ID token |
-| What the caller proves itself with | The signature in the URL | A token issued to its own managed identity for each call |
-| What lets a caller in | A custom role on the callee, for one action (`Microsoft.Web/sites/hostruntime/webhooks/api/workflows/triggers/listCallbackUrl/action`) | The callee's App Service authentication, which accepts the token only from the identities of the apps that call it |
-| Requests to Azure Resource Manager for each call | One, which Azure throttles for a whole subscription ([Limits found](#limits-found)) | None |
-| What is hidden from run history | The first step's outputs and the call's inputs, which hold the signed URL | Nothing: the address carries no signature |
-| Needed before the first apply | Nothing | An app registration with no secret, from the stack's [prerequisites](../stacks/soar-servicenow-oidc-ase/prerequisites/README.md) |
-| Limit | The throttle | 13 callers for one app: Microsoft limits the list of identities to 500 characters |
+| Steps in the caller | One: post to the callee's own address with a Microsoft Entra ID token | Two: request the callee's callback URL from Azure Resource Manager, then post to it |
+| What the caller proves itself with | A token issued to its own managed identity for each call | The signature in the URL |
+| What lets a caller in | The callee's App Service authentication, which accepts the token only from the identities of the apps that call it | A custom role on the callee, for one action (`Microsoft.Web/sites/hostruntime/webhooks/api/workflows/triggers/listCallbackUrl/action`) |
+| Requests to Azure Resource Manager for each call | None | One, which Azure throttles for a whole subscription ([Limits found](#limits-found)) |
+| What is hidden from run history | Nothing: the address carries no signature | The first step's outputs and the call's inputs, which hold the signed URL |
+| Needed before the first apply | An app registration with no secret, from the stack's [prerequisites](../stacks/soar-servicenow-oidc-ase/prerequisites/README.md) | Nothing |
+| Limit | 13 callers for one app: Microsoft limits the list of identities to 500 characters | The throttle |
 
 `signed_url` is the pattern tested in the
 [private-ase example](https://github.com/libre-devops/terraform-azapi-logic-app-standard-workflows/tree/main/examples/private-ase).
@@ -202,7 +202,7 @@ destinations, in this order:
 | --- | --- |
 | The private endpoint subnet | The ledger, the host storage, the package storage account, the callee apps |
 | `AzureActiveDirectory` | Tokens |
-| `AzureResourceManager` | The Sentinel API, callback URLs, and requests for Sentinel to run the dispatcher |
+| `AzureResourceManager` | The Sentinel API, requests for Sentinel to run the dispatcher, and callback URLs with `signed_url` |
 | `AzureConnectors` | The Sentinel connector behind the dispatcher's trigger. Every region's by default, and `connectors_service_tag` narrows it to one |
 | `AzureMonitor` | Incident rows through the data collection endpoint, workspace queries and the apps' telemetry. Not made with `monitor_private_link = true` |
 | `ticket_system_address_prefixes` | ServiceNow. The stack requires it: the instance's address ranges, or `["Internet"]` for any public address (open question 2) |
@@ -364,8 +364,8 @@ developer instance and destroyed in the same sitting.
 
 ### Limits found
 
-**Azure throttles the request for a callback URL.** Every call between apps starts with a request to
-Azure Resource Manager for the callee's callback URL. The App Service resource provider answers it,
+**Azure throttles the request for a callback URL.** With `signed_url`, every call between apps
+starts with a request to Azure Resource Manager for the callee's callback URL. The App Service resource provider answers it,
 and throttles a whole subscription (HTTP 429, "Endpoint is currently throttled") once too many
 requests arrive together, for a minute or more at a time. No published figure for the limit was
 found. In the first part of the live test 35 of 1,464 requests were throttled. Six of them came in
@@ -382,8 +382,8 @@ because Azure asks for about a minute between tries.
 | A caller waiting on intake can time out | Intake answers after `ticket-servicenow` does. The suite's `request` scenario timed out once, after 180 seconds. A request to open a ticket that is sent again with the same correlation id is answered with the same ticket |
 | The limit is shared | It is per subscription, so other Logic App Standard use in the subscription draws on it, including the portal's run history pages |
 
-The retry does not raise the limit. `app_call_authentication = "entra_id"` does not ask Azure
-Resource Manager at all ([Calls between apps](#calls-between-apps)). With it, on an ASE, all 25
+The retry does not raise the limit. `app_call_authentication = "entra_id"`, the default, does not
+ask Azure Resource Manager at all ([Calls between apps](#calls-between-apps)). With it, on an ASE, all 25
 scenarios passed in one run:
 [the results](#a-call-with-a-microsoft-entra-id-token-in-azure).
 
@@ -514,8 +514,8 @@ again.
    intake. The live run gave the table's operation names ([Observability](#observability)).
 6. Calls between apps with a Microsoft Entra ID token (`app_call_authentication = "entra_id"`).
    It works in Azure on an ASE
-   ([results](#a-call-with-a-microsoft-entra-id-token-in-azure)). Two things are left. Whether it
-   becomes the default: `signed_url` still is. And a callee still takes its signed URL.
+   ([results](#a-call-with-a-microsoft-entra-id-token-in-azure)) and is the stack's default. One
+   thing is left: a callee still takes its signed URL.
    With `entra_id` no app is given the role to read another app's signed URL, so that leaves
    someone who can both manage the app in Azure and reach it inside the network. Switching the
    signed URL off works, through a property Microsoft does not document for Logic App Standard.

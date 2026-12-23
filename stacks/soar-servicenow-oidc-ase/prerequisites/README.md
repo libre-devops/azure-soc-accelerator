@@ -1,11 +1,11 @@
 # soar-servicenow-oidc-ase: prerequisites
 
-With `app_call_authentication = "entra_id"`, each of the stack's apps accepts a call from another
-app only with a Microsoft Entra ID token. That token is issued for an app registration, and this
+With `app_call_authentication = "entra_id"`, the stack's default, each of its apps accepts a call
+from another app only with a Microsoft Entra ID token. That token is issued for an app registration, and this
 folder creates it. It is Terraform, like the rest of the repository, applied with the same checks
 and the same state account as the stacks, and one destroy removes it.
 
-It is not needed with `app_call_authentication = "signed_url"`, the default. The ServiceNow
+It is not needed with `app_call_authentication = "signed_url"`. The ServiceNow
 instance has an app registration of its own, from
 [soar-servicenow-oidc's prerequisites](../../soar-servicenow-oidc/prerequisites/README.md), which
 this stack needs either way.
@@ -62,11 +62,10 @@ Outputs:
 | `service_principal_object_id` | The service principal's object id. |
 | `display_name` | The app registration's name. |
 
-Pass `app_call_audience` to the SOAR stack with the choice of authentication, as `TF_VAR_` values on
-your own machine or as variables of the deploy workflow:
+Pass `app_call_audience` to the SOAR stack, as `TF_VAR_app_call_audience` on your own machine or as
+the `APP_CALL_AUDIENCE` variable of the deploy workflow:
 
 ```sh
-export TF_VAR_app_call_authentication="entra_id"
 export TF_VAR_app_call_audience="api://<application id>"
 just soar=servicenow-oidc-ase apply soar
 ```

@@ -21,7 +21,7 @@ questions.
 | Network | Microsoft's shared service | Your virtual network, with a network security group on each subnet |
 | Who can call the dispatcher | Any address, with the trigger's signed URL | The `AzureSentinel` service tag, with the signed URL |
 | Who can call intake | Any address, with the trigger's signed URL | The `ActionGroup` service tag and any address ranges you name, with the signed URL |
-| One Logic App calling another | The built-in Workflow action | An HTTPS request to the called app's private endpoint. By default the caller first reads the called app's signed callback URL as its own identity. With `app_call_authentication = "entra_id"` it sends a Microsoft Entra ID token instead. See [Calls between apps](#calls-between-apps) |
+| One Logic App calling another | The built-in Workflow action | An HTTPS request to the called app's private endpoint. By default the caller sends a Microsoft Entra ID token for its own identity. With `app_call_authentication = "signed_url"` it first reads the called app's signed callback URL instead. See [Calls between apps](#calls-between-apps) |
 | The ledger | Through its firewall, one rule for each Logic App | Through a private endpoint in this network |
 | Outbound traffic | From addresses shared with every Consumption Logic App in the region | From the ASE subnet, to named destinations only |
 | Cost with no incidents | A few US dollars a month | About GBP 0.85 an hour, for as long as the ASE exists |
@@ -67,7 +67,7 @@ access restriction then allows its one caller, or nobody.
 | Outbound | The ASE subnet | The ASE's own traffic |
 | Outbound | The private endpoint subnet on 443 | The ledger, host storage, the package account and the called apps |
 | Outbound | `AzureActiveDirectory` on 443 | Managed identity tokens |
-| Outbound | `AzureResourceManager` on 443 | The Sentinel API, callback URLs, and requests for Sentinel to run the dispatcher |
+| Outbound | `AzureResourceManager` on 443 | The Sentinel API, requests for Sentinel to run the dispatcher, and callback URLs with `signed_url` |
 | Outbound | `AzureConnectors` on 443 | The Sentinel connector behind the dispatcher's trigger |
 | Outbound | `AzureMonitor` on 443, unless `monitor_private_link` is true | Rows for `SocIncidents_CL`, the workspace queries of the sweep and watch, and the apps' telemetry |
 | Outbound | `ticket_system_address_prefixes` on 443 | ServiceNow |
@@ -90,19 +90,20 @@ firewall.
 either way. [docs/enterprise-tier.md](../../docs/enterprise-tier.md#calls-between-apps) has the
 design of both.
 
-| | `signed_url` (the default) | `entra_id` |
+| | `entra_id` (the default) | `signed_url` |
 | --- | --- | --- |
-| How a call is made | The caller asks Azure Resource Manager for the called app's signed callback URL, then posts to it | The caller posts to the called app's own address with a Microsoft Entra ID token for its own managed identity |
-| What lets a caller in | A custom role on the called app, for that one action | The called app's App Service authentication, which accepts a token only from the apps that call it |
-| Under a burst of incidents | Azure throttles the request for the URL for a whole subscription, so a call can wait for minutes | Nothing is asked of Azure Resource Manager |
-| Needed first | Nothing | `app_call_audience`, from this stack's [prerequisites](prerequisites/README.md): an app registration with no secret |
-| Limit | The throttle | An app can be called by at most 13 apps |
+| How a call is made | The caller posts to the called app's own address with a Microsoft Entra ID token for its own managed identity | The caller asks Azure Resource Manager for the called app's signed callback URL, then posts to it |
+| What lets a caller in | The called app's App Service authentication, which accepts a token only from the apps that call it | A custom role on the called app, for that one action |
+| Under a burst of incidents | Nothing is asked of Azure Resource Manager | Azure throttles the request for the URL for a whole subscription, so a call can wait for minutes |
+| Needed first | `app_call_audience`, from this stack's [prerequisites](prerequisites/README.md): an app registration with no secret | Nothing |
+| Limit | An app can be called by at most 13 apps | The throttle |
 
-`entra_id` has been tested in Azure on an ASE
+Both have been tested in Azure on an ASE
 ([results](../../docs/enterprise-tier.md#a-call-with-a-microsoft-entra-id-token-in-azure)).
-`signed_url` is still the default. With `entra_id` a called app still accepts its signed URL as well.
-Changing from one to the other is one apply. It restarts the apps, so apply between test runs, not
-during one.
+`entra_id` is the default because it asks nothing of Azure Resource Manager: with `signed_url` no
+single run of the test suite passed every scenario, and with `entra_id` one did. With `entra_id` a
+called app still accepts its signed URL as well. Changing from one to the other is one apply. It
+restarts the apps, so apply between test runs, not during one.
 
 ![Libre DevOps - Enterprise SOAR with ServiceNow Calls Between Apps Diagram](docs/diagrams/export/soar-servicenow-oidc-ase-Calls-between-apps.svg)
 
@@ -111,13 +112,16 @@ during one.
 [docs/servicenow.md](../../docs/servicenow.md) covers the ServiceNow setup, in order. The stack
 uses the same app registration as `soar-servicenow-oidc`, created by that stack's
 [prerequisites](../soar-servicenow-oidc/prerequisites/README.md). Someone who can create app
-registrations applies them once for each environment. The stack has three required variables:
+registrations applies them once for each environment. Calls between apps need an app registration
+too, with no secret, from this stack's own [prerequisites](prerequisites/README.md). The stack has
+four variables to set:
 
 | Variable | What it is |
 | --- | --- |
 | `servicenow_instance_url` | The instance URL, such as `https://example.service-now.com`, with no trailing slash. |
 | `servicenow_audience` | The audience the ticket identity requests a Microsoft Entra ID token for: `api://<application id>` of that app registration. It is the prerequisites' `servicenow_audience` output. |
 | `ticket_system_address_prefixes` | Where the apps may reach ServiceNow on HTTPS: the instance's address ranges, such as `["203.0.113.0/24"]`, or one service tag. See [Network rules](#network-rules). |
+| `app_call_audience` | The audience one app requests a Microsoft Entra ID token for to call another: `api://<application id>`, the `app_call_audience` output of this stack's prerequisites. Not needed with `app_call_authentication = "signed_url"`. |
 
 Whatever runs Terraform also needs:
 
@@ -144,7 +148,7 @@ touches, so apply between test runs, not during one.
 
 ```sh
 just soar=servicenow-oidc apply prerequisites       # run once, first: the app registration for ServiceNow
-just soar=servicenow-oidc-ase apply prerequisites   # only for app_call_authentication = "entra_id"
+just soar=servicenow-oidc-ase apply prerequisites   # run once: the app registration for calls between apps
 just soar=servicenow-oidc-ase apply soar
 just servicenow-setup                               # the instance accepts the new ticket identity
 ```
@@ -185,7 +189,7 @@ stack:
 | `connectors_service_tag` | `AzureConnectors` | The service tag for Microsoft's managed connectors. `AzureConnectors.UKSouth`, for example, allows one region only. |
 | `deny_other_outbound` | `true` | Denies every outbound destination the rules do not name. |
 | `allow_runner_ip` | `true` | Allows the public address of whatever runs Terraform to upload to the package storage account. |
-| `app_call_authentication` | `signed_url` | How one app calls another: `signed_url` or `entra_id`. See [Calls between apps](#calls-between-apps). |
+| `app_call_authentication` | `entra_id` | How one app calls another: `entra_id` or `signed_url`. See [Calls between apps](#calls-between-apps). |
 | `app_call_audience` | none | `api://<application id>` of the app registration that stands for calls between the apps: the prerequisites' `app_call_audience` output. Required with `entra_id`. |
 | `intake_allowed_caller_ips` | `[]` | Address ranges allowed to call intake as well as Azure Monitor's action groups. Empty lets in nobody else. |
 | `package_sas_type` | `user_delegation` | How the link an app takes its workflow from is signed. |
@@ -207,7 +211,7 @@ app, so this restriction is broader than on the get-started tier. Who can assign
 | `workflow_names`, `workflow_ids` | The apps. Each holds one workflow of the same name. |
 | `dispatcher_playbook_id` | The id Microsoft Sentinel runs the dispatcher by: the app's id, then `/workflows/` and the workflow's name. |
 | `default_hostnames` | Each app's host name. |
-| `app_call_authentication` | How one app calls another: `signed_url` or `entra_id`. |
+| `app_call_authentication` | How one app calls another: `entra_id` or `signed_url`. |
 | `app_callers` | For each app another app calls, the apps that call it. With `entra_id` these are the only identities it lets in. |
 | `callee_private_ip_addresses` | The private address of each app another app calls. |
 | `app_telemetry_identities`, `application_insights_id` | What each app sends its telemetry as, and the Application Insights component it sends it to. |
@@ -244,4 +248,4 @@ an SVG with the diagram embedded. GitHub renders the SVG, and draw.io can still 
 | [Permissions](docs/diagrams/export/soar-servicenow-oidc-ase-Permissions.svg) | Every role assignment the stack creates, with its principal and scope, and the roles only this tier needs. |
 | [Network ingress](docs/diagrams/export/soar-servicenow-oidc-ase-Network-ingress.svg) | What can reach each app: Microsoft Sentinel to the dispatcher, action groups and named ranges to intake, and one app to another at a private endpoint. Everything else is refused. |
 | [Network egress](docs/diagrams/export/soar-servicenow-oidc-ase-Network-egress.svg) | What the apps can reach outbound, by NSG rule, and the Azure Monitor private link scope, an option that is off by default. |
-| [Calls between apps](docs/diagrams/export/soar-servicenow-oidc-ase-Calls-between-apps.svg) | How one app calls another, for each value of `app_call_authentication`: `signed_url` and `entra_id`, side by side. |
+| [Calls between apps](docs/diagrams/export/soar-servicenow-oidc-ase-Calls-between-apps.svg) | How one app calls another, for each value of `app_call_authentication`: `entra_id` and `signed_url`, side by side. |

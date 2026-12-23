@@ -36,7 +36,7 @@ module "soar" {
   hosting = "standard"
   app_calls = {
     authentication = var.app_call_authentication
-    audience       = var.app_call_audience
+    audience       = local.app_call_audience
     host_suffix    = local.app_host_suffix
   }
   standard = {
@@ -96,7 +96,7 @@ module "hosting" {
 
   # How a callee knows its caller: the same choice modules/soar wrote the calls with.
   app_call_authentication = var.app_call_authentication
-  app_call_audience       = var.app_call_audience
+  app_call_audience       = local.app_call_audience
 
   app_service_environment_id = module.app_service_environment.ids[local.ase_name]
   app_host_suffix            = local.app_host_suffix
