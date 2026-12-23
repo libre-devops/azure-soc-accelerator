@@ -259,8 +259,9 @@ The enterprise tier can send its Azure Monitor traffic through a private endpoin
 `monitor_private_link = true` builds an Azure Monitor private link scope for it. It is off by
 default, because a scope changes how every network that shares its DNS reaches Azure Monitor. Use it
 only where the estate's network keeps its private DNS to itself
-([why](docs/enterprise-tier.md#azure-monitor-no-private-link-scope-by-default)). Joining a scope the
-estate already has is not built.
+([why](docs/enterprise-tier.md#azure-monitor-no-private-link-scope-by-default)). An estate that
+already has a scope names it in `monitor_private_link_scope_id`, and the stack joins that one and
+builds none ([how](docs/enterprise-tier.md#joining-a-scope-the-estate-already-has)).
 
 The diagram below shows the enterprise tier in the same layout as the overview above, so the two
 can be compared. The platform is the same. The SOAR runs on Logic App Standard in an

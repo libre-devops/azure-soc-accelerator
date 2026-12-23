@@ -5,6 +5,11 @@
 
 mock_provider "azurerm" {}
 mock_provider "azapi" {}
+
+# The second azurerm configuration, which writes to the Azure Monitor private link scope alone.
+mock_provider "azurerm" {
+  alias = "monitor_private_link_scope"
+}
 mock_provider "azuread" {}
 mock_provider "time" {}
 
@@ -305,6 +310,117 @@ run "with_the_azure_monitor_private_link_scope_nothing_leaves_for_azure_monitors
 }
 
 # The default: nothing is set here but what the whole file sets.
+run "joining_a_private_link_scope_the_estate_has_builds_none" {
+  command = plan
+
+  variables {
+    monitor_private_link          = true
+    monitor_private_link_scope_id = "/subscriptions/77777777-7777-7777-7777-777777777777/resourceGroups/rg-hub-monitor/providers/Microsoft.Insights/privateLinkScopes/ampls-estate"
+  }
+
+  # As in the run above: the component and the private endpoint stand in, each with the outputs
+  # that are read from it.
+  override_module {
+    target = module.hosting.module.application_insights
+    outputs = {
+      ids                = { "appi-ldo-uks-default-001" = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Insights/components/appi-ldo-uks-default-001" }
+      connection_strings = { "appi-ldo-uks-default-001" = "InstrumentationKey=00000000-0000-0000-0000-000000000000;IngestionEndpoint=https://uksouth-1.in.applicationinsights.azure.com/" }
+    }
+  }
+
+  override_module {
+    target = module.monitor_private_endpoint[0]
+    outputs = {
+      ids = { "azure-monitor" = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-003/providers/Microsoft.Network/privateEndpoints/pep-azure-monitor" }
+    }
+  }
+
+  assert {
+    condition = (
+      length(module.monitor_private_link_scope[0].private_link_scope_ids) == 0
+      && toset(keys(module.monitor_private_link_scope[0].scoped_service_ids)) == toset(["appi-ldo-uks-default-001", "dce-ldo-uks-default-001", "log-ldo-uks-default-001"])
+    )
+    error_message = "Joining a scope builds none, and adds to the estate's the same three things: the workspace, the data collection endpoint and the Application Insights component."
+  }
+
+  assert {
+    condition = (
+      local.monitor_scope_subscription_id == "77777777-7777-7777-7777-777777777777"
+      && local.monitor_scope_resource_group_id == "/subscriptions/77777777-7777-7777-7777-777777777777/resourceGroups/rg-hub-monitor"
+      && local.monitor_scope_name == "ampls-estate"
+    )
+    error_message = "The three are added to the estate's scope where it is: its own subscription, its own resource group and its own name, read from its resource id."
+  }
+
+  assert {
+    condition = (
+      output.monitor_private_link_scope_id == var.monitor_private_link_scope_id
+      && local.monitor_private_link_scope_id == var.monitor_private_link_scope_id
+      && keys(module.monitor_private_endpoint[0].ids) == ["azure-monitor"]
+    )
+    error_message = "This network's one private endpoint connects to the estate's scope."
+  }
+
+  assert {
+    condition = (
+      length(local.azure_monitor_outbound_rules) == 0
+      && length([for zone in keys(module.private_dns_zones.private_dns_zone_ids) : zone if !endswith(zone, ".core.windows.net")]) == 4
+    )
+    error_message = "Joined or built, the scope is reached the same way: no outbound rule to Azure Monitor's public addresses, and the four Azure Monitor zones in this network."
+  }
+}
+
+run "a_private_link_scope_to_join_needs_the_private_link_setting" {
+  command = plan
+
+  variables {
+    monitor_private_link_scope_id = "/subscriptions/77777777-7777-7777-7777-777777777777/resourceGroups/rg-hub-monitor/providers/Microsoft.Insights/privateLinkScopes/ampls-estate"
+  }
+
+  expect_failures = [var.monitor_private_link_scope_id]
+}
+
+run "a_private_link_scope_to_join_is_named_by_its_resource_id" {
+  command = plan
+
+  variables {
+    monitor_private_link          = true
+    monitor_private_link_scope_id = "ampls-estate"
+  }
+
+  expect_failures = [var.monitor_private_link_scope_id]
+}
+
+# The portal and the Azure CLI do not always write an id's fixed words in the same case.
+run "a_private_link_scope_id_is_read_in_any_case" {
+  command = plan
+
+  variables {
+    monitor_private_link          = true
+    monitor_private_link_scope_id = "/subscriptions/77777777-7777-7777-7777-777777777777/resourcegroups/rg-hub-monitor/providers/microsoft.insights/privatelinkscopes/ampls-estate"
+  }
+
+  override_module {
+    target = module.hosting.module.application_insights
+    outputs = {
+      ids                = { "appi-ldo-uks-default-001" = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Insights/components/appi-ldo-uks-default-001" }
+      connection_strings = { "appi-ldo-uks-default-001" = "InstrumentationKey=00000000-0000-0000-0000-000000000000;IngestionEndpoint=https://uksouth-1.in.applicationinsights.azure.com/" }
+    }
+  }
+
+  override_module {
+    target = module.monitor_private_endpoint[0]
+    outputs = {
+      ids = { "azure-monitor" = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-003/providers/Microsoft.Network/privateEndpoints/pep-azure-monitor" }
+    }
+  }
+
+  assert {
+    condition     = local.monitor_scope_name == "ampls-estate" && local.monitor_scope_resource_group_id == "/subscriptions/77777777-7777-7777-7777-777777777777/resourceGroups/rg-hub-monitor"
+    error_message = "An id written in lower case names the same scope."
+  }
+}
+
 run "with_a_microsoft_entra_id_token_no_app_asks_for_a_callback_url" {
   command = plan
 

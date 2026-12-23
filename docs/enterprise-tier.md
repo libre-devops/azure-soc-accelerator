@@ -10,7 +10,7 @@ ServiceNow and destroyed in one sitting.
 | Tests in Azure | `just e2e` passed, and so did every `just suite` scenario that runs on this tier. [Live test results](#live-test-results) has the numbers and the limits found |
 | Calls between apps with a Microsoft Entra ID token | Built as `app_call_authentication = "entra_id"`, and tested in Azure on an ASE: `just e2e` passed, all 25 `just suite` scenarios that run on this tier passed in one run, and a caller the called app does not name was refused ([results](#a-call-with-a-microsoft-entra-id-token-in-azure)). It is the stack's default |
 | Application Insights for every app | Built: one component on the Sentinel workspace, with no instrumentation key, that each app sends its telemetry to signed in as its identity ([Observability](#observability)). Tested in Azure on an ASE: telemetry arrived from all fourteen apps |
-| Azure Monitor through a private endpoint | Built as a setting, `monitor_private_link`, which is off unless chosen ([why](#azure-monitor-no-private-link-scope-by-default)). Tested in Azure by switching it on in a running estate: telemetry, workspace queries and incident rows then went through the private endpoint, after 11 minutes in which rows were refused on and off ([results](#application-insights-and-the-azure-monitor-private-link-scope-in-azure)) |
+| Azure Monitor through a private endpoint | Built as a setting, `monitor_private_link`, which is off unless chosen ([why](#azure-monitor-no-private-link-scope-by-default)). Tested in Azure by switching it on in a running estate: telemetry, workspace queries and incident rows then went through the private endpoint, after 11 minutes in which rows were refused on and off ([results](#application-insights-and-the-azure-monitor-private-link-scope-in-azure)). Joining a scope the estate already has, `monitor_private_link_scope_id`, is built and has been planned against Azure. It has not been applied |
 | Dashboard and alerts on Standard run history | Not built |
 
 The enterprise tier runs the same SOAR on Logic App Standard, in an External App Service Environment
@@ -241,8 +241,40 @@ Set it before the first apply. Switched on in a running estate, the data collect
 refused rows on and off for 11 minutes
 ([results](#application-insights-and-the-azure-monitor-private-link-scope-in-azure)).
 
-The setting builds a scope of its own. Adding the three resources to a scope the estate already
-has, the arrangement an estate with shared private DNS needs, is not built.
+#### Joining a scope the estate already has
+
+By default the setting builds a scope for this stack alone. An estate that already has a scope
+names it in `monitor_private_link_scope_id`, and the stack joins that one:
+
+| | A scope of its own (default) | The estate's scope (`monitor_private_link_scope_id`) |
+| --- | --- | --- |
+| The scope | Built: `ampls-<short>-<loc>-<env>-001`, ingestion Private Only, queries Open | Not built. The estate's is used, and its access modes are left as the estate set them |
+| The workspace, the data collection endpoint and Application Insights | Linked to the stack's scope | Linked to the estate's scope, in whichever subscription and resource group it is |
+| This network's private endpoint | Connects to the stack's scope | Connects to the estate's scope |
+| Private DNS zones and outbound rules | The four Azure Monitor zones, linked to this network only. No rule for `AzureMonitor` | The same |
+| What whoever runs Terraform needs | Nothing more | Two permissions on the estate's scope: `Microsoft.Insights/PrivateLinkScopes/ScopedResources/Write` and `Microsoft.Insights/PrivateLinkScopes/PrivateEndpointConnectionsApproval/action` |
+
+Join when the estate's own networks reach Azure Monitor through a scope. In Private Only mode a
+scope blocks traffic to a resource that is not in it, so the workspace has to be in the estate's
+scope before those networks can query it or send to it. Joined, the estate has one scope to manage.
+With a scope of its own, the stack's resources would have to be added to the estate's scope by hand
+as well, which Azure allows.
+
+| Microsoft's limit | What it means here |
+| --- | --- |
+| A virtual network connects to one scope | This network uses the estate's scope or its own, never both |
+| A scope connects to up to 10 private endpoints | Joining takes one of the estate scope's ten |
+| A resource connects to up to 100 scopes | The workspace can be in the estate's scope and in others |
+
+This network still has its own private endpoint and its own DNS zones. Microsoft's guidance for
+networks that are peered or share DNS is one private endpoint on a network the others can reach.
+That arrangement is not built: the stack's network is not peered to another and uses no shared DNS.
+
+The stack writes to the estate's scope through a second provider configuration, which takes the
+subscription from the scope's resource id. A plan against Azure showed no scope to build, three
+links into the named scope and the private endpoint connecting to it. It has not been applied in
+Azure: a scope in another subscription, the endpoint's approval and rows through an estate's scope
+are untested.
 
 ## Data
 

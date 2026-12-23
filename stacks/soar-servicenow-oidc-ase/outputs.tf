@@ -49,8 +49,8 @@ output "dispatcher_playbook_id" {
 }
 
 output "monitor_private_link_scope_id" {
-  description = "The resource id of the Azure Monitor private link scope. Null unless monitor_private_link is true."
-  value       = var.monitor_private_link ? module.monitor_private_link_scope[0].private_link_scope_ids[local.ampls_name] : null
+  description = "The resource id of the Azure Monitor private link scope the apps reach Azure Monitor through: the one this stack built, or the estate's, named in monitor_private_link_scope_id. Null unless monitor_private_link is true."
+  value       = local.monitor_private_link_scope_id
 }
 
 output "network_resource_group_name" {

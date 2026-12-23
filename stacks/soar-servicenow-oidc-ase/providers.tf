@@ -28,6 +28,18 @@ provider "azurerm" {
   ]
 }
 
+# Writes to the Azure Monitor private link scope, and to nothing else. With
+# monitor_private_link_scope_id the scope is one the estate already has, which may be in another
+# subscription: this configuration signs in as the one above does and names that subscription.
+# Without it the subscription is this stack's own, from the environment.
+provider "azurerm" {
+  alias = "monitor_private_link_scope"
+
+  features {}
+
+  subscription_id = local.monitor_scope_subscription_id
+}
+
 # The App Service Environment, the apps, their workflows, the connection, the ticket identity and
 # the automation rules are created through azapi, and the ledger's address is read through it,
 # from Azure Resource Manager and never from the storage account itself.

@@ -341,34 +341,46 @@ module "ledger_private_endpoint" {
   }
 }
 
-# The Azure Monitor private link scope, built only with monitor_private_link = true. Incident rows
+# The Azure Monitor private link scope, used only with monitor_private_link = true. Incident rows
 # and telemetry go in only through its private endpoint, and queries stay open. The workspace and
 # the data collection endpoint are 01-platform's: they are linked to the scope here, and their own
 # public access is left as 01-platform set it.
+#
+# With monitor_private_link_scope_id the scope is one the estate already has. None is built: the
+# same three resources are added to that scope, by its name in its own resource group, and its
+# access modes are left as the estate set them. It may be in another subscription, which is why
+# this module has a provider configuration of its own.
 module "monitor_private_link_scope" {
   source  = "libre-devops/monitor-private-link-scope/azurerm"
   version = "~> 5.0"
 
   count = var.monitor_private_link ? 1 : 0
 
-  resource_group_id = module.network_rg.ids[local.network_rg_name]
+  providers = {
+    azurerm = azurerm.monitor_private_link_scope
+  }
+
+  resource_group_id = local.joins_monitor_scope ? local.monitor_scope_resource_group_id : module.network_rg.ids[local.network_rg_name]
   tags              = module.tags.tags
 
   private_link_scopes = {
-    (local.ampls_name) = {
+    for name in [local.ampls_name] : name => {
       ingestion_access_mode = "PrivateOnly"
       query_access_mode     = "Open"
-    }
+    } if !local.joins_monitor_scope
   }
 
   scoped_services = {
-    (local.workspace_name) = { scope = local.ampls_name, linked_resource_id = data.azurerm_log_analytics_workspace.sentinel.id }
-    (local.dce_name)       = { scope = local.ampls_name, linked_resource_id = data.azurerm_monitor_data_collection_endpoint.soc.id }
-    (local.appi_name)      = { scope = local.ampls_name, linked_resource_id = module.hosting.application_insights_id }
+    for name, id in local.monitor_scoped_resources : name => {
+      scope              = local.joins_monitor_scope ? null : local.ampls_name
+      scope_name         = local.joins_monitor_scope ? local.monitor_scope_name : null
+      linked_resource_id = id
+    }
   }
 }
 
-# The scope's private endpoint, registered in the Azure Monitor zones.
+# This network's private endpoint to the scope, registered in the Azure Monitor zones. The zones
+# are this network's own and are linked to no other, whichever scope the endpoint connects to.
 module "monitor_private_endpoint" {
   source  = "libre-devops/private-endpoint/azurerm"
   version = "~> 5.1"
@@ -386,7 +398,7 @@ module "monitor_private_endpoint" {
       subnet_id           = module.network.subnet_ids[local.snet_pep]
       auto_dns_zone_group = true
       private_service_connection = {
-        private_connection_resource_id = module.monitor_private_link_scope[0].private_link_scope_ids[local.ampls_name]
+        private_connection_resource_id = local.monitor_private_link_scope_id
         subresource_names              = ["azuremonitor"]
       }
     }

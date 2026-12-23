@@ -47,7 +47,7 @@ and creates the ticket identity, the role assignments and the automation rules.
 | ASE | `ase-<short>-<loc>-<env>-001` | External, with private endpoints allowed on its apps. |
 | Private endpoint | `ledger-table` | How the apps reach the ledger that `01-platform` owns. |
 | Application Insights | `appi-<short>-<loc>-<env>-001` | Every app's telemetry, kept in the Sentinel workspace. Azure adds an alert rule (`Failure Anomalies - <component>`) and an action group (`Application Insights Smart Detection`) beside it, which this stack does not manage. |
-| Azure Monitor private link scope and its private endpoint | `ampls-<short>-<loc>-<env>-001` | Only with `monitor_private_link = true`: the apps then reach the workspace, the data collection endpoint and Application Insights through a private endpoint. Off by default, for [this reason](../../docs/enterprise-tier.md#azure-monitor-no-private-link-scope-by-default). |
+| Azure Monitor private link scope and its private endpoint | `ampls-<short>-<loc>-<env>-001` | Only with `monitor_private_link = true`: the apps then reach the workspace, the data collection endpoint and Application Insights through a private endpoint. Off by default, for [this reason](../../docs/enterprise-tier.md#azure-monitor-no-private-link-scope-by-default). With `monitor_private_link_scope_id` no scope is built: the endpoint connects to a scope the estate already has, and the three are added to it. |
 | Plan, apps and what each app needs | | Fourteen apps with the default responders. [modules/soar-standard-hosting](../../modules/soar-standard-hosting/README.md#what-it-deploys) lists them. |
 | Ticket identity, role assignments, automation rules | | As on the get-started tier. |
 
@@ -195,6 +195,7 @@ stack:
 | `package_sas_type` | `user_delegation` | How the link an app takes its workflow from is signed. |
 | `diagnostic_log_categories` | `["WorkflowRuntime", "AppServiceIPSecAuditLogs"]` | The log categories each app sends to the workspace: the run history and the firewall log. Empty sends all of them, which adds the host's own logs (about six times the size of the run history). |
 | `monitor_private_link` | `false` | Build an Azure Monitor private link scope and send incident rows, workspace queries and telemetry through its private endpoint, with no outbound rule to Azure Monitor's public addresses. Use `true` only where this network keeps its private DNS to itself, and set it before the first apply ([why](../../docs/enterprise-tier.md#azure-monitor-no-private-link-scope-by-default)). |
+| `monitor_private_link_scope_id` | none | With `monitor_private_link = true`: the resource id of an Azure Monitor private link scope the estate already has, in any subscription. The stack joins it and builds none of its own. See [Joining a scope the estate already has](../../docs/enterprise-tier.md#joining-a-scope-the-estate-already-has). |
 | `ticket_identity_assignment_restrictions` | `["Microsoft.Web/sites"]` | The resource types the ticket identity can be assigned to. |
 
 `Microsoft.Web/sites` is the type of every web app and function app as well as a Logic App Standard
@@ -216,7 +217,7 @@ app, so this restriction is broader than on the get-started tier. Who can assign
 | `callee_private_ip_addresses` | The private address of each app another app calls. |
 | `app_telemetry_identities`, `application_insights_id` | What each app sends its telemetry as, and the Application Insights component it sends it to. |
 | `automation_rule_ids` | The automation rules that run the dispatcher. |
-| `monitor_private_link_scope_id` | The Azure Monitor private link scope. Null unless `monitor_private_link` is true. |
+| `monitor_private_link_scope_id` | The Azure Monitor private link scope the apps reach Azure Monitor through: the one the stack built, or the estate's. Null unless `monitor_private_link` is true. |
 | `app_service_environment_id`, `virtual_network_id` | The ASE and the network. |
 | `resource_group_name`, `resource_group_id`, `network_resource_group_name` | The resource groups. |
 

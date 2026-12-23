@@ -53,6 +53,30 @@ locals {
     "privatelink.oms.opinsights.azure.com",
   ] : []
 
+  # With monitor_private_link_scope_id the stack joins a private link scope the estate already has,
+  # and builds none. That scope may be in another subscription and resource group. A resource id
+  # splits into fixed places: the subscription is the third part, the resource group the fifth and
+  # the scope's name the ninth.
+  joins_monitor_scope             = var.monitor_private_link && var.monitor_private_link_scope_id != null
+  monitor_scope_id_parts          = local.joins_monitor_scope ? split("/", var.monitor_private_link_scope_id) : []
+  monitor_scope_subscription_id   = local.joins_monitor_scope ? local.monitor_scope_id_parts[2] : null
+  monitor_scope_resource_group_id = local.joins_monitor_scope ? "/subscriptions/${local.monitor_scope_id_parts[2]}/resourceGroups/${local.monitor_scope_id_parts[4]}" : null
+  monitor_scope_name              = local.joins_monitor_scope ? local.monitor_scope_id_parts[8] : local.ampls_name
+
+  # What the apps reach in Azure Monitor, by name. Each is linked to the scope.
+  monitor_scoped_resources = {
+    (local.workspace_name) = data.azurerm_log_analytics_workspace.sentinel.id
+    (local.dce_name)       = data.azurerm_monitor_data_collection_endpoint.soc.id
+    (local.appi_name)      = module.hosting.application_insights_id
+  }
+
+  # The scope the private endpoint connects to: the estate's, or the one this stack builds.
+  monitor_private_link_scope_id = (
+    !var.monitor_private_link ? null
+    : local.joins_monitor_scope ? var.monitor_private_link_scope_id
+    : module.monitor_private_link_scope[0].private_link_scope_ids[local.ampls_name]
+  )
+
   # Without the private link scope the data collection endpoint, the workspace and Application
   # Insights are reached on their public addresses, and this is the rule that lets the apps out to
   # them. With the scope the same traffic goes to a private endpoint, and the rule is not made.

@@ -162,6 +162,22 @@ variable "monitor_private_link" {
   default     = false
 }
 
+variable "monitor_private_link_scope_id" {
+  description = "The resource id of an Azure Monitor private link scope the estate already has, read only with monitor_private_link = true. The stack then builds no scope of its own: it adds the workspace, the data collection endpoint and the Application Insights component to this one, and connects its private endpoint to it. The scope's access modes are left as they are. It may be in another subscription and resource group. Whatever runs Terraform needs Microsoft.Insights/PrivateLinkScopes/ScopedResources/Write and Microsoft.Insights/PrivateLinkScopes/PrivateEndpointConnectionsApproval/action on it. null (the default) builds a scope for this stack alone."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.monitor_private_link_scope_id == null || can(regex("^(?i)/subscriptions/[0-9a-f-]{36}/resourceGroups/[^/]+/providers/microsoft\\.insights/privateLinkScopes/[^/]+$", var.monitor_private_link_scope_id))
+    error_message = "monitor_private_link_scope_id must be the resource id of a private link scope: /subscriptions/<id>/resourceGroups/<name>/providers/Microsoft.Insights/privateLinkScopes/<name>."
+  }
+
+  validation {
+    condition     = var.monitor_private_link_scope_id == null || var.monitor_private_link
+    error_message = "monitor_private_link_scope_id is read only with monitor_private_link = true."
+  }
+}
+
 variable "owner" {
   description = "Owner, for the tag module."
   type        = string
