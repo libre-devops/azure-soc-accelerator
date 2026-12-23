@@ -70,6 +70,11 @@ LOG_ANALYTICS = "https://api.loganalytics.io"
 SENTINEL_API = "2025-09-01"
 WORKSPACE_API = "2023-09-01"
 LOGIC_API = "2019-05-01"
+# On the enterprise tier each Logic App is the one workflow of a Logic App Standard app. Its runs
+# and triggers are read from the app's own management API, which Azure Resource Manager passes the
+# call on to, at this API version and under this path inside the app.
+WEB_API = "2024-04-01"
+STANDARD_MANAGEMENT = "hostruntime/runtime/webhooks/workflow/api/management/workflows"
 ACTION_GROUP_API = "2023-01-01"
 
 GUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
@@ -262,15 +267,32 @@ class Azure:
         url = f"{ARM}{path}?{query_string({'api-version': api_version, **(parameters or {})})}"
         return self.call(method, url, ARM, body, what)
 
-    def arm_list(self, path, api_version, what, parameters=None):
-        """Every item of a list Azure Resource Manager gives a page at a time."""
+    def arm_list(self, path, api_version, what, parameters=None, passed_on=False):
+        """Every item of a list Azure Resource Manager gives a page at a time.
+
+        passed_on says the list is one Azure Resource Manager passes on to a Logic App Standard app.
+        Such an app may give the next page's address as its own host's, where a token must not go
+        and which answers only inside its network. The same page is then asked for at the same path
+        through Azure Resource Manager, with what the link carries after its question mark. That
+        form of link has not been seen from Azure yet, so a link that comes round twice ends the
+        read rather than going round for ever."""
         page = self.arm("GET", path, api_version, what, parameters=parameters)
         items = list(page.get("value", []))
+        seen = set()
         while page.get("nextLink"):
             link = page["nextLink"]
-            if urllib.parse.urlsplit(link).netloc != urllib.parse.urlsplit(ARM).netloc:
+            if link in seen:
+                raise Failed(f"Could not {what}: Azure gave the same next page twice.")
+            seen.add(link)
+            if urllib.parse.urlsplit(link).netloc == urllib.parse.urlsplit(ARM).netloc:
+                page = self.call("GET", link, ARM, None, what)
+            elif passed_on:
+                carried = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(link).query))
+                for name in ("api-version", "code", "sig"):
+                    carried.pop(name, None)
+                page = self.arm("GET", path, api_version, what, parameters={**(parameters or {}), **carried})
+            else:
                 raise Failed(f"Could not {what}: the next page is at another address, which a token is not sent to.")
-            page = self.call("GET", link, ARM, None, what)
             items.extend(page.get("value", []))
         return items
 
@@ -343,12 +365,14 @@ class Sentinel:
         self.incidents_path = f"{self.workspace_path}/providers/Microsoft.SecurityInsights/incidents"
         self.rules_path = f"{self.workspace_path}/providers/Microsoft.SecurityInsights/alertRules"
         self.workflows_path = f"/subscriptions/{subscription}/resourceGroups/{estate.soar_rg}/providers/Microsoft.Logic/workflows"
+        self.sites_path = f"/subscriptions/{subscription}/resourceGroups/{estate.soar_rg}/providers/Microsoft.Web/sites"
         self.action_group_path = (
             f"/subscriptions/{subscription}/resourceGroups/{estate.platform_rg}"
             f"/providers/Microsoft.Insights/actionGroups/{estate.health_action_group}"
         )
         self.guid = None
         self.workflow_names = None
+        self.standard = False
 
     def workspace_guid(self):
         if self.guid is None:
@@ -448,29 +472,53 @@ class Sentinel:
         return self.azure.arm(
             "POST", f"{self.incidents_path}/{incident['name']}/runPlaybook", SENTINEL_API,
             f"run the dispatcher on incident {number}",
-            body={"logicAppsResourceId": f"{self.workflows_path}/{self.estate.logic_prefix}dispatcher", "tenantId": self.azure.tenant_id()},
+            body={"logicAppsResourceId": self.playbook_id("dispatcher"), "tenantId": self.azure.tenant_id()},
         )
+
+    def managed_at(self, name):
+        """Where one of the SOAR's Logic Apps is managed and at which API version, by its full name:
+        the Logic App itself on Consumption, and on the enterprise tier the workflow inside the app
+        of the same name."""
+        if self.is_standard():
+            return f"{self.sites_path}/{name}/{STANDARD_MANAGEMENT}/{name}", WEB_API
+        return f"{self.workflows_path}/{name}", LOGIC_API
+
+    def management(self, workflow):
+        """The same, by the part of the name that says what the Logic App is, such as sweep."""
+        return self.managed_at(f"{self.estate.logic_prefix}{workflow}")
+
+    def playbook_id(self, workflow):
+        """The id Microsoft Sentinel runs one of the SOAR's Logic Apps by. On the enterprise tier it
+        is the app's id, then /workflows/ and the workflow's name."""
+        name = f"{self.estate.logic_prefix}{workflow}"
+        if self.is_standard():
+            return f"{self.sites_path}/{name}/workflows/{name}"
+        return f"{self.workflows_path}/{name}"
 
     def run_now(self, workflow):
         """Starts one of the SOAR's timed Logic Apps now, without waiting for its timer."""
-        path = f"{self.workflows_path}/{self.estate.logic_prefix}{workflow}/triggers"
-        found = self.azure.arm("GET", path, LOGIC_API, f"read the trigger of {workflow}").get("value", [])
+        path, api = self.management(workflow)
+        found = self.azure.arm("GET", f"{path}/triggers", api, f"read the trigger of {workflow}").get("value", [])
         if not found:
             raise Failed(f"The Logic App {workflow} has no trigger to run.")
-        return self.azure.arm("POST", f"{path}/{found[0]['name']}/run", LOGIC_API, f"run {workflow} now")
+        return self.azure.arm("POST", f"{path}/triggers/{found[0]['name']}/run", api, f"run {workflow} now")
 
     def intake_address(self):
         """The signed address of intake's trigger, which is the sign-in of whoever calls it: read
         from Azure when it is needed, kept in memory and never printed."""
-        path = f"{self.workflows_path}/{self.estate.logic_prefix}intake/triggers"
-        found = self.azure.arm("GET", path, LOGIC_API, "read intake's trigger").get("value", [])
+        path, api = self.management("intake")
+        found = self.azure.arm("GET", f"{path}/triggers", api, "read intake's trigger").get("value", [])
         if not found:
             raise Failed("The Logic App intake has no trigger to call.")
-        return self.azure.arm("POST", f"{path}/{found[0]['name']}/listCallbackUrl", LOGIC_API, "read the address of intake's trigger")["value"]
+        return self.azure.arm("POST", f"{path}/triggers/{found[0]['name']}/listCallbackUrl", api, "read the address of intake's trigger")["value"]
 
     def sweep_grace_minutes(self):
         """How long the sweep leaves an incident alone after its last change, read from the query the
-        deployed sweep runs (sweep.grace_minutes of the SOAR stack)."""
+        deployed sweep runs (sweep.grace_minutes of the SOAR stack). On the enterprise tier the query
+        is in the app's parameters file, which Azure does not give back, so the stack's default
+        stands in."""
+        if self.is_standard():
+            return SWEEP_GRACE_MINUTES
         found = self.azure.arm("GET", f"{self.workflows_path}/{self.estate.logic_prefix}sweep", LOGIC_API, "read the sweep")
         match = re.search(r"let Grace = ([0-9]+)m;", json.dumps((found.get("properties") or {}).get("definition") or {}))
         return int(match.group(1)) if match else SWEEP_GRACE_MINUTES
@@ -540,14 +588,27 @@ class Sentinel:
         return sorted(comments, key=lambda c: c["time"])
 
     def workflows(self):
+        """The SOAR's Logic Apps, by full name. An environment has them as Consumption Logic Apps
+        or, on the enterprise tier, as Logic App Standard apps that each hold one workflow of the
+        app's own name: whichever its SOAR resource group holds."""
         if self.workflow_names is None:
-            found = self.azure.arm("GET", self.workflows_path, LOGIC_API, f"list the Logic Apps in {self.estate.soar_rg}")
-            self.workflow_names = sorted(
-                w["name"] for w in found.get("value", []) if w["name"].startswith(self.estate.logic_prefix)
-            )
-            if not self.workflow_names:
+            def named(found):
+                return sorted(item["name"] for item in found.get("value", []) if item["name"].startswith(self.estate.logic_prefix))
+
+            names = named(self.azure.arm("GET", self.workflows_path, LOGIC_API, f"list the Logic Apps in {self.estate.soar_rg}"))
+            standard = False
+            if not names:
+                names = named(self.azure.arm("GET", self.sites_path, WEB_API, f"list the Logic App Standard apps in {self.estate.soar_rg}"))
+                standard = bool(names)
+            if not names:
                 raise Failed(f"There are no Logic Apps named {self.estate.logic_prefix}* in {self.estate.soar_rg}: is the SOAR applied?")
+            self.workflow_names, self.standard = names, standard
         return self.workflow_names
+
+    def is_standard(self):
+        """Whether the SOAR runs on Logic App Standard, the enterprise tier."""
+        self.workflows()
+        return self.standard
 
     def workflows_by_name(self):
         """The SOAR's Logic Apps by the part of their name that says what each is, such as responder-identity."""
@@ -561,9 +622,10 @@ class Sentinel:
             # Azure cuts a Logic App's runs into pages before it applies the filter, so a page can
             # come back empty with more to follow, and a run that is not among the newest is on a
             # later page: every page is read, at the largest size, which keeps them few.
+            path, api = self.managed_at(name)
             found = self.azure.arm_list(
-                f"{self.workflows_path}/{name}/runs", LOGIC_API, f"list the runs of {name}",
-                parameters={"$filter": f"ClientTrackingId eq '{tracking_id}'", "$top": RUN_PAGE},
+                f"{path}/runs", api, f"list the runs of {name}",
+                parameters={"$filter": f"ClientTrackingId eq '{tracking_id}'", "$top": RUN_PAGE}, passed_on=standard,
             )
             return [
                 {
@@ -577,8 +639,10 @@ class Sentinel:
                 for run in found
             ]
 
+        # Read before the threads start, so the one call that finds the Logic Apps is made once.
+        names, standard = self.workflows(), self.is_standard()
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-            found = [run for runs in pool.map(runs_of, self.workflows()) for run in runs]
+            found = [run for runs in pool.map(runs_of, names) for run in runs]
         return sorted(found, key=lambda run: run["start"])
 
     def rows(self, tracking_id):
@@ -600,6 +664,12 @@ class Sentinel:
     def intake_receiver(self):
         """The health action group's receiver for intake, as the action group holds it: its name,
         intake's resource id and the signed address the action group calls."""
+        if self.is_standard():
+            raise Failed(
+                "The alert test does not run on the enterprise tier yet. The observability stack gives the action group "
+                "no receiver for an intake that is a Logic App Standard app, and what a run was sent and answered is "
+                "served by the app itself, which answers only inside its network."
+            )
         name = self.estate.health_action_group
         group = self.azure.arm("GET", self.action_group_path, ACTION_GROUP_API, f"read the action group {name}")
         intake = f"{self.workflows_path}/{self.estate.logic_prefix}intake".lower()
@@ -629,10 +699,8 @@ class Sentinel:
 
     def recent_runs(self, workflow, top=25):
         """The latest runs of one of the SOAR's Logic Apps, newest first, with the id each was tracked by."""
-        found = self.azure.arm(
-            "GET", f"{self.workflows_path}/{self.estate.logic_prefix}{workflow}/runs", LOGIC_API,
-            f"list the runs of {workflow}", parameters={"$top": top},
-        )
+        path, api = self.management(workflow)
+        found = self.azure.arm("GET", f"{path}/runs", api, f"list the runs of {workflow}", parameters={"$top": top})
         return [
             {
                 "id": run["name"],
@@ -646,10 +714,8 @@ class Sentinel:
 
     def step_answer(self, workflow, run_id, prefix):
         """The body of what the step whose name starts with prefix answered, if one ran and succeeded."""
-        found = self.azure.arm(
-            "GET", f"{self.workflows_path}/{self.estate.logic_prefix}{workflow}/runs/{run_id}/actions", LOGIC_API,
-            f"read the steps of the {workflow} run {run_id}", parameters={"$top": 250},
-        )
+        path, api = self.management(workflow)
+        found = self.azure.arm("GET", f"{path}/runs/{run_id}/actions", api, f"read the steps of the {workflow} run {run_id}", parameters={"$top": 250})
         for step in found.get("value", []):
             properties = step.get("properties") or {}
             if step["name"].startswith(prefix) and properties.get("status") == "Succeeded":
@@ -661,10 +727,8 @@ class Sentinel:
 
     def trigger_body(self, workflow, run_id):
         """What called a run: the body its trigger was given."""
-        found = self.azure.arm(
-            "GET", f"{self.workflows_path}/{self.estate.logic_prefix}{workflow}/runs/{run_id}", LOGIC_API,
-            f"read the {workflow} run {run_id}",
-        )
+        path, api = self.management(workflow)
+        found = self.azure.arm("GET", f"{path}/runs/{run_id}", api, f"read the {workflow} run {run_id}")
         link = (((found.get("properties") or {}).get("trigger") or {}).get("outputsLink") or {}).get("uri")
         if not link:
             raise Failed(f"The {workflow} run {run_id} kept no record of what called it.")

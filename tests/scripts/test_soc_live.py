@@ -76,7 +76,7 @@ class FakeAzure:
         self.comments.append({"createdTimeUtc": time, "message": message})
         self.touch()
 
-    def arm_list(self, path, api_version, what, parameters=None):
+    def arm_list(self, path, api_version, what, parameters=None, passed_on=False):
         """A list read to its last page. The runs of a correlation id are read this way, and nothing
         else is here: Azure cuts a Logic App's runs into pages before it applies the filter, so the
         first page alone can miss a run."""
@@ -127,6 +127,38 @@ class FakeAzure:
         assert workspace_guid == WORKSPACE_GUID
         self.queries.append((kql, timespan))
         return self.rows
+
+
+class FakeStandardAzure(FakeAzure):
+    """The same estate on the enterprise tier: no Consumption Logic App, and one Logic App Standard
+    app for each workflow. Every call it is sent is kept, to see where each went."""
+
+    def __init__(self, *arguments, **options):
+        super().__init__(*arguments, **options)
+        self.calls = []
+        self.passed_on = []
+
+    def tenant_id(self):
+        return "11111111-1111-1111-1111-111111111111"
+
+    def arm_list(self, path, api_version, what, parameters=None, passed_on=False):
+        self.passed_on.append(passed_on)
+        return super().arm_list(path, api_version, what, parameters=parameters)
+
+    def arm(self, method, path, api_version, what, body=None, parameters=None):
+        self.calls.append((method, path, api_version, body))
+        if method == "GET" and path.endswith("/providers/Microsoft.Logic/workflows"):
+            return {"value": []}
+        if method == "GET" and path.endswith("/providers/Microsoft.Web/sites"):
+            # Another app in the resource group is not one of the SOAR's.
+            return {"value": [{"name": PREFIX + name} for name in WORKFLOWS] + [{"name": "func-someone-elses"}]}
+        if method == "GET" and path.endswith("/triggers"):
+            return {"value": [{"name": "Recurrence"}]}
+        if method == "POST" and (path.endswith("/run") or path.endswith("/runPlaybook")):
+            return {}
+        if method == "POST" and path.endswith("/listCallbackUrl"):
+            return {"value": "https://made-up.example/trigger"}
+        return super().arm(method, path, api_version, what, body=body, parameters=parameters)
 
 
 def incident(number=7, status="New", **properties):
@@ -551,6 +583,141 @@ TEST_ALERT = {
 }
 RAISED = {"ticketSystem": "servicenow", "ticketId": "dee0", "ticketNumber": "SIR0010010", "ticketUrl": "https://example.service-now.com/x", "state": "open", "created": True}
 FRESH = {"ticketSystem": "servicenow", "ticketId": "dee1", "ticketNumber": "SIR0010011", "ticketUrl": "https://example.service-now.com/y", "state": "open", "created": True}
+
+
+APP = f"/subscriptions/{SUBSCRIPTION}/resourceGroups/rg-ldo-uks-dev-002/providers/Microsoft.Web/sites/{PREFIX}"
+MANAGEMENT = "hostruntime/runtime/webhooks/workflow/api/management/workflows"
+
+
+class StandardTests(unittest.TestCase):
+    """The enterprise tier: each Logic App is the one workflow of a Logic App Standard app."""
+
+    def sentinel(self, fake):
+        # The names come from brand.toml, as they do when the script runs, so these tests hold for
+        # an estate that has been renamed.
+        return soc_live.Sentinel(fake, soc_live.Estate("dev", soc_live.read_brand()))
+
+    def test_the_apps_are_found_when_there_is_no_consumption_logic_app(self):
+        sentinel = self.sentinel(FakeStandardAzure())
+        self.assertTrue(sentinel.is_standard())
+        self.assertEqual(sentinel.workflows_by_name(), sorted(WORKFLOWS))
+
+    def test_consumption_logic_apps_are_still_found_first(self):
+        fake = FakeAzure()
+        sentinel = self.sentinel(fake)
+        self.assertFalse(sentinel.is_standard())
+        self.assertEqual(sentinel.playbook_id("dispatcher"), f"{sentinel.workflows_path}/{PREFIX}dispatcher")
+        self.assertEqual(sentinel.management("sweep"), (f"{sentinel.workflows_path}/{PREFIX}sweep", soc_live.LOGIC_API))
+
+    def test_an_empty_resource_group_is_said_so(self):
+        class Empty(FakeStandardAzure):
+            def arm(self, method, path, api_version, what, body=None, parameters=None):
+                if method == "GET" and path.endswith("/providers/Microsoft.Web/sites"):
+                    return {"value": []}
+                return super().arm(method, path, api_version, what, body=body, parameters=parameters)
+
+        with self.assertRaisesRegex(soc_live.Failed, "is the SOAR applied"):
+            self.sentinel(Empty()).workflows()
+
+    def test_runs_are_read_from_the_workflow_inside_each_app(self):
+        fake = FakeStandardAzure()
+        fake.runs = {"dispatcher": [run("d1", "Succeeded")], "sync": [run("s1", "Failed", error="It broke")]}
+        found = self.sentinel(fake).runs("55555555-5555-5555-5555-555555555555")
+        self.assertEqual([(one["workflow"], one["id"], one["status"], one["error"]) for one in found], [("dispatcher", "d1", "Succeeded", ""), ("sync", "s1", "Failed", "It broke")])
+        read = sorted(path for method, path, api, _ in fake.calls if path.endswith("/runs"))
+        self.assertEqual(read, sorted(f"{APP}{name}/{MANAGEMENT}/{PREFIX}{name}/runs" for name in WORKFLOWS))
+        self.assertEqual({api for method, path, api, _ in fake.calls if path.endswith("/runs")}, {soc_live.WEB_API})
+        # Each read says its next page may be at the app's own address.
+        self.assertEqual(fake.passed_on, [True] * len(WORKFLOWS))
+
+    def test_sentinel_is_asked_to_run_the_dispatcher_by_its_app_and_workflow(self):
+        fake = FakeStandardAzure(incident=incident())
+        self.sentinel(fake).run_dispatcher(fake.incident)
+        method, path, api, body = fake.calls[-1]
+        self.assertTrue(path.endswith("/runPlaybook"))
+        self.assertEqual(body["logicAppsResourceId"], f"{APP}dispatcher/workflows/{PREFIX}dispatcher")
+
+    def test_a_timer_is_started_through_the_workflow_inside_its_app(self):
+        fake = FakeStandardAzure()
+        self.sentinel(fake).run_now("sweep")
+        method, path, api, _ = fake.calls[-1]
+        self.assertEqual((method, path, api), ("POST", f"{APP}sweep/{MANAGEMENT}/{PREFIX}sweep/triggers/Recurrence/run", soc_live.WEB_API))
+
+    def test_the_sweeps_grace_is_the_stacks_default(self):
+        fake = FakeStandardAzure()
+        self.assertEqual(self.sentinel(fake).sweep_grace_minutes(), soc_live.SWEEP_GRACE_MINUTES)
+        self.assertFalse([path for method, path, api, _ in fake.calls if path.endswith(f"{PREFIX}sweep")])
+
+    def test_the_alert_test_says_it_does_not_run_here_yet(self):
+        code, out, err = main(FakeStandardAzure(), "alert")
+        self.assertEqual(code, 1, out)
+        self.assertIn("The alert test does not run on the enterprise tier yet", err)
+
+    def test_a_ticket_opened_closed_and_recorded_passes(self):
+        def raised(fake):
+            fake.runs = {"dispatcher": [run("d1", "Running")]}
+
+        def opened(fake):
+            fake.runs = {
+                "dispatcher": [run("d1", "Succeeded")],
+                "responder-default": [run("r1", "Succeeded")],
+                "ticket-servicenow": [run("t1", "Succeeded")],
+            }
+            fake.comment(TICKET.format(name=fake.incident["name"]))
+
+        def closing(fake):
+            fake.runs["dispatcher"].append(run("d2", "Succeeded"))
+            fake.runs["sync"] = [run("s1", "Running")]
+
+        def closed(fake):
+            fake.runs["sync"] = [run("s1", "Succeeded")]
+            fake.runs["ticket-servicenow"].append(run("t2", "Succeeded"))
+
+        def recorded(fake):
+            fake.rows = [{"Stage": stage, "Detail": ""} for stage in ("received", "claimed", "dispatched", "opened", "received", "dispatched", "closed")]
+
+        fake = FakeStandardAzure(story=[raised, opened, closing, closed, recorded])
+        code, out, err = main(fake, "e2e")
+        self.assertEqual(code, 0, err)
+        self.assertIn("PASS: incident 7 opened its ticket and closed it, and both are recorded.", out)
+
+
+class NextPageTests(unittest.TestCase):
+    """A list read a page at a time, where the next page's address is not Azure Resource Manager's."""
+
+    def azure(self, pages):
+        azure = soc_live.Azure(run=None, opener=None)
+        asked = []
+
+        def call(method, url, resource, body, what, read=None):
+            asked.append(url)
+            return pages.pop(0)
+
+        azure.call = call
+        return azure, asked
+
+    def test_a_token_is_never_sent_to_another_address(self):
+        azure, asked = self.azure([{"value": [1], "nextLink": "https://elsewhere.example/runs?$skiptoken=abc"}])
+        with self.assertRaisesRegex(soc_live.Failed, "another address"):
+            azure.arm_list("/x/runs", "2024-04-01", "list the runs")
+        self.assertEqual(len(asked), 1)
+
+    def test_an_apps_own_next_page_is_asked_for_through_azure_resource_manager(self):
+        azure, asked = self.azure([
+            {"value": [1], "nextLink": "https://app.example/runtime/webhooks/workflow/api/management/workflows/w/runs?api-version=2018-11-01&code=made-up&$skiptoken=abc"},
+            {"value": [2]},
+        ])
+        self.assertEqual(azure.arm_list("/x/runs", "2024-04-01", "list the runs", parameters={"$top": 250}, passed_on=True), [1, 2])
+        self.assertTrue(all(url.startswith("https://management.azure.com/x/runs?") for url in asked), asked)
+        self.assertIn("$skiptoken=abc", asked[1])
+        self.assertIn("api-version=2024-04-01", asked[1])
+        self.assertNotIn("made-up", asked[1])
+
+    def test_a_next_page_that_comes_round_again_ends_the_read(self):
+        link = "https://app.example/runs?$skiptoken=abc"
+        azure, asked = self.azure([{"value": [1], "nextLink": link}, {"value": [2], "nextLink": link}])
+        with self.assertRaisesRegex(soc_live.Failed, "same next page twice"):
+            azure.arm_list("/x/runs", "2024-04-01", "list the runs", passed_on=True)
 
 
 class FakeAlertAzure(FakeAzure):

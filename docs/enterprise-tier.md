@@ -178,6 +178,11 @@ All other outbound traffic is denied. A rule applies to the whole ASE subnet, no
 - New on this tier are the access restriction logs, which show the callers the dispatcher and intake
   allowed or denied (`AppServiceIPSecAuditLogs`), and the apps' platform logs.
 
+The test recipes find the SOAR on either tier. `just e2e`, `just suite`, the rehearsals and
+`just incident-trace` read each app's runs through Azure Resource Manager. `just alert-e2e` and
+`just payload-save` do not run on this tier yet: both read what a run was sent, which a Standard app
+serves from its own address, inside the network.
+
 ## Stack layout
 
 | Part | What it does |
@@ -224,7 +229,7 @@ The live test starts from an empty environment and runs in one sitting:
 2. Run `servicenow-setup`.
 3. Run the end-to-end test: an incident raises a SIR, status and severity changes reach it, and
    closing the incident closes the SIR.
-4. Run the watch test, then the alert test through intake.
+4. Run the watch test. The alert test through intake waits for the observability work above.
 5. Check that the access restriction log shows only `AzureSentinel` and `ActionGroup` were allowed
    in.
 6. Check what the offline tests cannot:

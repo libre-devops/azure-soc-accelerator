@@ -124,7 +124,7 @@ class FakeSoar(FakeAzure):
             raise soc_live.Failed("az ad signed-in-user failed: this is a service principal.")
         return dict(PERSON)
 
-    def arm_list(self, path, api_version, what, parameters=None):
+    def arm_list(self, path, api_version, what, parameters=None, passed_on=False):
         if path.endswith("/runs"):
             return super().arm_list(path, api_version, what, parameters)
         return copy.deepcopy(self.rules) if path.endswith("/alertRules") else []

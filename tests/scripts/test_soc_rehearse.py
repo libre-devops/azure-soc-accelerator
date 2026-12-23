@@ -93,7 +93,7 @@ class FakeRehearsalAzure(FakeAzure):
         self.refuse_off = False
         self.listed = []
 
-    def arm_list(self, path, api_version, what, parameters=None):
+    def arm_list(self, path, api_version, what, parameters=None, passed_on=False):
         if path.endswith("/runs"):
             return super().arm_list(path, api_version, what, parameters)
         self.listed.append((path, parameters))
@@ -214,7 +214,7 @@ class FakeTakenOverAzure(FakeRehearsalAzure):
             self.aside = (self.incident, self.runs, self.comments)
             self.incident, self.runs, self.comments = current
 
-    def arm_list(self, path, api_version, what, parameters=None):
+    def arm_list(self, path, api_version, what, parameters=None, passed_on=False):
         found = super().arm_list(path, api_version, what, parameters)
         if self.aside and path.endswith("/incidents"):
             with self.first():
