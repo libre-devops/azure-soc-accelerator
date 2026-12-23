@@ -115,11 +115,19 @@ module "hosting" {
   log_analytics_workspace_id = local.upstream.workspace_id
   diagnostic_log_categories  = var.diagnostic_log_categories
 
+  # Every app's telemetry, in one Application Insights component on the same workspace.
+  application_insights_name              = local.appi_name
+  application_insights_daily_data_cap_gb = var.application_insights_daily_data_cap_gb
+
+  # With the private link scope the component takes telemetry only through the scope.
+  application_insights_internet_ingestion_enabled = !var.monitor_private_link
+
   # An app's first start reads its host storage, and a workflow's first run reads the ledger, so the
   # apps wait for the zones to be linked, the subnets to have their rules and the ledger's endpoint.
   dependency_ids = concat(
     values(module.private_dns_zones.vnet_link_ids),
     values(module.ledger_private_endpoint.ids),
+    flatten([for endpoint in module.monitor_private_endpoint : values(endpoint.ids)]),
     [module.nsg_ase.id, module.nsg_pep.id],
   )
 }

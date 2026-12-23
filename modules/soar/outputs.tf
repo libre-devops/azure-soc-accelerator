@@ -42,6 +42,9 @@ output "standard_apps" {
       identity = contains(values(local.names.tickets), name) ? {
         type         = "UserAssigned"
         identity_ids = [for system, ticket in local.names.tickets : module.ticket_identity.ids[local.ticket_identity_names[system]] if ticket == name]
+        # What the app's telemetry is sent as: it has no identity of its own to send it with.
+        client_id    = one([for system, ticket in local.names.tickets : module.ticket_identity.client_ids[local.ticket_identity_names[system]] if ticket == name])
+        principal_id = one([for system, ticket in local.names.tickets : module.ticket_identity.principal_ids[local.ticket_identity_names[system]] if ticket == name])
       } : null
       # Microsoft Sentinel calls the dispatcher and an Azure Monitor action group calls intake, each
       # from its own service tag. Nothing outside the network calls any other app.

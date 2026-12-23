@@ -10,7 +10,8 @@ on where they run: the ticket identity, the role assignments and the automation 
 returns their ids and identities, which `modules/soar` takes back in its `standard` input.
 [docs/enterprise-tier.md](../../docs/enterprise-tier.md) has the design.
 
-The module has been planned with mocked providers. It has not been applied in Azure yet.
+The module's tests are plans with mocked providers. It has been applied in Azure with the ASE stack
+([live test results](../../docs/enterprise-tier.md#live-test-results)).
 
 ## Usage
 
@@ -71,8 +72,9 @@ Counts are for the seven default responders, which make fourteen apps.
 | API connection | 1 | `azuresentinel`, in the form Standard uses (V2), with an access policy for the dispatcher's identity. |
 | App Service authentication settings | 10 | One for each app another app calls. With `app_call_authentication = "entra_id"` it accepts a Microsoft Entra ID token from the apps that call this one and from no other identity. With `signed_url` it is written switched off. |
 | Custom role | 1 | With `signed_url` only. Reads a workflow trigger's callback URL, and nothing else. |
-| Role assignments | 20 | With `signed_url`, the custom role for each caller on each app it calls (19). Storage Blob Data Contributor on the package account for whatever runs Terraform (1). |
+| Role assignments | 34 | With `signed_url`, the custom role for each caller on each app it calls (19). Storage Blob Data Contributor on the package account for whatever runs Terraform (1). Monitoring Metrics Publisher on the Application Insights component for each app's own identity (13) and for the ticket identity (1). |
 | Diagnostic settings | 14 | Each app's logs to the workspace. |
+| Application Insights component | 1 | Every app's telemetry, kept in the workspace. It takes no instrumentation key: an app sends its telemetry signed in as its identity. |
 | Workflow deployments | 14 | Each app's `workflow.json`, `parameters.json` and, for the dispatcher, `connections.json`. |
 
 ## Inbound access
@@ -118,6 +120,7 @@ Required inputs:
 | `resource_group_id`, `resource_group_name` | The SOAR resource group that `modules/soar` creates: its id, and its name, which the custom role carries in its own name. |
 | `location` | The region of the ASE. |
 | `apps` | The apps to build: the `standard_apps` output of `modules/soar`. |
+| `application_insights_name` | Name of the Application Insights component every app sends its telemetry to. |
 | `app_service_environment_id` | Resource id of the ASE. |
 | `app_host_suffix` | What follows an app's name in its host name. For an External ASE it is `<ASE name>.p.azurewebsites.net`. |
 | `plan_name` | Name of the App Service plan. |
@@ -133,6 +136,8 @@ Optional inputs:
 | --- | --- | --- |
 | `app_call_authentication` | `signed_url` | How an app another app calls knows its caller: `signed_url` (a role to read its callback URL) or `entra_id` (a Microsoft Entra ID token, checked by App Service authentication). It must be the choice `modules/soar` was given in `app_calls`. With `entra_id` an app can have at most 13 callers. |
 | `app_call_audience` | none | `api://<application id>` of the app registration that stands for calls between the apps. Required with `entra_id`. |
+| `application_insights_daily_data_cap_gb` | none | The most the Application Insights component takes in a day, in GB. With none, only the workspace's daily cap applies. |
+| `application_insights_internet_ingestion_enabled` | `true` | Whether the component takes telemetry from public networks. `false` only when it is linked to an Azure Monitor private link scope the apps reach through a private endpoint. |
 | `microsoft_entra_authority` | `https://login.microsoftonline.com` | What the issuer a called app accepts tokens from is built from. Change it only for a national cloud. |
 | `plan_sku_name` | `I1v2` | Size of the plan. `I1mv2` has twice the memory. |
 | `package_allowed_ip_addresses` | `[]` | Public addresses allowed to upload to the package account. Empty turns its public network access off. |
@@ -161,6 +166,8 @@ it belongs to. The package account is the prefix plus `pkg`.
 | `logic_app_ids`, `identity_principal_ids`, `deployment_ids` | Each app's resource id, its own identity's object id and its workflow deployment's id, keyed by the app's name. `modules/soar` takes these in `standard`. |
 | `app_call_authentication` | How an app another app calls knows its caller. |
 | `app_callers` | For each called app, the apps that call it. |
+| `app_telemetry_identities` | What each app sends its telemetry as: `SystemAssigned` for its own identity, `UserAssigned` for the identity it signs in as. |
+| `application_insights_id` | Resource id of the Application Insights component. |
 | `callback_readers` | For each caller, the apps it calls. |
 | `callback_role_definition_id` | The custom role. Null with `entra_id`. |
 | `callee_private_ip_addresses` | The private address of each called app. |
@@ -177,9 +184,10 @@ All come from the Terraform Registry, under `libre-devops`:
 | --- | --- | --- |
 | `logic-app-standard/azapi` | `~> 5.1` | The plan, the apps, their host storage and their authentication settings |
 | `logic-app-standard-workflows/azapi` | `~> 5.4` | Each app's workflow |
+| `application-insights/azurerm` | `~> 5.1` | The Application Insights component |
 | `storage-account/azurerm` | `~> 5.4` | The package account |
 | `private-endpoint/azurerm` | `~> 5.1` | The private endpoints |
 | `private-dns-zone/azurerm`, `private-dns-records/azurerm` | `~> 5.2`, `~> 5.0` | Each called app's zone and record |
 | `api-connection/azapi` | `~> 5.1` | The dispatcher's connection |
-| `role-assignment/azurerm` | `~> 5.1` | The custom role and its assignments |
+| `role-assignment/azurerm` | `~> 5.1` | The custom role and its assignments, the package account's role, and the ticket identity's role on the Application Insights component |
 | `diagnostic-settings/azurerm` | `~> 5.1` | The apps' logs |

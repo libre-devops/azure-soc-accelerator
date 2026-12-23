@@ -102,6 +102,62 @@ locals {
 # The plan and the apps. An app on an Isolated v2 plan reaches its host storage as an identity the
 # module creates for it, with no account key, and each app gets an account of its own, closed to
 # the public network.
+# How each app sends its telemetry. An app with its own identity is given the role to send it, and
+# module.apps then writes the setting that says to sign in. An app that signs in as another identity
+# names that identity in the setting, which is written here.
+locals {
+  app_telemetry = {
+    for name, app in var.apps : name => {
+      own_identity = app.identity == null
+      app_settings = app.identity == null ? {} : {
+        APPLICATIONINSIGHTS_AUTHENTICATION_STRING = "Authorization=AAD;ClientId=${app.identity.client_id}"
+      }
+    }
+  }
+}
+
+# One Application Insights component for every app, kept in the Log Analytics workspace. It takes
+# no instrumentation key (the module's default), so an app sends its telemetry signed in with
+# Microsoft Entra ID, and what sends it needs the role Monitoring Metrics Publisher on the component.
+# module.apps gives that role to each app's own identity, and module.telemetry_senders to the
+# identity of an app that signs in as another.
+module "application_insights" {
+  source  = "libre-devops/application-insights/azurerm"
+  version = "~> 5.1"
+
+  resource_group_id = var.resource_group_id
+  location          = var.location
+  tags              = var.tags
+
+  workspace_id = var.log_analytics_workspace_id
+
+  application_insights = {
+    (var.application_insights_name) = {
+      daily_data_cap_in_gb       = var.application_insights_daily_data_cap_gb
+      internet_ingestion_enabled = var.application_insights_internet_ingestion_enabled
+      tags                       = { "hidden-title" = "Telemetry of the SOAR's Logic App Standard apps" }
+    }
+  }
+}
+
+# An app that signs in as another identity has no identity of its own for module.apps to give the
+# role to, so that identity is given it here. It exists before the app does. The role is named and
+# not given by id: an id written without its subscription is stored with it, and the assignment
+# would then be replaced at every apply.
+module "telemetry_senders" {
+  source  = "libre-devops/role-assignment/azurerm"
+  version = "~> 5.1"
+
+  role_assignments = {
+    for name, app in var.apps : "${name}_sends_telemetry" => {
+      scope          = module.application_insights.ids[var.application_insights_name]
+      principal_ids  = [app.identity.principal_id]
+      role_names     = ["Monitoring Metrics Publisher"]
+      principal_type = "ServicePrincipal"
+    } if app.identity != null
+  }
+}
+
 module "apps" {
   source  = "libre-devops/logic-app-standard/azapi"
   version = "~> 5.1"
@@ -126,7 +182,13 @@ module "apps" {
 
       # Unset, the app has its own (system-assigned) identity. A ticket Logic App signs in as the
       # ticket identity and has none of its own.
-      identity = app.identity
+      identity = app.identity == null ? null : { type = app.identity.type, identity_ids = app.identity.identity_ids }
+
+      # Telemetry goes to the one Application Insights component, signed in with Microsoft Entra ID.
+      app_insights_connection_string       = module.application_insights.connection_strings[var.application_insights_name]
+      app_insights_id                      = module.application_insights.ids[var.application_insights_name]
+      grant_app_insights_metrics_publisher = local.app_telemetry[name].own_identity
+      app_settings                         = local.app_telemetry[name].app_settings
 
       # The public address stays on, behind a firewall that turns away everything it does not
       # name. This is the form the App Service Environment was proven with: Azure Resource Manager

@@ -44,6 +44,30 @@ variable "app_settle_wait" {
   nullable    = false
 }
 
+variable "application_insights_daily_data_cap_gb" {
+  description = "The most the Application Insights component takes in a day, in GB. Null sets no cap of its own: the component's data is kept in the Log Analytics workspace, and the workspace's daily cap applies to it."
+  type        = number
+  default     = null
+
+  validation {
+    condition     = var.application_insights_daily_data_cap_gb == null || try(var.application_insights_daily_data_cap_gb > 0, false)
+    error_message = "application_insights_daily_data_cap_gb must be more than 0, or null for no cap."
+  }
+}
+
+variable "application_insights_internet_ingestion_enabled" {
+  description = "Whether the Application Insights component takes telemetry from public networks. Set false only when the component is linked to an Azure Monitor private link scope that the apps reach through a private endpoint: it then takes telemetry through the scope and nowhere else."
+  type        = bool
+  default     = true
+  nullable    = false
+}
+
+variable "application_insights_name" {
+  description = "The name of the Application Insights component every app sends its telemetry to, such as appi-ldo-uks-dev-001. It is created in the apps' resource group, on the Log Analytics workspace."
+  type        = string
+  nullable    = false
+}
+
 variable "apps" {
   description = <<-EOT
     The apps to build, keyed by name: the output standard_apps of modules/soar, passed as it is.
@@ -53,6 +77,8 @@ variable "apps" {
       callees              The apps it calls. It is given the role to read each one's callback URL.
       identity             The identity setting of an app that signs in as something other than
                            itself, as a ticket Logic App does. Null gives the app its own identity.
+                           client_id and principal_id are that identity's: the app sends its
+                           telemetry as it, having no identity of its own.
       title                What the app is for, shown in the portal as its hidden-title tag.
       inbound_service_tag  The service tag its caller comes from, for an app that is called from
                            outside the network. Null lets no service tag in.
@@ -69,6 +95,8 @@ variable "apps" {
     identity = optional(object({
       type         = string
       identity_ids = optional(list(string))
+      client_id    = optional(string)
+      principal_id = optional(string)
     }))
     inbound_service_tag  = optional(string)
     inbound_ip_addresses = optional(list(string), [])
@@ -78,6 +106,11 @@ variable "apps" {
   validation {
     condition     = alltrue(flatten([for app in values(var.apps) : [for callee in app.callees : contains(keys(var.apps), callee)]]))
     error_message = "Every app named in an app's callees must itself be in apps."
+  }
+
+  validation {
+    condition     = alltrue([for app in values(var.apps) : app.identity == null || try(app.identity.client_id != null && app.identity.principal_id != null, false)])
+    error_message = "An app that is given an identity must be given that identity's client_id and principal_id as well: it sends its telemetry as that identity."
   }
 
   validation {

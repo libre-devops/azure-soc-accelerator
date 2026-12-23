@@ -13,6 +13,16 @@ output "app_service_environment_id" {
   value       = module.app_service_environment.ids[local.ase_name]
 }
 
+output "app_telemetry_identities" {
+  description = "What each app sends its telemetry to Application Insights as, keyed by app: SystemAssigned for its own identity, UserAssigned for the identity it signs in as."
+  value       = module.hosting.app_telemetry_identities
+}
+
+output "application_insights_id" {
+  description = "The resource id of the Application Insights component every app sends its telemetry to."
+  value       = module.hosting.application_insights_id
+}
+
 output "automation_rule_ids" {
   description = "Resource ids of the automation rules that send incidents to the dispatcher, keyed by rule label."
   value       = module.soar.automation_rule_ids
@@ -36,6 +46,11 @@ output "default_hostnames" {
 output "dispatcher_playbook_id" {
   description = "The id Microsoft Sentinel runs the dispatcher by: the app's id, then /workflows/ and the workflow's name."
   value       = module.soar.dispatcher_playbook_id
+}
+
+output "monitor_private_link_scope_id" {
+  description = "The resource id of the Azure Monitor private link scope. Null unless monitor_private_link is true."
+  value       = var.monitor_private_link ? module.monitor_private_link_scope[0].private_link_scope_ids[local.ampls_name] : null
 }
 
 output "network_resource_group_name" {

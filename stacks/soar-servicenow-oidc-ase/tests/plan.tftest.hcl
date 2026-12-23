@@ -108,6 +108,7 @@ override_data {
 override_data {
   target = data.azurerm_monitor_data_collection_endpoint.soc
   values = {
+    id                      = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-001/providers/Microsoft.Insights/dataCollectionEndpoints/dce-ldo-uks-default-001"
     logs_ingestion_endpoint = "https://dce-ldo-uks-default-001-abcd.uksouth-1.ingest.monitor.azure.com"
   }
 }
@@ -215,6 +216,82 @@ run "plans_from_nothing" {
   assert {
     condition     = output.dispatcher_playbook_id != null
     error_message = "The automation rules name the dispatcher by its app and its workflow."
+  }
+
+  assert {
+    condition = (
+      length(output.app_telemetry_identities) == 14
+      && length([for name, sender in output.app_telemetry_identities : name if sender == "SystemAssigned"]) == 13
+      && output.app_telemetry_identities["logic-ldo-uks-default-ticket-servicenow"] != "SystemAssigned"
+    )
+    error_message = "Every app is linked to the one Application Insights component: thirteen send their telemetry as themselves, and the ticket Logic App as the ticket identity."
+  }
+
+  assert {
+    condition = (
+      length(local.monitor_private_dns_zones) == 0
+      && length([for zone in keys(module.private_dns_zones.private_dns_zone_ids) : zone if !endswith(zone, ".core.windows.net")]) == 0
+      && contains(keys(local.azure_monitor_outbound_rules), "AllowAzureMonitorOutbound")
+      && length(module.monitor_private_link_scope) == 0
+      && length(module.monitor_private_endpoint) == 0
+      && output.monitor_private_link_scope_id == null
+    )
+    error_message = "Unless it is asked for there is no Azure Monitor private link scope, no endpoint for one and none of its DNS zones, which would answer for every Azure Monitor resource. The apps reach Azure Monitor through the outbound rule for its service tag."
+  }
+}
+
+run "with_the_azure_monitor_private_link_scope_nothing_leaves_for_azure_monitors_public_addresses" {
+  command = plan
+
+  variables {
+    monitor_private_link = true
+  }
+
+  # The scope checks that what it is given is the id of a workspace, a data collection endpoint or
+  # an Application Insights component, and a mocked component's id is a random word. So the
+  # component stands in here, with the two outputs the hosting module reads.
+  override_module {
+    target = module.hosting.module.application_insights
+    outputs = {
+      ids                = { "appi-ldo-uks-default-001" = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Insights/components/appi-ldo-uks-default-001" }
+      connection_strings = { "appi-ldo-uks-default-001" = "InstrumentationKey=00000000-0000-0000-0000-000000000000;IngestionEndpoint=https://uksouth-1.in.applicationinsights.azure.com/" }
+    }
+  }
+
+  # The private endpoint module checks, after a plan, that its endpoint found its DNS zones, which a
+  # mocked plan cannot know. So it stands in here as well, with the one output the stack reads.
+  override_module {
+    target = module.monitor_private_endpoint[0]
+    outputs = {
+      ids = { "azure-monitor" = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-003/providers/Microsoft.Network/privateEndpoints/pep-azure-monitor" }
+    }
+  }
+
+  assert {
+    condition = toset(keys(module.private_dns_zones.private_dns_zone_ids)) == toset([
+      "privatelink.agentsvc.azure-automation.net",
+      "privatelink.blob.core.windows.net",
+      "privatelink.monitor.azure.com",
+      "privatelink.ods.opinsights.azure.com",
+      "privatelink.oms.opinsights.azure.com",
+      "privatelink.queue.core.windows.net",
+      "privatelink.table.core.windows.net",
+    ])
+    error_message = "With the scope the network has the four Azure Monitor zones as well as the three storage zones."
+  }
+
+  assert {
+    condition     = length(local.azure_monitor_outbound_rules) == 0
+    error_message = "With the scope there is no outbound rule to Azure Monitor's public addresses: that traffic goes to the scope's private endpoint."
+  }
+
+  assert {
+    condition = (
+      keys(module.monitor_private_link_scope[0].private_link_scope_ids) == ["ampls-ldo-uks-default-001"]
+      && toset(keys(module.monitor_private_link_scope[0].scoped_service_ids)) == toset(["appi-ldo-uks-default-001", "dce-ldo-uks-default-001", "log-ldo-uks-default-001"])
+      && keys(module.monitor_private_endpoint[0].ids) == ["azure-monitor"]
+    )
+    error_message = "The scope has one private endpoint and holds the three things the apps reach in Azure Monitor: the workspace, the data collection endpoint and the Application Insights component."
   }
 }
 

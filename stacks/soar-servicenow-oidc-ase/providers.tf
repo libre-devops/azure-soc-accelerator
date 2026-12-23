@@ -1,16 +1,25 @@
 # Signs in from the environment: ARM_CLIENT_ID, ARM_TENANT_ID, ARM_SUBSCRIPTION_ID and ARM_USE_OIDC
 # in the deploy workflow, or your Azure CLI session on your own machine.
 provider "azurerm" {
-  features {}
+  features {
+    # Azure adds an alert rule (Failure Anomalies) and an action group (Application Insights Smart
+    # Detection) beside every Application Insights component. Neither is in this state, so without
+    # this the resource group delete fails the contains-resources check and the stack is not
+    # destroyable in one run.
+    resource_group {
+      prevent_deletion_if_contains_resources = false
+    }
+  }
 
   # The workflows are uploaded to a storage account that has shared keys off, so every storage
   # call signs in with Microsoft Entra ID.
   storage_use_azuread = true
 
   # azurerm 5 registers no resource providers by default, so name the ones this stack needs: the
-  # network, the App Service Environment and the apps, their storage, the connection to Microsoft
-  # Sentinel, the ticket identity and the automation rules.
+  # network, the App Service Environment and the apps, their storage and telemetry, the connection
+  # to Microsoft Sentinel, the ticket identity and the automation rules.
   resource_providers_to_register = [
+    "Microsoft.Insights",
     "Microsoft.ManagedIdentity",
     "Microsoft.Network",
     "Microsoft.SecurityInsights",

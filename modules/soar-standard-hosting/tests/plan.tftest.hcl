@@ -69,9 +69,13 @@ variables {
       identity = {
         type         = "UserAssigned"
         identity_ids = ["/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-ldo-uks-default-001"]
+        client_id    = "77777777-7777-7777-7777-777777777777"
+        principal_id = "88888888-8888-8888-8888-888888888888"
       }
     }
   }
+
+  application_insights_name = "appi-ldo-uks-default-001"
 
   app_service_environment_id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-003/providers/Microsoft.Web/hostingEnvironments/ase-ldo-uks-default-001"
   app_host_suffix            = "ase-ldo-uks-default-001.p.azurewebsites.net"
@@ -145,6 +149,48 @@ run "plans_from_nothing" {
     )
     error_message = "With a signed callback URL a called app's App Service authentication is written switched off, and an app nothing calls has none."
   }
+
+  assert {
+    condition = (
+      keys(module.application_insights.ids) == ["appi-ldo-uks-default-001"]
+      && local.app_telemetry["logic-ldo-uks-default-caller"].own_identity
+      && length(local.app_telemetry["logic-ldo-uks-default-caller"].app_settings) == 0
+    )
+    error_message = "There is one Application Insights component, and an app with its own identity is given the role to send its telemetry to it, which is what has the sign-in setting written."
+  }
+
+  assert {
+    condition = (
+      !local.app_telemetry["logic-ldo-uks-default-callee"].own_identity
+      && length(local.app_telemetry["logic-ldo-uks-default-callee"].app_settings) == 1
+      && local.app_telemetry["logic-ldo-uks-default-callee"].app_settings["APPLICATIONINSIGHTS_AUTHENTICATION_STRING"] == "Authorization=AAD;ClientId=77777777-7777-7777-7777-777777777777"
+      && output.app_telemetry_identities["logic-ldo-uks-default-caller"] == "SystemAssigned"
+      && output.app_telemetry_identities["logic-ldo-uks-default-callee"] == "UserAssigned"
+    )
+    error_message = "An app that signs in as another identity sends its telemetry as that identity, named by its client id in the app's setting."
+  }
+}
+
+run "an_app_given_an_identity_needs_its_ids_for_telemetry" {
+  command = plan
+
+  variables {
+    apps = {
+      "logic-ldo-uks-default-ticket" = {
+        workflow_json   = "{\"definition\":{},\"kind\":\"Stateful\"}"
+        parameters_json = "{}"
+        connections     = []
+        callees         = []
+        title           = "Signs in as another identity, whose ids are not given"
+        identity = {
+          type         = "UserAssigned"
+          identity_ids = ["/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-ldo-uks-default-001"]
+        }
+      }
+    }
+  }
+
+  expect_failures = [var.apps]
 }
 
 run "with_a_microsoft_entra_id_token_a_called_app_lets_in_only_its_callers" {

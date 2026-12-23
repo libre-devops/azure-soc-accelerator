@@ -37,6 +37,12 @@ variable "app_call_authentication" {
   }
 }
 
+variable "application_insights_daily_data_cap_gb" {
+  description = "The most the apps' Application Insights component takes in a day, in GB. Null sets no cap of its own: its data is kept in the Sentinel workspace, and the workspace's daily cap applies to it."
+  type        = number
+  default     = null
+}
+
 variable "ase_subnet_prefix" {
   description = "Address prefix of the App Service Environment's subnet. Microsoft recommends a /24."
   type        = string
@@ -148,6 +154,12 @@ variable "logs_ingestion_api_version" {
   description = "API version of the Logs Ingestion API the Logic Apps post incident rows with."
   type        = string
   default     = "2023-01-01"
+}
+
+variable "monitor_private_link" {
+  description = "Build an Azure Monitor private link scope, and send incident rows, workspace queries and the apps' telemetry through its private endpoint, with no outbound rule to Azure Monitor's public addresses. false builds none: the apps reach Azure Monitor's public endpoints signed in with Microsoft Entra ID, through the outbound rule for the AzureMonitor service tag. Use true only where this network keeps its private DNS to itself: the scope's zones answer for every Azure Monitor resource. Set it before the first apply: switched on later, incident rows are refused for some minutes."
+  type        = bool
+  default     = false
 }
 
 variable "owner" {

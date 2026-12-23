@@ -24,6 +24,8 @@ locals {
   nsg_pep         = "nsg-pep-${var.short}-${var.loc}-${local.env}-001"
   ase_name        = "ase-${var.short}-${var.loc}-${local.env}-001"
   plan_name       = "asp-${var.short}-${var.loc}-${local.env}-001"
+  appi_name       = "appi-${var.short}-${var.loc}-${local.env}-001"
+  ampls_name      = "ampls-${var.short}-${var.loc}-${local.env}-001"
 
   # An External App Service Environment's domain: every app's host name is <app>.<this>.
   app_host_suffix = "${local.ase_name}.p.azurewebsites.net"
@@ -37,4 +39,29 @@ locals {
     "privatelink.queue.core.windows.net",
     "privatelink.table.core.windows.net",
   ]
+
+  # The Azure Monitor zones, with the private link scope only. Without the scope they must not
+  # exist: a zone that is there answers for every Azure Monitor resource, scope or no scope.
+  monitor_private_dns_zones = var.monitor_private_link ? [
+    "privatelink.agentsvc.azure-automation.net",
+    "privatelink.monitor.azure.com",
+    "privatelink.ods.opinsights.azure.com",
+    "privatelink.oms.opinsights.azure.com",
+  ] : []
+
+  # Without the private link scope the data collection endpoint, the workspace and Application
+  # Insights are reached on their public addresses, and this is the rule that lets the apps out to
+  # them. With the scope the same traffic goes to a private endpoint, and the rule is not made.
+  azure_monitor_outbound_rules = var.monitor_private_link ? {} : {
+    "AllowAzureMonitorOutbound" = {
+      priority                   = 250
+      direction                  = "Outbound"
+      access                     = "Allow"
+      protocol                   = "Tcp"
+      source_port_range          = "*"
+      destination_port_range     = "443"
+      source_address_prefix      = var.ase_subnet_prefix
+      destination_address_prefix = "AzureMonitor"
+    }
+  }
 }

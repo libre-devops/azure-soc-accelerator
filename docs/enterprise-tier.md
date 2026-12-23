@@ -8,7 +8,9 @@ ServiceNow and destroyed in one sitting.
 | Logic App definitions for Standard | Built. `modules/soar/workflows` takes `hosting = "standard"`. `just gate` renders them, checks them and runs the scenario tests against them |
 | Stack, network, ASE, apps, roles | Built: `stacks/soar-servicenow-oidc-ase`, with `modules/soar-standard-hosting`. Applied in Azure at the first attempt |
 | Tests in Azure | `just e2e` passed, and so did every `just suite` scenario that runs on this tier. [Live test results](#live-test-results) has the numbers and the limits found |
-| Calls between apps with a Microsoft Entra ID token | Built as a setting, `app_call_authentication = "entra_id"`. The call, the refusals and the settings were tested in Azure on three apps on an ordinary plan ([results](#a-call-with-a-microsoft-entra-id-token-in-azure)). Not run on an ASE yet, so the default is `signed_url`, the method the ASE test used |
+| Calls between apps with a Microsoft Entra ID token | Built as a setting, `app_call_authentication = "entra_id"`, and tested in Azure on an ASE: `just e2e` passed, all 25 `just suite` scenarios that run on this tier passed in one run, and a caller the called app does not name was refused ([results](#a-call-with-a-microsoft-entra-id-token-in-azure)). The default is still `signed_url` |
+| Application Insights for every app | Built: one component on the Sentinel workspace, with no instrumentation key, that each app sends its telemetry to signed in as its identity ([Observability](#observability)). Tested in Azure on an ASE: telemetry arrived from all fourteen apps |
+| Azure Monitor through a private endpoint | Built as a setting, `monitor_private_link`, which is off unless chosen ([why](#azure-monitor-no-private-link-scope-by-default)). Tested in Azure by switching it on in a running estate: telemetry, workspace queries and incident rows then went through the private endpoint, after 11 minutes in which rows were refused on and off ([results](#application-insights-and-the-azure-monitor-private-link-scope-in-azure)) |
 | Dashboard and alerts on Standard run history | Not built |
 
 The enterprise tier runs the same SOAR on Logic App Standard, in an External App Service Environment
@@ -33,6 +35,26 @@ signs in with a managed identity. It is a new, complete stack,
   Standard workflow's id in a rule's playbook action
   ([hashicorp/terraform-provider-azurerm#22381](https://github.com/hashicorp/terraform-provider-azurerm/issues/22381)).
   The azapi module accepts the same input as the azurerm one, plus Standard ids.
+
+### One app per workflow
+
+A Logic App Standard app can hold many workflows, and one app holding all fourteen would cost less.
+This tier does not do that. On Standard the identity, the inbound rules and the restart belong to
+the app, not to the workflow:
+
+| | One app per workflow (this tier) | One app holding every workflow |
+| --- | --- | --- |
+| Identity | Each workflow has its own, with only the roles it needs. Only the ticket Logic App can sign in to the ticket system | One identity holds every role, so any workflow can do what any other can |
+| Inbound access | Per app: the dispatcher allows only Microsoft Sentinel, intake only action groups, and every other app nothing from outside the network | One set of rules for every workflow |
+| Calls between workflows | Cross the network, so the called app checks who is calling ([Calls between apps](#calls-between-apps)) | Stay inside the app. Nothing checks which workflow called which |
+| A deployment or a settings change | Restarts one workflow's app | Restarts every workflow |
+| The same units as the get-started tier | Yes: the same fourteen names, definitions and tests | No |
+| Private endpoints | 54 | 5: three for the one host storage account, the package account and the ledger |
+
+The price is the last row: 49 more private endpoints, about GBP 270 a month ([Cost](#cost)). This
+tier is the least-privilege design and accepts that cost. Where cost matters more, use the
+get-started tier: its Consumption Logic Apps also have an identity each, and are billed by what they
+run.
 
 ## Unchanged from the get-started tier
 
@@ -182,10 +204,45 @@ destinations, in this order:
 | `AzureActiveDirectory` | Tokens |
 | `AzureResourceManager` | The Sentinel API, callback URLs, and requests for Sentinel to run the dispatcher |
 | `AzureConnectors` | The Sentinel connector behind the dispatcher's trigger. Every region's by default, and `connectors_service_tag` narrows it to one |
-| `AzureMonitor` | Incident rows through the data collection endpoint, and workspace queries |
+| `AzureMonitor` | Incident rows through the data collection endpoint, workspace queries and the apps' telemetry. Not made with `monitor_private_link = true` |
 | `ticket_system_address_prefixes` | ServiceNow. The stack requires it: the instance's address ranges, or `["Internet"]` for any public address (open question 2) |
 
 All other outbound traffic is denied. A rule applies to the whole ASE subnet, not to a single app.
+
+### Azure Monitor: no private link scope by default
+
+The apps write incident rows, query the workspace and send telemetry to Azure Monitor's public
+endpoints, signed in with Microsoft Entra ID, through the one outbound rule for the `AzureMonitor`
+service tag. The Application Insights component takes no instrumentation key, and only the apps'
+identities hold the roles that can write.
+
+`monitor_private_link = true` builds an Azure Monitor private link scope (AMPLS) and sends that
+traffic through its private endpoint instead:
+
+| | `monitor_private_link = false` (default) | `monitor_private_link = true` |
+| --- | --- | --- |
+| Path to Azure Monitor | The outbound rule for the `AzureMonitor` service tag | A private endpoint in the private endpoint subnet. The outbound rule is not made |
+| Private DNS zones | The three storage zones | Those, and `privatelink.monitor.azure.com`, `privatelink.oms.opinsights.azure.com`, `privatelink.ods.opinsights.azure.com` and `privatelink.agentsvc.azure-automation.net` |
+| The scope | None | `ampls-<short>-<loc>-<env>-001`, holding the Sentinel workspace, the data collection endpoint and the Application Insights component. Ingestion is Private Only, queries are Open |
+| Application Insights | Takes telemetry from public networks | Takes telemetry through the scope only |
+| The workspace and the data collection endpoint | As `01-platform` built them | The same: they are linked to the scope, and their own public access is not changed, because Microsoft Sentinel's connectors and anything outside this network still use it |
+
+It is off by default because of what the scope's DNS zones do. They answer for the global and
+regional endpoints that every Azure Monitor resource shares, not only for the three resources in
+the scope. Use the setting only where this network keeps its private DNS to itself. On shared
+private DNS, the usual hub and spoke arrangement, every network on that DNS starts sending its
+workspace queries and its telemetry to this scope's endpoint, and in Private Only mode traffic to a
+resource that is not in the scope is blocked, in any subscription or tenant. One workload's scope
+becomes everyone's. Microsoft's guidance is a single scope for each DNS, and a virtual network can
+connect to only one scope
+([Design your Azure Private Link setup](https://learn.microsoft.com/en-us/azure/azure-monitor/fundamentals/private-link-design)).
+
+Set it before the first apply. Switched on in a running estate, the data collection endpoint
+refused rows on and off for 11 minutes
+([results](#application-insights-and-the-azure-monitor-private-link-scope-in-azure)).
+
+The setting builds a scope of its own. Adding the three resources to a scope the estate already
+has, the arrangement an estate with shared private DNS needs, is not built.
 
 ## Data
 
@@ -221,6 +278,19 @@ All other outbound traffic is denied. A rule applies to the whole ASE subnet, no
   `AppServiceIPSecAuditLogs` (what its access restriction allowed or refused). The host's own logs
   (`FunctionAppLogs`) are left out. With fourteen apps under test they came to 133 MB in 50 minutes,
   against 21.5 MB of run history. `diagnostic_log_categories = []` sends every category.
+- Every app is linked to one Application Insights component, `appi-<short>-<loc>-<env>-001`, kept in
+  the Sentinel workspace. The component takes no instrumentation key. An app sends its telemetry
+  signed in with Microsoft Entra ID, and its identity holds the role Monitoring Metrics Publisher on
+  the component. The ticket Logic App has no identity of its own, so it sends as the ticket
+  identity. The telemetry leaves through the outbound rule for the `AzureMonitor` service tag, the
+  rule the incident rows already use. In the live test the component was added to a running estate:
+  all fourteen apps had sent telemetry within eight minutes, 922 rows in all, with no key in any
+  app's settings.
+- Azure adds two resources of its own beside the component, which are not in the Terraform state:
+  an alert rule named `Failure Anomalies - <component>` and an action group named
+  `Application Insights Smart Detection`, which by default emails the subscription's Monitoring
+  Contributor and Monitoring Reader users. The stack leaves them as Azure made them. Its provider
+  lets the resource group's delete remove them, so the stack is still destroyed in one run.
 - The health action group does not call intake on this tier yet. `03-observability` looks intake up
   as a Consumption Logic App.
 - New on this tier are the access restriction logs, which show the callers each app allowed or
@@ -313,9 +383,9 @@ because Azure asks for about a minute between tries.
 | The limit is shared | It is per subscription, so other Logic App Standard use in the subscription draws on it, including the portal's run history pages |
 
 The retry does not raise the limit. `app_call_authentication = "entra_id"` does not ask Azure
-Resource Manager at all ([Calls between apps](#calls-between-apps)). It has run in Azure on an
-ordinary plan and not yet on an ASE: see
-[the results](#a-call-with-a-microsoft-entra-id-token-in-azure) and open question 6.
+Resource Manager at all ([Calls between apps](#calls-between-apps)). With it, on an ASE, all 25
+scenarios passed in one run:
+[the results](#a-call-with-a-microsoft-entra-id-token-in-azure).
 
 **Reading run history is throttled in the same way.** A test that followed 25 incidents and listed
 fourteen apps' runs for each was throttled within a minute. On this tier `just suite` now reads each
@@ -352,11 +422,35 @@ networking configuration returned, in both builds, and only the second one timed
 
 ### A call with a Microsoft Entra ID token, in Azure
 
-The build meant to test `entra_id` on an ASE never got a plan to run its apps on (see above). The
-call was tested instead on three Logic App Standard apps on one WS1 plan, with no ASE and no private
-endpoint: a caller, a callee with the authentication settings this tier writes, and a third app
-with a valid token that the callee does not name. The caller's step was the step this tier renders.
-The estate was built, tested and destroyed in 17 minutes.
+`entra_id` was tested twice on 23 December 2026: on an ASE with the whole SOAR, and on an ordinary
+plan, where a trigger can be called from outside the network to see each refusal.
+
+#### On an ASE
+
+One estate was built from nothing with `app_call_authentication = "entra_id"`, tested against a
+ServiceNow developer instance and destroyed in the same sitting.
+
+| Check | Result |
+| --- | --- |
+| First apply | 377 resources in 47 minutes, with no error. The ASE took 14 minutes and the plan 16. No custom role and no role assignment for a callback URL was made |
+| What each called app accepts | Read from the apps. Each responder and `skipped` name the dispatcher only. `sync` names the dispatcher and the sweep. `ticket-servicenow` names intake, the seven responders and `sync`. No client secret is set |
+| The deployed definitions | Read from the apps. 17 steps call another app, across five apps. Each is one HTTP step with the caller's managed identity and the audience. No step asks Azure Resource Manager for a callback URL |
+| `just e2e` | Passed at the first attempt, in 70 seconds |
+| `just suite` | All 25 scenarios that run on this tier passed in one run of 24 minutes. With `signed_url` no single run had passed all 25 |
+| A caller the called app does not name | The dispatcher was taken off one responder's list and an incident was raised. The dispatcher's call was refused (HTTP 403), its run ended Failed and the responder did not run. With the list put back, the next incident was worked |
+| A call from the internet | Refused by the app's access restriction (HTTP 403), before any token is checked |
+| Throttling | None seen. The run-log table held no step that asks for a callback URL and no throttled call. It began taking rows eleven minutes into the suite, so it covers the later part of that run and the tests after it |
+
+A run's inputs and outputs cannot be read from outside the network on an ASE: their links point at
+the app's own host, which refuses public callers. A run's status, and each step's status and error,
+are read through Azure Resource Manager as before.
+
+#### On an ordinary plan
+
+Three Logic App Standard apps on one WS1 plan, with no ASE and no private endpoint: a caller, a
+callee with the authentication settings this tier writes, and a third app with a valid token that
+the callee does not name. The caller's step was the step this tier renders. The estate was built,
+tested and destroyed in 17 minutes.
 
 | Call to the callee's trigger | Answer |
 | --- | --- |
@@ -375,7 +469,28 @@ The estate was built, tested and destroyed in 17 minutes.
 | The settings switched off | The callee stopped checking tokens and took its signed URL as before. A call with a token was then refused (HTTP 401) |
 | The signed URL switched off | One property on the app, `logicAppsAccessControlConfiguration.triggers.sasAuthenticationPolicy.state = "Disabled"`, made the callee refuse its signed URL (HTTP 401) while the named app's token still worked. The next apply rewrote the app without the property and the signed URL worked again, so the property has to be part of what Terraform writes. Microsoft does not document it for Logic App Standard, and the resource schema Terraform checks an app against does not have it, so the module does not set it |
 
-Not tested: the same call through a private endpoint to an app's host name in an ASE.
+### Application Insights and the Azure Monitor private link scope, in Azure
+
+Both were added to the running `entra_id` estate on 23 December 2026, with one apply each.
+
+| Step | Result |
+| --- | --- |
+| Application Insights, with `monitor_private_link = false` | An apply of 2 minutes: 15 resources added and the fourteen apps changed in place. `just e2e` passed after it. All fourteen apps sent telemetry within eight minutes, with no key in any app's settings |
+| `monitor_private_link = true` | An apply of 3 minutes: the scope, its three links, its private endpoint and four DNS zones added, and the outbound rule for `AzureMonitor` removed. No app was changed |
+| Telemetry after the switch | Kept arriving, with the component refusing telemetry from public networks |
+| Workspace queries after the switch | `watch` and the sweep ran on their timers and succeeded |
+| Incident rows after the switch | Refused on and off for the first 11 minutes. A write was answered HTTP 403 `PrivateLinkIdNotAllowed` ("Private link Id mismatch") half a minute, 3 minutes and 11 minutes after the apply, and accepted 7 minutes after it. From 16 minutes after the apply no write was refused: fifteen `just e2e` runs in a row passed, with all seven rows each |
+| An incident raised while rows were refused | Its ticket was opened and noted on the incident. Its dispatcher and responder runs ended Failed at the row they could not write, and each left a comment on the incident. Half an hour later the sweep drove both such incidents again: the rows were written, and the ticket was found by its correlation id, so no second one was opened |
+| Destroy | The first destroy removed 403 of 404 resources in 25 minutes and stopped at the SOAR resource group, which still held the alert rule and action group Azure adds beside the component ([Observability](#observability)). With the provider setting that lets the group's delete take them, the destroy finished |
+
+The refusals came through the private endpoint: the zone already held the data collection
+endpoint's own name, and the scope already listed it as linked. The data collection endpoint did not
+yet accept the link everywhere. Its own `privateLinkScopedResources` property stayed empty after the
+writes worked, so it is not a sign to wait for. This is why the setting belongs in the first apply,
+where the link is made about 40 minutes before any app exists.
+
+Not tested: `just suite` with the scope on, a build from nothing with it on, and switching it off
+again.
 
 ## Open questions
 
@@ -398,10 +513,10 @@ Not tested: the same call through a private endpoint to an app's host name in an
 5. `03-observability` on this tier: the dashboard, the failed-run alert and the alert test through
    intake. The live run gave the table's operation names ([Observability](#observability)).
 6. Calls between apps with a Microsoft Entra ID token (`app_call_authentication = "entra_id"`).
-   The call, the refusals and the settings work in Azure on an ordinary plan
-   ([results](#a-call-with-a-microsoft-entra-id-token-in-azure)). Two things are left. The call
-   has not run through a private endpoint in an ASE. And a callee still takes its signed URL.
+   It works in Azure on an ASE
+   ([results](#a-call-with-a-microsoft-entra-id-token-in-azure)). Two things are left. Whether it
+   becomes the default: `signed_url` still is. And a callee still takes its signed URL.
    With `entra_id` no app is given the role to read another app's signed URL, so that leaves
    someone who can both manage the app in Azure and reach it inside the network. Switching the
    signed URL off works, through a property Microsoft does not document for Logic App Standard.
-   Whether to depend on it is open. `signed_url` stays the default until the ASE run is done.
+   Whether to depend on it is open.

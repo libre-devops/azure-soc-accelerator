@@ -183,19 +183,6 @@ module "nsg_ase" {
         destination_address_prefix = var.connectors_service_tag
       }
 
-      # Incident rows through the data collection endpoint, and the workspace queries of the sweep
-      # and watch.
-      "AllowAzureMonitorOutbound" = {
-        priority                   = 250
-        direction                  = "Outbound"
-        access                     = "Allow"
-        protocol                   = "Tcp"
-        source_port_range          = "*"
-        destination_port_range     = "443"
-        source_address_prefix      = var.ase_subnet_prefix
-        destination_address_prefix = "AzureMonitor"
-      }
-
       # The ticket system. The rule is for the subnet, so every app could reach these addresses,
       # though only the ticket Logic App holds an identity the ticket system accepts. A rule takes
       # one service tag or several address ranges, in different arguments.
@@ -211,6 +198,10 @@ module "nsg_ase" {
         destination_address_prefixes = length(var.ticket_system_address_prefixes) > 1 ? var.ticket_system_address_prefixes : null
       }
     },
+    # Incident rows through the data collection endpoint, the workspace queries of the sweep and
+    # watch, and the apps' telemetry: a rule to Azure Monitor's public addresses, unless the
+    # private link scope takes that traffic.
+    local.azure_monitor_outbound_rules,
     length(var.intake_allowed_caller_ips) > 0 ? {
       # Intake's other callers, named by address. Intake's own access restriction names them too.
       "AllowHttpsFromIntakeCallers" = {
@@ -293,7 +284,7 @@ module "private_dns_zones" {
   resource_group_id = module.network_rg.ids[local.network_rg_name]
   tags              = module.tags.tags
 
-  private_dns_zones = { for zone in local.storage_private_dns_zones : zone => {} }
+  private_dns_zones = { for zone in concat(local.storage_private_dns_zones, local.monitor_private_dns_zones) : zone => {} }
 
   default_vnet_links = {
     (local.vnet_name) = { virtual_network_id = module.network.vnet_id }
@@ -345,6 +336,58 @@ module "ledger_private_endpoint" {
       private_service_connection = {
         private_connection_resource_id = data.azapi_resource.ledger.id
         subresource_names              = ["table"]
+      }
+    }
+  }
+}
+
+# The Azure Monitor private link scope, built only with monitor_private_link = true. Incident rows
+# and telemetry go in only through its private endpoint, and queries stay open. The workspace and
+# the data collection endpoint are 01-platform's: they are linked to the scope here, and their own
+# public access is left as 01-platform set it.
+module "monitor_private_link_scope" {
+  source  = "libre-devops/monitor-private-link-scope/azurerm"
+  version = "~> 5.0"
+
+  count = var.monitor_private_link ? 1 : 0
+
+  resource_group_id = module.network_rg.ids[local.network_rg_name]
+  tags              = module.tags.tags
+
+  private_link_scopes = {
+    (local.ampls_name) = {
+      ingestion_access_mode = "PrivateOnly"
+      query_access_mode     = "Open"
+    }
+  }
+
+  scoped_services = {
+    (local.workspace_name) = { scope = local.ampls_name, linked_resource_id = data.azurerm_log_analytics_workspace.sentinel.id }
+    (local.dce_name)       = { scope = local.ampls_name, linked_resource_id = data.azurerm_monitor_data_collection_endpoint.soc.id }
+    (local.appi_name)      = { scope = local.ampls_name, linked_resource_id = module.hosting.application_insights_id }
+  }
+}
+
+# The scope's private endpoint, registered in the Azure Monitor zones.
+module "monitor_private_endpoint" {
+  source  = "libre-devops/private-endpoint/azurerm"
+  version = "~> 5.1"
+
+  resource_group_id = module.network_rg.ids[local.network_rg_name]
+  location          = var.location
+  tags              = module.tags.tags
+
+  count = var.monitor_private_link ? 1 : 0
+
+  private_dns_zone_ids_by_name = module.private_dns_zones.private_dns_zone_ids
+
+  private_endpoints = {
+    "azure-monitor" = {
+      subnet_id           = module.network.subnet_ids[local.snet_pep]
+      auto_dns_zone_group = true
+      private_service_connection = {
+        private_connection_resource_id = module.monitor_private_link_scope[0].private_link_scope_ids[local.ampls_name]
+        subresource_names              = ["azuremonitor"]
       }
     }
   }

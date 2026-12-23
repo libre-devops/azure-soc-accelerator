@@ -230,7 +230,7 @@ tenant. [stacks/urbac/README.md](stacks/urbac/README.md) describes the first run
 ## Deployment tiers
 
 The SOAR runs on either of two kinds of Logic App. Both have run in Azure. The enterprise tier was
-built, tested against ServiceNow and destroyed once:
+built from nothing, tested against ServiceNow and destroyed:
 [docs/enterprise-tier.md](docs/enterprise-tier.md#live-test-results) has the results and the limits
 found.
 
@@ -255,10 +255,12 @@ apply the same baseline controls, which reduce the attack surface at no cost to 
   Logic App runs on.
 - All logs and metrics go to the Sentinel workspace.
 
-An Azure Monitor private link scope is planned for the enterprise tier and will be off by default.
-An estate that does not already use one cannot turn it on in isolation, because it changes how
-every network that shares its DNS reaches Azure Monitor. The option will therefore join a scope the
-estate already has, or stay off.
+The enterprise tier can send its Azure Monitor traffic through a private endpoint:
+`monitor_private_link = true` builds an Azure Monitor private link scope for it. It is off by
+default, because a scope changes how every network that shares its DNS reaches Azure Monitor. Use it
+only where the estate's network keeps its private DNS to itself
+([why](docs/enterprise-tier.md#azure-monitor-no-private-link-scope-by-default)). Joining a scope the
+estate already has is not built.
 
 The diagram below shows the enterprise tier in the same layout as the overview above, so the two
 can be compared. The platform is the same. The SOAR runs on Logic App Standard in an

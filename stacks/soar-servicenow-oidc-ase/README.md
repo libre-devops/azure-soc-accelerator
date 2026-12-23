@@ -44,6 +44,8 @@ and creates the ticket identity, the role assignments and the automation rules.
 | Private DNS zones | `privatelink.blob`, `.queue` and `.table.core.windows.net` | For the storage private endpoints. In a hub and spoke estate these belong in the hub. |
 | ASE | `ase-<short>-<loc>-<env>-001` | External, with private endpoints allowed on its apps. |
 | Private endpoint | `ledger-table` | How the apps reach the ledger that `01-platform` owns. |
+| Application Insights | `appi-<short>-<loc>-<env>-001` | Every app's telemetry, kept in the Sentinel workspace. Azure adds an alert rule (`Failure Anomalies - <component>`) and an action group (`Application Insights Smart Detection`) beside it, which this stack does not manage. |
+| Azure Monitor private link scope and its private endpoint | `ampls-<short>-<loc>-<env>-001` | Only with `monitor_private_link = true`: the apps then reach the workspace, the data collection endpoint and Application Insights through a private endpoint. Off by default, for [this reason](../../docs/enterprise-tier.md#azure-monitor-no-private-link-scope-by-default). |
 | Plan, apps and what each app needs | | Fourteen apps with the default responders. [modules/soar-standard-hosting](../../modules/soar-standard-hosting/README.md#what-it-deploys) lists them. |
 | Ticket identity, role assignments, automation rules | | As on the get-started tier. |
 
@@ -65,7 +67,7 @@ access restriction then allows its one caller, or nobody.
 | Outbound | `AzureActiveDirectory` on 443 | Managed identity tokens |
 | Outbound | `AzureResourceManager` on 443 | The Sentinel API, callback URLs, and requests for Sentinel to run the dispatcher |
 | Outbound | `AzureConnectors` on 443 | The Sentinel connector behind the dispatcher's trigger |
-| Outbound | `AzureMonitor` on 443 | Rows for `SocIncidents_CL`, and the workspace queries of the sweep and watch |
+| Outbound | `AzureMonitor` on 443, unless `monitor_private_link` is true | Rows for `SocIncidents_CL`, the workspace queries of the sweep and watch, and the apps' telemetry |
 | Outbound | `ticket_system_address_prefixes` on 443 | ServiceNow |
 
 All other outbound traffic is denied. An outbound rule applies to the whole ASE subnet, not to one
@@ -90,9 +92,9 @@ design of both.
 | Needed first | Nothing | `app_call_audience`, from this stack's [prerequisites](prerequisites/README.md): an app registration with no secret |
 | Limit | The throttle | An app can be called by at most 13 apps |
 
-`entra_id` has been tested in Azure on an ordinary plan, and not yet on an ASE
-([results](../../docs/enterprise-tier.md#a-call-with-a-microsoft-entra-id-token-in-azure)), so
-`signed_url` is the default. With `entra_id` a called app still accepts its signed URL as well.
+`entra_id` has been tested in Azure on an ASE
+([results](../../docs/enterprise-tier.md#a-call-with-a-microsoft-entra-id-token-in-azure)).
+`signed_url` is still the default. With `entra_id` a called app still accepts its signed URL as well.
 Changing from one to the other is one apply. It restarts the apps, so apply between test runs, not
 during one.
 
@@ -168,6 +170,7 @@ stack:
 | Variable | Default | What it is |
 | --- | --- | --- |
 | `address_space` | `10.40.0.0/22` | Address space of the virtual network. |
+| `application_insights_daily_data_cap_gb` | none | The most the apps' Application Insights component takes in a day, in GB. With none, only the workspace's daily cap applies. |
 | `ase_subnet_prefix` | `10.40.0.0/24` | The ASE's subnet. Microsoft recommends a /24. |
 | `private_endpoint_subnet_prefix` | `10.40.1.0/24` | The private endpoint subnet. |
 | `plan_sku_name` | `I1v2` | Size of the plan. `I1mv2` has twice the memory. |
@@ -179,6 +182,7 @@ stack:
 | `intake_allowed_caller_ips` | `[]` | Address ranges allowed to call intake as well as Azure Monitor's action groups. Empty lets in nobody else. |
 | `package_sas_type` | `user_delegation` | How the link an app takes its workflow from is signed. |
 | `diagnostic_log_categories` | `["WorkflowRuntime", "AppServiceIPSecAuditLogs"]` | The log categories each app sends to the workspace: the run history and the firewall log. Empty sends all of them, which adds the host's own logs (about six times the size of the run history). |
+| `monitor_private_link` | `false` | Build an Azure Monitor private link scope and send incident rows, workspace queries and telemetry through its private endpoint, with no outbound rule to Azure Monitor's public addresses. Use `true` only where this network keeps its private DNS to itself, and set it before the first apply ([why](../../docs/enterprise-tier.md#azure-monitor-no-private-link-scope-by-default)). |
 | `ticket_identity_assignment_restrictions` | `["Microsoft.Web/sites"]` | The resource types the ticket identity can be assigned to. |
 
 `Microsoft.Web/sites` is the type of every web app and function app as well as a Logic App Standard
@@ -198,7 +202,9 @@ app, so this restriction is broader than on the get-started tier. Who can assign
 | `app_call_authentication` | How one app calls another: `signed_url` or `entra_id`. |
 | `app_callers` | For each app another app calls, the apps that call it. With `entra_id` these are the only identities it lets in. |
 | `callee_private_ip_addresses` | The private address of each app another app calls. |
+| `app_telemetry_identities`, `application_insights_id` | What each app sends its telemetry as, and the Application Insights component it sends it to. |
 | `automation_rule_ids` | The automation rules that run the dispatcher. |
+| `monitor_private_link_scope_id` | The Azure Monitor private link scope. Null unless `monitor_private_link` is true. |
 | `app_service_environment_id`, `virtual_network_id` | The ASE and the network. |
 | `resource_group_name`, `resource_group_id`, `network_resource_group_name` | The resource groups. |
 
@@ -206,6 +212,10 @@ app, so this restriction is broader than on the get-started tier. Who can assign
 
 Each app sends its logs to the Sentinel workspace. Run history is in `LogicAppWorkflowRuntime`, and
 what each app's access restriction allowed or denied is in `AppServiceIPSecAuditLogs`.
+
+Each app is also linked to one Application Insights component, `appi-<short>-<loc>-<env>-001`, kept
+in the same workspace. The component takes no instrumentation key: an app sends its telemetry signed
+in as its identity ([Observability](../../docs/enterprise-tier.md#observability)).
 
 `03-observability` reads Consumption run history only. Its dashboard panels and its failed-run alert
 do not read `LogicAppWorkflowRuntime` yet, and its action group does not call intake on this tier.

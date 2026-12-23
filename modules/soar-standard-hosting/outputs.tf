@@ -13,6 +13,16 @@ output "app_callers" {
   }
 }
 
+output "app_telemetry_identities" {
+  description = "What each app sends its telemetry to Application Insights as, keyed by app: SystemAssigned for its own identity, UserAssigned for the identity it signs in as."
+  value       = { for name, app in var.apps : name => app.identity == null ? "SystemAssigned" : "UserAssigned" }
+}
+
+output "application_insights_id" {
+  description = "The resource id of the Application Insights component every app sends its telemetry to."
+  value       = module.application_insights.ids[var.application_insights_name]
+}
+
 output "callback_role_definition_id" {
   description = "Resource id of the role that lets one app read another's callback URL. Null with entra_id, where there is no such role."
   value       = try(module.callback_role.role_definition_ids[local.callback_role_name], null)
