@@ -72,7 +72,7 @@ variable "hosting" {
 }
 
 variable "intake_allowed_caller_ips" {
-  description = "Address ranges allowed to call intake's trigger. Empty (the default) leaves it open to any address, with the signed callback URL as the gate: Azure Monitor's action groups call from the ActionGroup service tag, which is global and long."
+  description = "Address ranges allowed to call intake's trigger. On Consumption, empty (the default) leaves it open to any address, with the signed callback URL as the gate: Azure Monitor's action groups call from the ActionGroup service tag, which is global and long. On Standard the app lets that service tag in whatever is set here, these ranges are let in as well, and empty lets in nobody else."
   type        = list(string)
   default     = []
   nullable    = false

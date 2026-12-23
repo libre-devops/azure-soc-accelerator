@@ -46,7 +46,9 @@ output "standard_apps" {
       # Microsoft Sentinel calls the dispatcher and an Azure Monitor action group calls intake, each
       # from its own service tag. Nothing outside the network calls any other app.
       inbound_service_tag = name == local.names.dispatcher ? "AzureSentinel" : name == local.names.intake ? "ActionGroup" : null
-      title               = try(module.definitions.workflows[name].title, name)
+      # Intake's other callers, by address, let in as well as the action groups.
+      inbound_ip_addresses = name == local.names.intake ? var.intake_allowed_caller_ips : []
+      title                = try(module.definitions.workflows[name].title, name)
     })
   }
 }

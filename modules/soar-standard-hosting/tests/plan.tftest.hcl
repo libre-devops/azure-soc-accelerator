@@ -127,6 +127,61 @@ run "plans_from_nothing" {
   }
 }
 
+run "an_apps_other_callers_are_let_in_by_address" {
+  command = plan
+
+  variables {
+    apps = {
+      "logic-ldo-uks-default-caller" = {
+        workflow_json        = "{\"definition\":{},\"kind\":\"Stateful\"}"
+        parameters_json      = "{}"
+        connections          = ["azuresentinel"]
+        callees              = ["logic-ldo-uks-default-callee"]
+        title                = "Is called from outside the network"
+        inbound_service_tag  = "ActionGroup"
+        inbound_ip_addresses = ["203.0.113.0/24", "198.51.100.7/32"]
+      }
+      "logic-ldo-uks-default-callee" = {
+        workflow_json   = "{\"definition\":{},\"kind\":\"Stateful\"}"
+        parameters_json = "{}"
+        connections     = []
+        callees         = []
+        title           = "Is called by the other app"
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      [for rule in local.ip_restrictions["logic-ldo-uks-default-caller"] : rule.service_tag] == ["ActionGroup", null, null]
+      && [for rule in local.ip_restrictions["logic-ldo-uks-default-caller"] : rule.ip_address] == [null, "198.51.100.7/32", "203.0.113.0/24"]
+      && [for rule in local.ip_restrictions["logic-ldo-uks-default-caller"] : rule.priority] == [100, 200, 201]
+      && [for rule in local.ip_restrictions["logic-ldo-uks-default-caller"] : rule.name] == ["AllowActionGroup", "Caller 198.51.100.7/32", "Caller 203.0.113.0/24"]
+      && length(local.ip_restrictions["logic-ldo-uks-default-callee"]) == 0
+    )
+    error_message = "The service tag is let in first, then each address range in sorted order, each under a name of its own. An app given none lets in nothing."
+  }
+}
+
+run "an_address_that_is_not_a_range_is_refused" {
+  command = plan
+
+  variables {
+    apps = {
+      "logic-ldo-uks-default-caller" = {
+        workflow_json        = "{\"definition\":{},\"kind\":\"Stateful\"}"
+        parameters_json      = "{}"
+        connections          = []
+        callees              = []
+        title                = "Is called from outside the network"
+        inbound_ip_addresses = ["Internet"]
+      }
+    }
+  }
+
+  expect_failures = [var.apps]
+}
+
 run "a_callee_must_be_one_of_the_apps" {
   command = plan
 

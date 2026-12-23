@@ -19,16 +19,30 @@ locals {
   package_container    = "packages"
 
   # Who may reach an app from outside the network: the one service tag its caller comes from, for
-  # the two apps something outside calls, and nobody for the rest. A rule's description may hold no
-  # comma or semicolon and at most 64 characters.
+  # the two apps something outside calls, any address range the app is given as well, and nobody
+  # for the rest. A rule's name holds at most 32 characters, and its description at most 64 with no
+  # comma or semicolon. The ranges are sorted so that their order in the input changes nothing.
   ip_restrictions = {
-    for name, app in var.apps : name => app.inbound_service_tag == null ? [] : [{
-      name        = "Allow${app.inbound_service_tag}"
-      description = "Lets in only the ${app.inbound_service_tag} service tag."
-      action      = "Allow"
-      priority    = 100
-      service_tag = app.inbound_service_tag
-    }]
+    for name, app in var.apps : name => concat(
+      app.inbound_service_tag == null ? [] : [{
+        name        = "Allow${app.inbound_service_tag}"
+        description = "Lets in the ${app.inbound_service_tag} service tag."
+        action      = "Allow"
+        priority    = 100
+        service_tag = app.inbound_service_tag
+        ip_address  = null
+      }],
+      [
+        for index, address in sort(app.inbound_ip_addresses) : {
+          name        = substr("Caller ${address}", 0, 32)
+          description = "A caller named by its address."
+          action      = "Allow"
+          priority    = 200 + index
+          service_tag = null
+          ip_address  = address
+        }
+      ],
+    )
   }
 
   # A role's name is unique in the tenant, so it carries the resource group's. The name is taken

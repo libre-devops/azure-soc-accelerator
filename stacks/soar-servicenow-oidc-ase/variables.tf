@@ -88,6 +88,17 @@ variable "incident_table_name" {
   default     = "SocIncidents_CL"
 }
 
+variable "intake_allowed_caller_ips" {
+  description = "Address ranges allowed to call intake as well as Azure Monitor's action groups, which are always let in from the ActionGroup service tag. Empty (the default) lets in nobody else. Each range is let through the App Service Environment subnet's network security group and intake's own access restriction, and a caller still needs the trigger's signed URL."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for address in var.intake_allowed_caller_ips : can(cidrhost(address, 0))])
+    error_message = "Each of intake_allowed_caller_ips must be an address range, such as 203.0.113.0/24 or 203.0.113.7/32."
+  }
+}
+
 variable "ledger_table_name" {
   description = "Name of the storage table that holds one row per incident, as 01-platform created it."
   type        = string

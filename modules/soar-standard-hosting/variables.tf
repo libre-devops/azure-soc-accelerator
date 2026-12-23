@@ -28,7 +28,9 @@ variable "apps" {
                            itself, as a ticket Logic App does. Null gives the app its own identity.
       title                What the app is for, shown in the portal as its hidden-title tag.
       inbound_service_tag  The service tag its caller comes from, for an app that is called from
-                           outside the network. Null lets nothing in from outside.
+                           outside the network. Null lets no service tag in.
+      inbound_ip_addresses Address ranges let in from outside the network as well, such as
+                           203.0.113.0/24. Empty by default.
   EOT
   type = map(object({
     workflow_json   = string
@@ -41,13 +43,19 @@ variable "apps" {
       type         = string
       identity_ids = optional(list(string))
     }))
-    inbound_service_tag = optional(string)
+    inbound_service_tag  = optional(string)
+    inbound_ip_addresses = optional(list(string), [])
   }))
   nullable = false
 
   validation {
     condition     = alltrue(flatten([for app in values(var.apps) : [for callee in app.callees : contains(keys(var.apps), callee)]]))
     error_message = "Every app named in an app's callees must itself be in apps."
+  }
+
+  validation {
+    condition     = alltrue(flatten([for app in values(var.apps) : [for address in app.inbound_ip_addresses : can(cidrhost(address, 0))]]))
+    error_message = "Each of an app's inbound_ip_addresses must be an address range, such as 203.0.113.0/24 or 203.0.113.7/32."
   }
 }
 

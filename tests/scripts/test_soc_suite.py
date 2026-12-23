@@ -713,6 +713,36 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("request  SKIP  this SOAR has no intake", out)
 
+    def test_request_is_not_run_where_the_enterprise_tiers_intake_turns_this_machine_away(self):
+        class Enterprise(FakeSoar):
+            """The SOAR as Logic App Standard apps, whose intake lets in only the callers it names."""
+
+            def arm(self, method, path, api_version, what, body=None, parameters=None):
+                if method == "GET" and path.endswith("/providers/Microsoft.Logic/workflows"):
+                    return {"value": []}
+                if method == "GET" and path.endswith("/providers/Microsoft.Web/sites"):
+                    return {"value": [{"name": PREFIX + name} for name in self.workflow_names]}
+                return super().arm(method, path, api_version, what, body=body, parameters=parameters)
+
+            def answered(self, url, body, what):
+                self.requests.append(body)
+                return 403, {"text": "Error 403 - Forbidden"}
+
+        fake = Enterprise()
+        code, out, _ = suite(fake, "--only", "request")
+        self.assertEqual(code, 0)
+        self.assertIn("request  SKIP  intake turned this machine away", out)
+        self.assertEqual(len(fake.requests), 1)
+
+    def test_a_consumption_intake_that_refuses_the_request_fails(self):
+        class Refusing(FakeSoar):
+            def answered(self, url, body, what):
+                return 403, {"text": "Forbidden"}
+
+        code, out, _ = suite(Refusing(), "--only", "request")
+        self.assertEqual(code, 1)
+        self.assertIn("Intake answered a request for a ticket with HTTP 403.", out)
+
     def test_nothing_is_read_in_a_ticket_system_the_soar_does_not_use(self):
         fake = FakeSoar()
         fake.desk.host = "other.service-now.com"
@@ -747,6 +777,13 @@ class AlertAndRehearsalTests(unittest.TestCase):
             code, out, _ = suite(FakeSoar(), "--only", "alert")
         self.assertEqual(code, 0)
         self.assertIn("alert  SKIP  the health action group has no receiver for intake", out)
+
+    def test_the_alert_test_is_not_run_on_the_enterprise_tier(self):
+        refusal = soc_live.Failed("The alert test does not run on the enterprise tier yet. The observability stack gives the action group no receiver.")
+        with mock.patch.object(soc_live, "alert_e2e", side_effect=refusal):
+            code, out, _ = suite(FakeSoar(), "--only", "alert")
+        self.assertEqual(code, 0)
+        self.assertIn("alert  SKIP  the alert test does not run on the enterprise tier yet", out)
 
     def test_a_failed_alert_test_fails(self):
         with mock.patch.object(soc_live, "alert_e2e", side_effect=soc_live.Failed("The intake run ended Failed")):

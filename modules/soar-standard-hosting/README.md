@@ -81,7 +81,7 @@ Each app keeps its public address, behind an access restriction that denies by d
 | App | Allowed from outside the network |
 | --- | --- |
 | `dispatcher` | The `AzureSentinel` service tag |
-| `intake` | The `ActionGroup` service tag |
+| `intake` | The `ActionGroup` service tag, and any address ranges in its `inbound_ip_addresses` |
 | Every other app | Nothing |
 
 An app that another app calls has a private endpoint. The access restriction does not apply to

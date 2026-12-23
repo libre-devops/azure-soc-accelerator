@@ -251,6 +251,33 @@ run "a_service_tag_cannot_be_mixed_with_address_ranges" {
   expect_failures = [var.ticket_system_address_prefixes]
 }
 
+run "intakes_other_callers_are_let_in_by_address" {
+  command = plan
+
+  variables {
+    intake_allowed_caller_ips = ["203.0.113.0/24"]
+  }
+
+  assert {
+    condition = (
+      module.soar.standard_apps["logic-ldo-uks-default-intake"].inbound_ip_addresses == tolist(["203.0.113.0/24"])
+      && module.soar.standard_apps["logic-ldo-uks-default-intake"].inbound_service_tag == "ActionGroup"
+      && length(module.soar.standard_apps["logic-ldo-uks-default-dispatcher"].inbound_ip_addresses) == 0
+    )
+    error_message = "Addresses named for intake are let in to intake as well as its service tag, and to no other app."
+  }
+}
+
+run "an_intake_caller_is_an_address_range" {
+  command = plan
+
+  variables {
+    intake_allowed_caller_ips = ["ActionGroup"]
+  }
+
+  expect_failures = [var.intake_allowed_caller_ips]
+}
+
 run "no_public_path_to_the_package_account_for_a_runner_inside_the_network" {
   command = plan
 

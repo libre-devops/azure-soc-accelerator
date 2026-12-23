@@ -211,6 +211,19 @@ module "nsg_ase" {
         destination_address_prefixes = length(var.ticket_system_address_prefixes) > 1 ? var.ticket_system_address_prefixes : null
       }
     },
+    length(var.intake_allowed_caller_ips) > 0 ? {
+      # Intake's other callers, named by address. Intake's own access restriction names them too.
+      "AllowHttpsFromIntakeCallers" = {
+        priority                   = 126
+        direction                  = "Inbound"
+        access                     = "Allow"
+        protocol                   = "Tcp"
+        source_port_range          = "*"
+        destination_port_range     = "443"
+        source_address_prefixes    = var.intake_allowed_caller_ips
+        destination_address_prefix = var.ase_subnet_prefix
+      }
+    } : {},
     var.deny_other_outbound ? {
       # Everything else.
       "DenyAllOutbound" = {

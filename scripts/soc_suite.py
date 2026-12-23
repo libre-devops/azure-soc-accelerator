@@ -848,6 +848,11 @@ def request(bench, case):
         return f"{error.get('code')}: {error.get('message')}" if isinstance(error, dict) else json.dumps(answer)[:300]
 
     status, opened = ask({"operation": "open", "correlationId": mine_id, "ticket": ticket}, "raise a ticket")
+    if status == 403 and sentinel.is_standard():
+        raise Skipped(
+            "intake turned this machine away: on the enterprise tier it lets in Azure Monitor's action groups "
+            "and the addresses in intake_allowed_caller_ips"
+        )
     expect(status == 200 and opened.get("ticketNumber") and opened.get("ticketId"), f"Intake answered a request for a ticket with HTTP {status}. {said(opened)}")
     number, ticket_id = opened["ticketNumber"], opened["ticketId"]
     expect(opened.get("state") == "open" and opened.get("created") is True, f"Intake answered a request for a new ticket with ticket {number}, {opened.get('state')}, created {opened.get('created')}.")
@@ -893,6 +898,8 @@ def alert(bench, case):
     try:
         number = soc_live.alert_e2e(bench.sentinel, argparse.Namespace(timeout_minutes=bench.minutes), case.say, bench.sleep)
     except Failed as failed:
+        if "does not run on the enterprise tier yet" in str(failed):
+            raise Skipped("the alert test does not run on the enterprise tier yet") from failed
         if failed.status == 404 or "has no receiver for intake" in str(failed):
             raise Skipped("the health action group has no receiver for intake: apply 03-observability after the SOAR stack") from failed
         raise

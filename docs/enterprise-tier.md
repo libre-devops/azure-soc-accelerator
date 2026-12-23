@@ -53,7 +53,7 @@ With the default responders there are fourteen apps, all on one Isolated v2 plan
 | `sync` | The dispatcher and the sweep | Its private endpoint only | Ledger, incident rows, Sentinel Responder. Can fetch the callback URL of `ticket-servicenow` |
 | `sweep` | Its timer | None: its access restriction allows no address, and it has no private endpoint | Incident rows, Sentinel Responder, Microsoft Sentinel Playbook Operator on the dispatcher. Can fetch the callback URL of `sync` |
 | `watch` | Its timer | None | Sentinel Responder, Microsoft Sentinel Playbook Operator on the dispatcher |
-| `intake` | The health action group | Public address, `ActionGroup` tag only | Can fetch the callback URL of `ticket-servicenow` (it has no identity on Consumption) |
+| `intake` | The health action group, and any other caller named by address | Public address, the `ActionGroup` tag and the ranges in `intake_allowed_caller_ips` | Can fetch the callback URL of `ticket-servicenow` (it has no identity on Consumption) |
 
 Every app's scm site denies all traffic. Code is deployed through Azure Resource Manager, which the
 earlier ASE proof showed works with the scm site closed.

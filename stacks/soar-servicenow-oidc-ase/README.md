@@ -17,7 +17,7 @@ questions the first live run answers.
 | Hosting | Consumption Logic Apps | One Logic App Standard app for each workflow, on one Isolated v2 plan |
 | Network | Microsoft's shared service | Your virtual network, with a network security group on each subnet |
 | Who can call the dispatcher | Any address, with the trigger's signed URL | The `AzureSentinel` service tag, with the signed URL |
-| Who can call intake | Any address, with the trigger's signed URL | The `ActionGroup` service tag, with the signed URL |
+| Who can call intake | Any address, with the trigger's signed URL | The `ActionGroup` service tag and any address ranges you name, with the signed URL |
 | One Logic App calling another | The built-in Workflow action | Two steps: read the callback URL as the caller's own identity, then post to the called app's private endpoint |
 | The ledger | Through its firewall, one rule for each Logic App | Through a private endpoint in this network |
 | Outbound traffic | From addresses shared with every Consumption Logic App in the region | From the ASE subnet, to named destinations only |
@@ -57,6 +57,7 @@ access restriction then allows its one caller, or nobody.
 | Inbound | `AzureLoadBalancer` on 80 | The ASE's health probe |
 | Inbound | `AzureSentinel` on 443 | Microsoft Sentinel running the dispatcher |
 | Inbound | `ActionGroup` on 443 | An Azure Monitor action group calling intake |
+| Inbound | `intake_allowed_caller_ips` on 443, when set | Intake's other callers |
 | Inbound | The ASE subnet on 20000 to 30000 | Traffic between the plan's instances |
 | Outbound | The ASE subnet | The ASE's own traffic |
 | Outbound | The private endpoint subnet on 443 | The ledger, host storage, the package account and the called apps |
@@ -147,6 +148,7 @@ stack:
 | `connectors_service_tag` | `AzureConnectors` | The service tag for Microsoft's managed connectors. `AzureConnectors.UKSouth`, for example, allows one region only. |
 | `deny_other_outbound` | `true` | Denies every outbound destination the rules do not name. |
 | `allow_runner_ip` | `true` | Allows the public address of whatever runs Terraform to upload to the package storage account. |
+| `intake_allowed_caller_ips` | `[]` | Address ranges allowed to call intake as well as Azure Monitor's action groups. Empty lets in nobody else. |
 | `package_sas_type` | `user_delegation` | How the link an app takes its workflow from is signed. |
 | `diagnostic_log_categories` | `[]` | The log categories each app sends to the workspace. Empty sends all of them. |
 | `ticket_identity_assignment_restrictions` | `["Microsoft.Web/sites"]` | The resource types the ticket identity can be assigned to. |

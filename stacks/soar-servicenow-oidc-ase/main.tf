@@ -55,6 +55,8 @@ module "soar" {
     reopen_fields    = var.servicenow_reopen_fields
   }
 
+  intake_allowed_caller_ips = var.intake_allowed_caller_ips
+
   responders            = var.responders
   default_responder     = var.default_responder
   skipped               = var.skipped
