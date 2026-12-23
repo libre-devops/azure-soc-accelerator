@@ -196,6 +196,7 @@ module "definitions" {
   name_prefix       = var.name_prefix
   resource_group_id = local.resource_group_id
   hosting           = var.hosting
+  app_calls         = var.app_calls
   web_api_version   = var.web_api_version
 
   claim_stale_minutes           = var.claim_stale_minutes

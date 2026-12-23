@@ -14,11 +14,21 @@ locals {
   # whether a failed open is tried again at once. The second render's names carry the system, which
   # keeps the two apart.
   renders = {
-    servicenow = { name_prefix = "logic-ldo-uks-dev", ticket_system = "servicenow", hosting = "consumption" }
-    jira       = { name_prefix = "logic-ldo-uks-dev-jira", ticket_system = "jira", hosting = "consumption" }
+    servicenow = { name_prefix = "logic-ldo-uks-dev", ticket_system = "servicenow", hosting = "consumption", app_calls = {} }
+    jira       = { name_prefix = "logic-ldo-uks-dev-jira", ticket_system = "jira", hosting = "consumption", app_calls = {} }
     # The first render again, as Logic App Standard hosts it: one app for each workflow. Its names
     # carry "std", which keeps it apart from the other two.
-    standard = { name_prefix = "logic-ldo-uks-dev-std", ticket_system = "servicenow", hosting = "standard" }
+    standard = { name_prefix = "logic-ldo-uks-dev-std", ticket_system = "servicenow", hosting = "standard", app_calls = {} }
+    # The Standard render again, with each call between apps carrying a Microsoft Entra ID token
+    # and not a signed callback URL. Its names carry "ent".
+    entra = { name_prefix = "logic-ldo-uks-dev-ent", ticket_system = "servicenow", hosting = "standard", app_calls = local.app_calls }
+  }
+
+  # What the entra render is given: a made-up app registration and App Service Environment.
+  app_calls = {
+    authentication = "entra_id"
+    audience       = "api://00000000-0000-0000-0000-000000000002"
+    host_suffix    = "ase-ldo-uks-dev-001.p.azurewebsites.net"
   }
 
   gate = merge(
@@ -29,6 +39,7 @@ locals {
   # Kept apart from the gate above: the scenario tests run the Consumption definitions, and the
   # Standard ones are checked for what the rewrite must have done to them.
   gate_standard = module.workflows["standard"].gate
+  gate_entra    = module.workflows["entra"].gate
 }
 
 module "workflows" {
@@ -36,6 +47,7 @@ module "workflows" {
   for_each = local.renders
 
   hosting           = each.value.hosting
+  app_calls         = each.value.app_calls
   name_prefix       = each.value.name_prefix
   resource_group_id = local.resource_group_id
 

@@ -24,6 +24,14 @@ locals {
 
   standard = var.hosting == "standard"
 
+  # Standard only: how one app calls another (var.app_calls). With entra_id the caller sends a
+  # Microsoft Entra ID token to the callee's own address. Otherwise it asks Azure Resource Manager
+  # for the callee's signed callback URL first. The two values are read through these so that a
+  # render that does not use them still has text to write.
+  entra             = local.standard && var.app_calls.authentication == "entra_id"
+  app_call_audience = var.app_calls.audience == null ? "" : var.app_calls.audience
+  app_host_suffix   = var.app_calls.host_suffix == null ? "" : var.app_calls.host_suffix
+
   # A call from one Logic App to another names its target by resource id, and the platform checks
   # the target exists when the caller is deployed. The ids are built here and never read from the
   # deployed workflows, which would make the workflows depend on one another in a circle. On
@@ -39,15 +47,28 @@ locals {
   }
 
   # What a call to another Logic App names. On Consumption it is the callee's id. On Standard an app
-  # cannot call a workflow in another app directly: the caller asks Azure Resource Manager for the
-  # address of the callee's trigger and then posts to it (see peer_call_steps), and this is the path
-  # it asks at.
+  # cannot call a workflow in another app directly, so the call is an HTTPS request to the callee's
+  # trigger (see peer_call_steps). With a signed callback URL the caller asks Azure Resource Manager
+  # for that address first, and this is the path it asks at. With a Microsoft Entra ID token there
+  # is nothing to ask: the address is the callee's host name and its workflow's name, both of which
+  # are the app's name.
   callee_path = "/hostruntime/runtime/webhooks/workflow/api/management/workflows/"
+  callee_ids = merge(
+    { (local.names.skipped) = local.ids.skipped, (local.names.sync) = local.ids.sync },
+    { for k, id in local.ids.responders : local.names.responders[k] => id },
+    { for k, id in local.ids.tickets : local.names.tickets[k] => id },
+  )
+  callee_targets = {
+    for name, id in local.callee_ids : name => (
+      local.entra ? "https://${name}.${local.app_host_suffix}/api/${name}" :
+      local.standard ? "${id}${local.callee_path}${name}" : id
+    )
+  }
   callees = {
-    skipped    = local.standard ? "${local.ids.skipped}${local.callee_path}${local.names.skipped}" : local.ids.skipped
-    sync       = local.standard ? "${local.ids.sync}${local.callee_path}${local.names.sync}" : local.ids.sync
-    responders = { for k, id in local.ids.responders : k => local.standard ? "${id}${local.callee_path}${local.names.responders[k]}" : id }
-    tickets    = { for k, id in local.ids.tickets : k => local.standard ? "${id}${local.callee_path}${local.names.tickets[k]}" : id }
+    skipped    = local.callee_targets[local.names.skipped]
+    sync       = local.callee_targets[local.names.sync]
+    responders = { for k, name in local.names.responders : k => local.callee_targets[name] }
+    tickets    = { for k, name in local.names.tickets : k => local.callee_targets[name] }
   }
 
   # The id Microsoft Sentinel runs the dispatcher by. An automation rule names it as its playbook,
@@ -86,23 +107,30 @@ locals {
   no_failure   = { failure_actions = "    \"Placeholder\": {}" }
 
   # Standard only. An app cannot call a workflow in another app with the Workflow action, so each
-  # such call is rewritten as two steps: one asks Azure Resource Manager, as the app's own identity,
-  # for the address of the callee's trigger, and the call itself becomes an HTTPS request to that
-  # address. The call keeps its name, so everything that reads its result reads it as before. The
-  # pattern matches the head of a Workflow action as the templates write it (type, description,
-  # runAfter, then inputs with the host block first), and the output workflows fails the plan if a
-  # Workflow action is left that it did not match.
+  # such call is rewritten as an HTTPS request to the callee's trigger. The call keeps its name, so
+  # everything that reads its result reads it as before. The pattern matches the head of a Workflow
+  # action as the templates write it (type, description, runAfter, then inputs with the host block
+  # first), and the output workflows fails the plan if a Workflow action is left that it did not
+  # match. What the call is rewritten to depends on how the callee knows its caller (var.app_calls).
   #
-  # The first step is a request to the App Service resource provider, which throttles a whole
-  # subscription (HTTP 429) for minutes at a time once many runs ask together: seen live with about
-  # forty incidents being worked at once, when the default policy's four tries were all refused
-  # over four minutes and six runs failed. The request only reads, so it is tried again for far
-  # longer than the default: twelve more times, 30 seconds to 3 minutes apart.
+  # signed_url: two steps. The first asks Azure Resource Manager, as the app's own identity, for the
+  # address of the callee's trigger, and the call posts to that address. That first step is a
+  # request to the App Service resource provider, which throttles a whole subscription (HTTP 429)
+  # for minutes at a time once many runs ask together: seen live with about forty incidents being
+  # worked at once, when the default policy's four tries were all refused over four minutes and six
+  # runs failed. The request only reads, so it is tried again for far longer than the default:
+  # twelve more times, 30 seconds to 3 minutes apart.
+  #
+  # entra_id: one step. The call posts to the callee's own address with a Microsoft Entra ID token
+  # for the app's own identity, and the callee's App Service authentication lets in only the
+  # identities it names (modules/soar-standard-hosting). Nothing is asked of Azure Resource Manager,
+  # so nothing is throttled, and the address carries no signature, so nothing is hidden from run
+  # history.
   peer_call_pattern = chomp(<<-EOT
     /"(Workflow_-_([^"]+))":\s*\{\s*"type":\s*"Workflow",\s*"description":\s*"((?:[^"\\]|\\.)*)",\s*"runAfter":\s*(\{[^{}]*\}),\s*"inputs":\s*\{\s*"host":\s*\{\s*"triggerName":\s*"([^"]+)",\s*"workflow":\s*\{\s*"id":\s*"([^"]+)"\s*\}\s*\},/
   EOT
   )
-  peer_call_steps = chomp(<<-EOT
+  peer_call_steps_signed_url = chomp(<<-EOT
     "${local.address_step_prefix}$${2}": {
       "type": "Http",
       "description": "Asks Azure Resource Manager, as this Logic App's own identity, for the address of the trigger of the Logic App the next step calls. On Logic App Standard an app cannot call a workflow in another app directly, so the call is an HTTPS request to that address, which is read here each time and stored nowhere. A role on the callee, for this one action, is what lets this app ask. Azure throttles this request for a whole subscription when many runs ask at the same time (HTTP 429), and for minutes at a time, so it is tried again for about twenty-five minutes before the run fails. The address carries a signature, so this step's outputs are kept out of run history.",
@@ -156,9 +184,36 @@ locals {
         },
   EOT
   )
-  # The name of the step that reads a callee's address. The failure exits know it by this prefix,
-  # and never copy what such a step read when it succeeded (see the fragments).
+  peer_call_steps_entra_id = chomp(<<-EOT
+    "$${1}": {
+      "type": "Http",
+      "description": "$${3} On Logic App Standard this is an HTTPS request to the callee's own address, signed in as this Logic App's identity. The callee lets in only the Logic Apps it names.",
+      "runAfter": $${4},
+      "inputs": {
+        "method": "POST",
+        "uri": "$${6}/triggers/$${5}/invoke",
+        "queries": {
+          "api-version": "${var.app_calls.trigger_api_version}"
+        },
+        "authentication": {
+          "type": "ManagedServiceIdentity",
+          "audience": "${local.app_call_audience}"
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        },
+  EOT
+  )
+  peer_call_steps = local.entra ? local.peer_call_steps_entra_id : local.peer_call_steps_signed_url
+
+  # The name of the step that reads a callee's address, which only signed_url has. The failure exits
+  # know it by this prefix, and never copy what such a step read when it succeeded (see the
+  # fragments).
   address_step_prefix = "HTTP_-_Callback_URL_for_"
+
+  # How a callee is found in a rewritten definition: by the app's name in the path the caller asks
+  # Azure Resource Manager at, or in the host name it posts to.
+  callee_in_definition = local.entra ? "\"uri\":\\s*\"https://([^./\"]+)\\.${replace(local.app_host_suffix, ".", "\\.")}/api/" : "/providers/Microsoft\\.Web/sites/([^/\"]+)/hostruntime/"
 
   # Standard only. A Consumption definition names its connection through the $connections
   # parameter. A Standard one names it by reference, and the connection is in the app's
@@ -688,7 +743,7 @@ locals {
 
 locals {
   # On Consumption each definition deploys as it was rendered. On Standard the calls between Logic
-  # Apps and the Microsoft Sentinel connection are rewritten first (see peer_call_steps).
+  # Apps and the Microsoft Sentinel connection are rewritten first (see peer_call_pattern).
   workflows = {
     for name, w in local.workflows_rendered : name => merge(w, {
       definition = local.standard ? replace(replace(replace(w.definition,
@@ -705,7 +760,7 @@ locals {
   #                    the deployment supplies or else the template's default.
   #   unsupplied       Declared parameters with neither. The output standard fails the plan on one.
   #   callees          The apps this one calls, found in its rewritten definition, so a call added
-  #                    to a template is given its role without a list to keep.
+  #                    to a template is let in by its callee without a list to keep.
   #   unconverted      Workflow actions the rewrite did not match. The output fails the plan on one.
   standard_apps = {
     for name, w in local.workflows : name => {
@@ -721,7 +776,7 @@ locals {
       ]))
       unsupplied  = [for p, declared in try(jsondecode(w.definition).parameters, {}) : p if !contains(keys(w.parameters), p) && !can(declared.defaultValue)]
       connections = keys(try(w.connections, {}))
-      callees     = sort(distinct([for found in regexall("/providers/Microsoft\\.Web/sites/([^/\"]+)/hostruntime/", w.definition) : found[0]]))
+      callees     = sort(distinct([for found in regexall(local.callee_in_definition, w.definition) : found[0]]))
       unconverted = length(regexall("\"type\":\\s*\"Workflow\"", w.definition))
     } if local.standard
   }

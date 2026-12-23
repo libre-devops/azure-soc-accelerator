@@ -8,12 +8,14 @@ system.
 
 Render first (`python3 scripts/render_definitions.py`), then:
 
-    python3 tests/definitions/scenarios.py [--ldo-go PATH] [--only TEXT] [--hosting standard]
+    python3 tests/definitions/scenarios.py [--ldo-go PATH] [--only TEXT] [--hosting standard|standard-entra]
 
 With `--hosting standard` the same scenarios run the same workflows as Logic App Standard hosts
 them (build/standard). There a call to another Logic App is two steps, and the first, which reads
-the callee's address, is given a made-up address here. Nothing else about a scenario changes, so a
-scenario that passes on one and fails on the other has found a difference the rewrite made.
+the callee's address, is given a made-up address here. With `--hosting standard-entra` they run the
+Standard render in which such a call is one step that carries a Microsoft Entra ID token
+(build/standard-entra). Nothing else about a scenario changes, so a scenario that passes on one and
+fails on another has found a difference the rewrite made.
 
 Scenarios marked `exit` run a workflow's failure exit, which reads how every step ended, including
 steps in a branch the run never took. They are skipped, and reported as skipped, when the ldo-go in
@@ -47,16 +49,23 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
 # Which render the scenarios run. It is read here and not in main, because some scenarios read a
 # rendered definition as they are listed.
 _hosting = argparse.ArgumentParser(add_help=False)
-_hosting.add_argument("--hosting", choices=("consumption", "standard"), default="consumption")
-STANDARD = _hosting.parse_known_args()[0].hosting == "standard"
-BUILD = ROOT / "build" / "standard" if STANDARD else ROOT / "build"
+_hosting.add_argument("--hosting", choices=("consumption", "standard", "standard-entra"), default="consumption")
+HOSTING = _hosting.parse_known_args()[0].hosting
+STANDARD = HOSTING in ("standard", "standard-entra")
+# Standard, with each call between apps carrying a Microsoft Entra ID token and no signed address.
+ENTRA = HOSTING == "standard-entra"
+BUILD = ROOT / "build" / HOSTING if STANDARD else ROOT / "build"
 DEFINITIONS = BUILD / "definitions"
 PARAMETERS = BUILD / "parameters"
 # The names the checks are written with, and the names the render in use gives.
 CONSUMPTION_PREFIX = "logic-ldo-uks-dev-"
-PREFIX = "logic-ldo-uks-dev-std-" if STANDARD else CONSUMPTION_PREFIX
-# On Standard, the step that reads the address of the Logic App the next step calls.
+PREFIX = "logic-ldo-uks-dev-ent-" if ENTRA else "logic-ldo-uks-dev-std-" if STANDARD else CONSUMPTION_PREFIX
+# On Standard, the step that reads the address of the Logic App the next step calls. A call that
+# carries a Microsoft Entra ID token has no such step.
 ADDRESS_STEP = "HTTP_-_Callback_URL_for_"
+# What a call that carries a Microsoft Entra ID token posts to: the callee's own host name, then
+# its workflow and trigger.
+INVOKE_URI = re.compile(r"https://(?P<app>[^./]+)\.[^/]+/api/(?P<workflow>[^/]+)/triggers/[^/]+/invoke")
 # The made-up signature each made-up address carries, to find wherever a run puts it.
 SIGNATURE = "made-up-signature-0f1e2d3c"
 # How the id Microsoft Sentinel runs the dispatcher by ends: the Logic App's on Consumption, and on
@@ -395,7 +404,12 @@ def called(run):
 
 
 def callee_app(run, name):
-    """The rendered Logic App a call went to: on Standard, the app whose address was read for it."""
+    """The rendered Logic App a call went to: on Standard, the app whose address was read for it, or
+    the app whose own address the call posted to."""
+    if ENTRA:
+        sent = run.sent(name)
+        found = INVOKE_URI.fullmatch(sent.get("uri", "") if isinstance(sent, dict) else "")
+        return found["app"] if found else ""
     if STANDARD:
         asked = run.steps.get(ADDRESS_STEP + name.removeprefix("Workflow_-_"))
         sent = Run._value(asked["inputs"]) if asked else None
@@ -3133,7 +3147,8 @@ def reaches_outside(workflow):
     On Consumption a call to another Logic App is a Workflow action, so every HTTPS request and
     every connector step is listed. On Standard such a call is two HTTPS requests, and those two
     are not listed when they are exactly that: one to Azure Resource Manager for a trigger's
-    address, and one to the address it gave.
+    address, and one to the address it gave. With a Microsoft Entra ID token it is one request, and
+    is not listed when it goes to the trigger of a rendered app's own workflow.
     """
     found = []
 
@@ -3143,6 +3158,10 @@ def reaches_outside(workflow):
                 uri = str(action["inputs"].get("uri", "")) if isinstance(action.get("inputs"), dict) else ""
                 asks = name.startswith(ADDRESS_STEP) and re.fullmatch(r"https://management\.azure\.com/.+/providers/Microsoft\.Web/sites/.+/listCallbackUrl", uri)
                 calls = name.startswith("Workflow_-_") and uri == f"@{{body('{ADDRESS_STEP}{name.removeprefix('Workflow_-_')}')?['value']}}"
+                if ENTRA:
+                    posts = INVOKE_URI.fullmatch(uri) if name.startswith("Workflow_-_") else None
+                    asks = False
+                    calls = bool(posts) and posts["app"] == posts["workflow"] and (DEFINITIONS / f"{posts['app']}.json").is_file()
                 if not (STANDARD and action["type"] == "Http" and (asks or calls)):
                     found.append(name)
             walk(action.get("actions", {}))

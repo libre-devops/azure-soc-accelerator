@@ -320,5 +320,103 @@ class StandardRuleTests(unittest.TestCase):
             self.assertIn("does not give it the declared type and the value the deployment supplies", finding)
 
 
+AUDIENCE = "api://00000000-0000-0000-0000-000000000002"
+INVOKE = "https://callee.ase-example.p.azurewebsites.net/api/callee/triggers/When_called/invoke"
+
+
+def entra_gate():
+    """The same caller and callee, as the render gives them when a call carries a Microsoft Entra ID token."""
+    gate = standard_gate()
+    rendered = json.loads(gate["caller"]["definition"])
+    steps = rendered["actions"]["Scope_-_Work"]["actions"]["Condition_-_Open"]["actions"]
+    del steps[ADDRESS]
+    steps[CALL] = step(
+        "Http",
+        inputs={
+            "method": "POST",
+            "uri": INVOKE,
+            "queries": {"api-version": "2022-05-01"},
+            "authentication": {"type": "ManagedServiceIdentity", "audience": AUDIENCE},
+            "body": {"operation": "open"},
+        },
+    )
+    rendered["actions"]["Condition_-_Run_failed"]["actions"]["Compose_-_Calls"]["inputs"] = [{"name": CALL, "status": f"@{{actions('{CALL}')?['status']}}"}]
+    gate["caller"]["definition"] = json.dumps(rendered)
+    gate["caller"]["standard"]["workflow_json"] = json.dumps({"definition": {key: value for key, value in rendered.items() if key != "parameters"}, "kind": "Stateful"})
+    return gate
+
+
+class EntraRuleTests(unittest.TestCase):
+    """What a call that carries a Microsoft Entra ID token must be, each rule with the miss it finds."""
+
+    def found(self, change=None, package=None):
+        gate = entra_gate()
+        if change:
+            rendered = json.loads(gate["caller"]["definition"])
+            change(rendered, rendered["actions"]["Scope_-_Work"]["actions"]["Condition_-_Open"]["actions"])
+            gate["caller"]["definition"] = json.dumps(rendered)
+            gate["caller"]["standard"]["workflow_json"] = json.dumps({"definition": {key: value for key, value in rendered.items() if key != "parameters"}, "kind": "Stateful"})
+        if package:
+            package(gate["caller"]["standard"])
+        return render_definitions.standard_rules("caller", gate["caller"], gate, entra=True)
+
+    def assert_one(self, findings, text):
+        self.assertEqual(len(findings), 1, findings)
+        self.assertIn(text, findings[0])
+
+    def test_a_call_with_nothing_wrong_has_no_findings(self):
+        self.assertEqual(self.found(), [])
+        gate = entra_gate()
+        self.assertEqual(render_definitions.standard_rules("callee", gate["callee"], gate, entra=True), [])
+
+    def test_the_signed_form_of_a_call_does_not_pass_as_this_one(self):
+        gate = standard_gate()
+        findings = render_definitions.standard_rules("caller", gate["caller"], gate, entra=True)
+        self.assertTrue(any("asks Azure Resource Manager for no address" in finding for finding in findings), findings)
+        self.assertTrue(any("still asks Azure Resource Manager for a callback URL" in finding for finding in findings), findings)
+
+    def test_a_trigger_that_gives_out_its_own_address_is_not_a_request_for_another_apps(self):
+        def subscribes(rendered, steps):
+            rendered["triggers"]["Microsoft_Sentinel_incident"]["inputs"]["body"] = {"callback_url": "@{listCallbackUrl()}"}
+
+        self.assertEqual(self.found(subscribes), [])
+
+    def test_the_call_posts_to_the_trigger_of_a_rendered_app(self):
+        # A call that is not one is not counted as a call either, so the callees no longer match.
+        for change in (
+            lambda rendered, steps: steps[CALL]["inputs"].update(method="GET"),
+            lambda rendered, steps: steps[CALL]["inputs"].update(uri="https://example.com/anything"),
+        ):
+            findings = self.found(change)
+            self.assertTrue(any("it has to be an HTTP POST to the trigger of another app" in finding for finding in findings), findings)
+        for uri in (INVOKE.replace("https://callee.", "https://nowhere."), INVOKE.replace("/api/callee/", "/api/other/"), INVOKE.replace("When_called", "Other")):
+            findings = self.found(lambda rendered, steps, uri=uri: steps[CALL]["inputs"].update(uri=uri))
+            self.assertTrue(any("not a rendered app with that Request trigger" in finding for finding in findings), findings)
+
+    def test_the_call_signs_in_as_the_app_itself_for_the_audience_and_nothing_else(self):
+        for change in (
+            lambda rendered, steps: steps[CALL]["inputs"].pop("authentication"),
+            lambda rendered, steps: steps[CALL]["inputs"]["authentication"].update(audience="https://management.azure.com/"),
+            lambda rendered, steps: steps[CALL]["inputs"]["authentication"].update(type="Basic"),
+            lambda rendered, steps: steps[CALL]["inputs"]["authentication"].update(secret="anything"),
+        ):
+            self.assert_one(self.found(change), "it has to sign in as the app's own identity")
+
+    def test_the_address_needs_an_api_version_and_carries_no_signature(self):
+        self.assert_one(self.found(lambda rendered, steps: steps[CALL]["inputs"].pop("queries")), "the address of a trigger needs an api-version")
+        self.assert_one(self.found(lambda rendered, steps: steps[CALL]["inputs"]["queries"].update(sig="anything")), "its address carries a signature")
+
+    def test_every_call_names_the_one_audience(self):
+        def second(rendered, steps):
+            other = json.loads(json.dumps(steps[CALL]))
+            other["inputs"]["authentication"]["audience"] = "api://00000000-0000-0000-0000-000000000003"
+            steps["Workflow_-_Close_ticket"] = other
+
+        self.assert_one(self.found(second), "every call between apps names the one audience")
+
+    def test_the_callees_the_module_gives_are_the_apps_the_definition_calls(self):
+        self.assert_one(self.found(package=lambda standard: standard.update(callees=[])), "the callees would not let the calls in")
+
+
 if __name__ == "__main__":
     unittest.main()

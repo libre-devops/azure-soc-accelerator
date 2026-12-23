@@ -301,8 +301,9 @@ Inbound:
   Microsoft Sentinel and for Azure Monitor's action groups.
 - The dispatcher's access restriction allows only the Sentinel tag, and intake's allows only the
   action group tag.
-- Every other app accepts calls only through its private endpoint, from an app that has a role to
-  fetch its callback URL, or accepts no calls.
+- Every other app accepts calls only through its private endpoint, from an app it is told to let
+  in, or accepts no calls. By default the caller holds a role to fetch its callback URL. With
+  `app_call_authentication = "entra_id"` the caller signs in with its managed identity instead.
 - No scm site accepts external traffic.
 - The apps' own storage has public access disabled and is reached through private endpoints. The
   apps reach the ledger through a private endpoint as well.

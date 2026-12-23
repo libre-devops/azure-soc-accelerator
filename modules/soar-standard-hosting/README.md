@@ -69,8 +69,9 @@ Counts are for the seven default responders, which make fourteen apps.
 | Private endpoints | 53 | Blob, queue and table for each host storage account (42), blob for the package account (1), and one for each app another app calls (10). |
 | Private DNS zones | 10 | One for each called app, named exactly its host name and linked to the network. |
 | API connection | 1 | `azuresentinel`, in the form Standard uses (V2), with an access policy for the dispatcher's identity. |
-| Custom role | 1 | Reads a workflow trigger's callback URL, and nothing else. |
-| Role assignments | 20 | The custom role for each caller on each app it calls (19), and Storage Blob Data Contributor on the package account for whatever runs Terraform (1). |
+| App Service authentication settings | 10 | One for each app another app calls. With `app_call_authentication = "entra_id"` it accepts a Microsoft Entra ID token from the apps that call this one and from no other identity. With `signed_url` it is written switched off. |
+| Custom role | 1 | With `signed_url` only. Reads a workflow trigger's callback URL, and nothing else. |
+| Role assignments | 20 | With `signed_url`, the custom role for each caller on each app it calls (19). Storage Blob Data Contributor on the package account for whatever runs Terraform (1). |
 | Diagnostic settings | 14 | Each app's logs to the workspace. |
 | Workflow deployments | 14 | Each app's `workflow.json`, `parameters.json` and, for the dispatcher, `connections.json`. |
 
@@ -85,10 +86,12 @@ Each app keeps its public address, behind an access restriction that denies by d
 | Every other app | Nothing |
 
 An app that another app calls has a private endpoint. The access restriction does not apply to
-traffic through a private endpoint, so a called app is reached from inside the network only. The
-caller also needs the custom role on that app to read its callback URL. The pairs come from the
-definitions (each app's `callees`), so a call added to a template gets its role and its private
-endpoint without a second list to maintain. Every app's scm site denies all traffic.
+traffic through a private endpoint, so a called app is reached from inside the network only. Being
+inside the network is not enough to call it. With `signed_url` the caller also needs the custom role
+on that app to read its callback URL. With `entra_id` the caller's identity has to be on that app's
+list of allowed identities. The pairs come from the definitions (each app's `callees`), so a call
+added to a template is let in, and gets its private endpoint, without a second list to maintain.
+Every app's scm site denies all traffic.
 
 ## Requirements
 
@@ -128,6 +131,9 @@ Optional inputs:
 
 | Variable | Default | What it is |
 | --- | --- | --- |
+| `app_call_authentication` | `signed_url` | How an app another app calls knows its caller: `signed_url` (a role to read its callback URL) or `entra_id` (a Microsoft Entra ID token, checked by App Service authentication). It must be the choice `modules/soar` was given in `app_calls`. With `entra_id` an app can have at most 13 callers. |
+| `app_call_audience` | none | `api://<application id>` of the app registration that stands for calls between the apps. Required with `entra_id`. |
+| `microsoft_entra_authority` | `https://login.microsoftonline.com` | What the issuer a called app accepts tokens from is built from. Change it only for a national cloud. |
 | `plan_sku_name` | `I1v2` | Size of the plan. `I1mv2` has twice the memory. |
 | `package_allowed_ip_addresses` | `[]` | Public addresses allowed to upload to the package account. Empty turns its public network access off. |
 | `package_sas_type` | `user_delegation` | How the link an app takes its workflow from is signed. |
@@ -153,8 +159,10 @@ it belongs to. The package account is the prefix plus `pkg`.
 | Output | What it is |
 | --- | --- |
 | `logic_app_ids`, `identity_principal_ids`, `deployment_ids` | Each app's resource id, its own identity's object id and its workflow deployment's id, keyed by the app's name. `modules/soar` takes these in `standard`. |
-| `callback_readers` | For each caller, the apps it can call. |
-| `callback_role_definition_id` | The custom role. |
+| `app_call_authentication` | How an app another app calls knows its caller. |
+| `app_callers` | For each called app, the apps that call it. |
+| `callback_readers` | For each caller, the apps it calls. |
+| `callback_role_definition_id` | The custom role. Null with `entra_id`. |
 | `callee_private_ip_addresses` | The private address of each called app. |
 | `default_hostnames` | Each app's host name. |
 | `host_storage_account_ids`, `package_storage_account_id` | The storage accounts. |
@@ -167,7 +175,7 @@ All come from the Terraform Registry, under `libre-devops`:
 
 | Module | Version | Used for |
 | --- | --- | --- |
-| `logic-app-standard/azapi` | `~> 5.0` | The plan, the apps and their host storage |
+| `logic-app-standard/azapi` | `~> 5.1` | The plan, the apps, their host storage and their authentication settings |
 | `logic-app-standard-workflows/azapi` | `~> 5.4` | Each app's workflow |
 | `storage-account/azurerm` | `~> 5.4` | The package account |
 | `private-endpoint/azurerm` | `~> 5.1` | The private endpoints |

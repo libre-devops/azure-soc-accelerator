@@ -15,7 +15,9 @@ to one rule of how Azure decides whether a run failed (unended_catches below), l
 The render folder also renders the same workflows as Logic App Standard hosts them, one app for each
 workflow. Those go to build/standard: definitions and parameters as above, and apps/<app name> with
 the workflow.json and parameters.json the app is deployed with. With --check they are held to the
-same checks and to what the rewrite for Standard must have done (standard_rules below).
+same checks and to what the rewrite for Standard must have done (standard_rules below). They are
+rendered twice: as each call between apps asks for a signed callback URL (build/standard), and as
+each carries a Microsoft Entra ID token (build/standard-entra).
 
 Usage: render_definitions.py [--check] [--ldo-go PATH]
 """
@@ -40,8 +42,12 @@ RENDER = ROOT / "modules" / "soar" / "workflows" / "render"
 OUT = ROOT / "build" / "definitions"
 VALUES = ROOT / "build" / "parameters"
 STANDARD = ROOT / "build" / "standard"
+ENTRA = ROOT / "build" / "standard-entra"
 # The step that reads the address of another app's trigger (modules/soar/workflows, peer_call_steps).
 ADDRESS_STEP = "HTTP_-_Callback_URL_for_"
+# What a call between apps posts to when it carries a Microsoft Entra ID token: the callee's own host
+# name, then its workflow and trigger (modules/soar/workflows, peer_call_steps_entra_id).
+INVOKE_URI = re.compile(r"^https://(?P<app>[^./]+)\.(?P<suffix>[^/]+)/api/(?P<workflow>[^/]+)/triggers/(?P<trigger>[^/]+)/invoke$")
 ADDRESS_URI = re.compile(
     r"^https://management\.azure\.com/subscriptions/[^/]+/resourceGroups/[^/]+/providers/Microsoft\.Web/sites/(?P<app>[^/]+)"
     r"/hostruntime/runtime/webhooks/workflow/api/management/workflows/(?P<workflow>[^/]+)/triggers/(?P<trigger>[^/]+)/listCallbackUrl$"
@@ -63,15 +69,16 @@ def terraform(*arguments, stdin=None):
 
 
 def render():
-    """Give both gates: for each workflow, its definition and what the deployment supplies.
+    """Give the three gates: for each workflow, its definition and what the deployment supplies.
 
     "consumption" holds the Logic Apps as Consumption hosts them, and "standard" the same workflows
-    as Logic App Standard hosts them, each with what its app's package holds.
+    as Logic App Standard hosts them, each with what its app's package holds. "entra" is the
+    Standard render again, with each call between apps carrying a Microsoft Entra ID token.
     """
     terraform("init", "-backend=false", "-input=false")
     # Base64 keeps the value whole through the console, which would otherwise print it as quoted
     # HCL with its own escapes.
-    printed = terraform("console", stdin="base64encode(jsonencode({ consumption = local.gate, standard = local.gate_standard }))\n")
+    printed = terraform("console", stdin="base64encode(jsonencode({ consumption = local.gate, standard = local.gate_standard, entra = local.gate_entra }))\n")
     return json.loads(base64.b64decode(printed.strip().strip('"')))
 
 
@@ -104,16 +111,16 @@ def write(gate, out=OUT, values_out=VALUES):
     return paths
 
 
-def write_standard(gate):
-    """Write the Logic App Standard render to build/standard, replacing what was there.
+def write_standard(gate, folder=STANDARD):
+    """Write a Logic App Standard render to its build folder, replacing what was there.
 
     definitions and parameters are as for Consumption, for the checks. apps/<app name> holds the two
     files the app is deployed with, as Terraform built them.
     """
-    shutil.rmtree(STANDARD, ignore_errors=True)
-    paths = write(gate, STANDARD / "definitions", STANDARD / "parameters")
+    shutil.rmtree(folder, ignore_errors=True)
+    paths = write(gate, folder / "definitions", folder / "parameters")
     for name, workflow in sorted(gate.items()):
-        app = STANDARD / "apps" / name
+        app = folder / "apps" / name
         app.mkdir(parents=True)
         for file, text in (("workflow.json", workflow["standard"]["workflow_json"]), ("parameters.json", workflow["standard"]["parameters_json"])):
             (app / file).write_text(json.dumps(json.loads(text), indent=2) + "\n", encoding="utf-8")
@@ -280,38 +287,17 @@ def secured(action, what):
     return what in (((action.get("runtimeConfiguration") or {}).get("secureData") or {}).get("properties") or [])
 
 
-def standard_rules(name, workflow, gate):
-    """What the rewrite for Logic App Standard must have done to a definition: one line for each miss.
+def signed_url_rules(workflow, gate, actions, strings):
+    """A call by signed callback URL: two steps, and the address goes nowhere it could be read.
 
-    An app cannot call a workflow in another app with a Workflow action, so each such call is two
-    steps: one reads the address of the callee's trigger from Azure Resource Manager, and the call
+    One step reads the address of the callee's trigger from Azure Resource Manager, and the call
     posts to it. That address carries a signature anyone could call the callee with, so the rules
     here are mostly about where it may go: the step that reads it hides its outputs, the call
     hides its inputs, and nothing else in the definition reads it. result() gives the inputs and
     outputs of the steps directly inside a scope, hidden or not, so neither step may sit directly
-    inside a scope a result() names. The rest holds the app's package to the definition.
+    inside a scope a result() names (standard_rules checks that for every hidden step).
     """
     found = []
-    definition = json.loads(workflow["definition"])
-    actions = dict(every_action(definition.get("actions")))
-    strings = list(every_string(definition))
-
-    for step, action in actions.items():
-        if action.get("type") == "Workflow":
-            found.append(f"action {step}: it is still a Workflow action, which cannot call a workflow in another app")
-    if any("$connections" in text for _where, text in strings) or "$connections" in (definition.get("parameters") or {}):
-        found.append("it still names a connection through $connections, which a Standard workflow does not have")
-    for kind, steps in (("trigger", definition.get("triggers") or {}), ("action", actions)):
-        for step, action in steps.items():
-            inputs = action.get("inputs")
-            connection = (inputs.get("host") or {}).get("connection") if isinstance(inputs, dict) else None
-            if connection is None:
-                continue
-            if set(connection) != {"referenceName"}:
-                found.append(f"{kind} {step}: its connection has to be named by referenceName alone")
-            elif connection["referenceName"] not in workflow["standard"]["connections"]:
-                found.append(f"{kind} {step}: nothing wires the connection {connection['referenceName']} it names")
-
     callees = set()
     for step, action in actions.items():
         if not step.startswith(ADDRESS_STEP):
@@ -357,6 +343,86 @@ def standard_rules(name, workflow, gate):
     if sorted(callees) != workflow["standard"]["callees"]:
         found.append(f"it calls {sorted(callees)}, and the module says {workflow['standard']['callees']}: the roles would not match the calls")
 
+    return found
+
+
+def entra_rules(workflow, gate, actions, strings):
+    """A call with a Microsoft Entra ID token: one step, to the callee's own address, signed in.
+
+    Nothing asks Azure Resource Manager for an address, so no step may read one. Each call posts to
+    a rendered app's own host name, to the Request trigger of its one workflow, as the caller's own
+    identity and for the one audience every call in the render names. The address holds no
+    signature, so the call hides nothing from run history.
+    """
+    found = []
+    callees = set()
+    audiences = set()
+    for step, action in actions.items():
+        if step.startswith(ADDRESS_STEP):
+            found.append(f"action {step}: a call that carries a Microsoft Entra ID token asks Azure Resource Manager for no address")
+        if not step.startswith("Workflow_-_"):
+            continue
+        inputs = action.get("inputs") if isinstance(action.get("inputs"), dict) else {}
+        uri = INVOKE_URI.match(inputs.get("uri") or "")
+        if action.get("type") != "Http" or inputs.get("method") != "POST" or not uri:
+            found.append(f"action {step}: it has to be an HTTP POST to the trigger of another app, at https://<app>.<domain>/api/<workflow>/triggers/<trigger>/invoke")
+            continue
+        callees.add(uri["app"])
+        callee = gate.get(uri["app"])
+        trigger = json.loads(callee["definition"]).get("triggers", {}).get(uri["trigger"]) if callee else None
+        if uri["app"] != uri["workflow"] or trigger is None or trigger.get("type") != "Request":
+            found.append(f"action {step}: it calls {uri['trigger']} of {uri['workflow']} in {uri['app']}, which is not a rendered app with that Request trigger")
+        signs_in = inputs.get("authentication") if isinstance(inputs.get("authentication"), dict) else {}
+        if set(signs_in) != {"type", "audience"} or signs_in.get("type") != "ManagedServiceIdentity" or not re.fullmatch(r"api://[0-9a-f-]{36}", signs_in.get("audience") or ""):
+            found.append(f"action {step}: it has to sign in as the app's own identity, for the audience api://<application id> and nothing else")
+        else:
+            audiences.add(signs_in["audience"])
+        if not (inputs.get("queries") or {}).get("api-version"):
+            found.append(f"action {step}: the address of a trigger needs an api-version")
+        if any(key in (inputs.get("uri") or "") for key in ("sig=", "sp=", "sv=")) or any(key in (inputs.get("queries") or {}) for key in ("sig", "sp", "sv")):
+            found.append(f"action {step}: its address carries a signature, which a call with a token must not")
+    if len(audiences) > 1:
+        found.append(f"its calls ask for tokens for {sorted(audiences)}: every call between apps names the one audience")
+    # A request to Azure Resource Manager for another app's address ends /listCallbackUrl. The
+    # dispatcher's own trigger gives Microsoft Sentinel its address with the function
+    # listCallbackUrl(), which is not that and stays.
+    if any("/listCallbackUrl" in text for _where, text in strings):
+        found.append("it still asks Azure Resource Manager for a callback URL, which a call that carries a Microsoft Entra ID token has no use for")
+    if sorted(callees) != workflow["standard"]["callees"]:
+        found.append(f"it calls {sorted(callees)}, and the module says {workflow['standard']['callees']}: the callees would not let the calls in")
+    return found
+
+
+def standard_rules(name, workflow, gate, entra=False):
+    """What the rewrite for Logic App Standard must have done to a definition: one line for each miss.
+
+    An app cannot call a workflow in another app with a Workflow action, so each such call is an
+    HTTPS request, in one of two forms (signed_url_rules and entra_rules hold each to its own). The
+    rest holds the app's package to the definition.
+    """
+    found = []
+    definition = json.loads(workflow["definition"])
+    actions = dict(every_action(definition.get("actions")))
+    strings = list(every_string(definition))
+
+    for step, action in actions.items():
+        if action.get("type") == "Workflow":
+            found.append(f"action {step}: it is still a Workflow action, which cannot call a workflow in another app")
+    if any("$connections" in text for _where, text in strings) or "$connections" in (definition.get("parameters") or {}):
+        found.append("it still names a connection through $connections, which a Standard workflow does not have")
+    for kind, steps in (("trigger", definition.get("triggers") or {}), ("action", actions)):
+        for step, action in steps.items():
+            inputs = action.get("inputs")
+            connection = (inputs.get("host") or {}).get("connection") if isinstance(inputs, dict) else None
+            if connection is None:
+                continue
+            if set(connection) != {"referenceName"}:
+                found.append(f"{kind} {step}: its connection has to be named by referenceName alone")
+            elif connection["referenceName"] not in workflow["standard"]["connections"]:
+                found.append(f"{kind} {step}: nothing wires the connection {connection['referenceName']} it names")
+
+    found.extend(entra_rules(workflow, gate, actions, strings) if entra else signed_url_rules(workflow, gate, actions, strings))
+
     named = {scope for _where, text in strings for scope in re.findall(r"result\('([^']+)'\)", text)}
     for scope in sorted(named):
         for step, action in ((actions.get(scope) or {}).get("actions") or {}).items():
@@ -377,12 +443,12 @@ def standard_rules(name, workflow, gate):
     return found
 
 
-def check(gate, paths, ldo_go, standard=False):
+def check(gate, paths, ldo_go, standard=False, entra=False):
     """Check each definition. True when all pass."""
     passed = True
     for name, path in paths.items():
         definition = json.loads(path.read_text(encoding="utf-8"))
-        for finding in azure_limits(definition) + unended_catches(definition) + (standard_rules(name, gate[name], gate) if standard else []):
+        for finding in azure_limits(definition) + unended_catches(definition) + (standard_rules(name, gate[name], gate, entra) if standard else []):
             print(f"{path.relative_to(ROOT)}: {finding}")
             passed = False
         command = [ldo_go, "logicapp", "check", str(path), "--strict", "--schema"]
@@ -410,9 +476,12 @@ def main():
     print(f"Rendered {len(paths)} definitions to {OUT.relative_to(ROOT)}")
     standard = write_standard(gates["standard"])
     print(f"Rendered {len(standard)} Logic App Standard apps to {STANDARD.relative_to(ROOT)}")
+    entra = write_standard(gates["entra"], ENTRA)
+    print(f"Rendered {len(entra)} Logic App Standard apps that call each other with a Microsoft Entra ID token to {ENTRA.relative_to(ROOT)}")
     if arguments.check:
         passed = check(gates["consumption"], paths, arguments.ldo_go)
         passed = check(gates["standard"], standard, arguments.ldo_go, standard=True) and passed
+        passed = check(gates["entra"], entra, arguments.ldo_go, standard=True, entra=True) and passed
         if not passed:
             sys.exit(3)
 

@@ -1,3 +1,47 @@
+variable "app_calls" {
+  description = <<-EOT
+    How one Logic App Standard app calls another. Used only when hosting is standard.
+      authentication       signed_url (the default): the caller asks Azure Resource Manager for the
+                           callee's callback URL, which carries a signature, and posts to it. Azure
+                           throttles that request for a whole subscription, so it is tried again
+                           for about twenty-five minutes.
+                           entra_id: the caller posts to the callee's own address with a Microsoft
+                           Entra ID token for its own identity, and the callee's App Service
+                           authentication lets in only the identities it names. Nothing is asked of
+                           Azure Resource Manager. modules/soar-standard-hosting must be given the
+                           same choice, since it is what sets each callee's authentication.
+      audience             What a caller asks for a token for: api://<application id> of the app
+                           registration that stands for calls between the apps. Required for
+                           entra_id.
+      host_suffix          The apps' domain. A callee's host name is <app name>.<host_suffix>.
+                           Required for entra_id.
+      trigger_api_version  The api-version on the address of a callee's trigger.
+  EOT
+  type = object({
+    authentication      = optional(string, "signed_url")
+    audience            = optional(string)
+    host_suffix         = optional(string)
+    trigger_api_version = optional(string, "2022-05-01")
+  })
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = contains(["signed_url", "entra_id"], var.app_calls.authentication)
+    error_message = "app_calls.authentication must be signed_url or entra_id."
+  }
+
+  validation {
+    condition     = var.app_calls.authentication != "entra_id" || (var.app_calls.audience != null && var.app_calls.host_suffix != null)
+    error_message = "app_calls.audience and app_calls.host_suffix must both be given when app_calls.authentication is entra_id."
+  }
+
+  validation {
+    condition     = var.app_calls.audience == null || can(regex("^api://[0-9a-fA-F-]{36}$", var.app_calls.audience))
+    error_message = "app_calls.audience must be api://<application id>, as the prerequisites folder gives it."
+  }
+}
+
 variable "automation_rule_order" {
   description = "Where the two ticket automation rules run among the workspace's automation rules: the rule for a new incident takes this number, and the rule for a changed one the next. Lower runs first."
   type        = number

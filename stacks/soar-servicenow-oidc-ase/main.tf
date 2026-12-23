@@ -34,6 +34,11 @@ module "soar" {
   platform    = local.upstream
 
   hosting = "standard"
+  app_calls = {
+    authentication = var.app_call_authentication
+    audience       = var.app_call_audience
+    host_suffix    = local.app_host_suffix
+  }
   standard = {
     logic_app_ids          = module.hosting.logic_app_ids
     identity_principal_ids = module.hosting.identity_principal_ids
@@ -88,6 +93,10 @@ module "hosting" {
 
   resource_group_name = local.soar_rg_name
   apps                = module.soar.standard_apps
+
+  # How a callee knows its caller: the same choice modules/soar wrote the calls with.
+  app_call_authentication = var.app_call_authentication
+  app_call_audience       = var.app_call_audience
 
   app_service_environment_id = module.app_service_environment.ids[local.ase_name]
   app_host_suffix            = local.app_host_suffix

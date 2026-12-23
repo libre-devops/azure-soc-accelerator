@@ -1,6 +1,6 @@
 # The Logic App Standard apps the SOAR runs in on the enterprise tier: one app for each workflow,
 # on one plan in an App Service Environment v3, with what each app needs around it (host storage,
-# private endpoints, the role to call another app, its workflow). modules/soar renders the
+# private endpoints, what lets another app call it, its workflow). modules/soar renders the
 # workflows and says what each app is (its output standard_apps); this module builds the apps and
 # gives their ids and identities back. Blocks are ordered by dependency, top to bottom.
 
@@ -9,6 +9,15 @@ data "azurerm_client_config" "current" {}
 locals {
   # The apps another app calls. Each gets a private endpoint, and a DNS zone of its own host name.
   callees = toset(flatten([for app in values(var.apps) : app.callees]))
+
+  # Who calls each callee: the pairs the definitions hold, turned round, in name order.
+  callers = { for callee in local.callees : callee => sort([for name, app in var.apps : name if contains(app.callees, callee)]) }
+
+  # How a callee knows its caller (var.app_call_authentication). With entra_id the audience is
+  # api://<application id>, and the application id is what App Service authentication is given.
+  entra              = var.app_call_authentication == "entra_id"
+  app_call_client_id = local.entra ? trimprefix(var.app_call_audience, "api://") : null
+  token_issuer       = "${var.microsoft_entra_authority}/${data.azurerm_client_config.current.tenant_id}/v2.0"
 
   # A storage account name is at most 24 lowercase letters and digits, and unique in Azure. An app's
   # name does not fit, and a number for its place in a list would move when a responder is added,
@@ -50,12 +59,52 @@ locals {
   callback_role_name = "Logic App Standard callback URL reader (${var.resource_group_name})"
 }
 
+# App Service authentication on each app another app calls. With entra_id it accepts a Microsoft
+# Entra ID token issued for the audience, and only from the identities of the apps that call this
+# one: Microsoft Entra ID gives any identity in the tenant a token for an audience, so the list is
+# what keeps everything else out. The app registration has no secret and none is set here, since
+# checking a token needs only Microsoft's public signing keys. The list is never empty, because
+# a callee is by definition an app something calls. That matters: App Service authentication
+# reads an empty list as no restriction at all. With signed_url the settings are written switched
+# off, so a stack that goes back from entra_id stops checking tokens. The registration and the list
+# stay on the app, unused: seen in Azure, where the app then took its signed URL as before.
+#
+# It is given to the apps module below, which reads the callers' identities from its own outputs.
+# That is not a circle: the module writes these settings after it has created every app.
+locals {
+  app_authentication = {
+    for callee in local.callees : callee => {
+      auth_enabled = local.entra
+      active_directory_v2 = local.entra ? {
+        client_id            = local.app_call_client_id
+        tenant_auth_endpoint = local.token_issuer
+        allowed_audiences    = [local.app_call_client_id, var.app_call_audience]
+        allowed_identities   = [for caller in local.callers[callee] : module.apps.identity_principal_ids[caller].system_assigned]
+      } : null
+    }
+  }
+
+  # signed_url only: each caller holds the callback role on each app it calls and on nothing else,
+  # one entry for each pair. The pairs are read from the definitions (an app's callees), so a call
+  # added to a template gets its role without a second list to keep.
+  callback_reader_assignments = merge([
+    for caller, app in var.apps : {
+      for callee in app.callees : "${caller}_reads_${callee}" => {
+        scope          = module.apps.logic_app_ids[callee]
+        principal_ids  = [module.apps.identity_principal_ids[caller].system_assigned]
+        role_ids       = [time_sleep.callback_role["callback"].triggers.role_definition_id]
+        principal_type = "ServicePrincipal"
+      }
+    } if !local.entra
+  ]...)
+}
+
 # The plan and the apps. An app on an Isolated v2 plan reaches its host storage as an identity the
 # module creates for it, with no account key, and each app gets an account of its own, closed to
 # the public network.
 module "apps" {
   source  = "libre-devops/logic-app-standard/azapi"
-  version = "~> 5.0"
+  version = "~> 5.1"
 
   resource_group_id = var.resource_group_id
   location          = var.location
@@ -104,6 +153,8 @@ module "apps" {
       tags = { "hidden-title" = app.title }
     }
   }
+
+  auth_settings_v2 = local.app_authentication
 
   # An app's first start needs its storage endpoints and their DNS records in place.
   app_dependency_ids = concat(values(module.storage_private_endpoints.ids), var.dependency_ids)
@@ -279,13 +330,14 @@ resource "time_sleep" "package_writer" {
 }
 
 # Creating a diagnostic setting on an app restarts its deployment service, and a workflow deployed
-# in that moment fails. The deployments read each app's id through this, so they come after it.
+# in that moment fails. Writing its authentication settings changes the app as well. The
+# deployments read each app's id through this, so they come after both.
 resource "time_sleep" "apps_settled" {
   create_duration = var.app_settle_wait
 
   triggers = module.apps.logic_app_ids
 
-  depends_on = [module.diagnostics]
+  depends_on = [module.diagnostics, module.apps]
 }
 
 # The dispatcher's connection to Microsoft Sentinel: the trigger an automation rule calls. It signs
@@ -318,15 +370,16 @@ module "sentinel_connection" {
   }
 }
 
-# What lets one app call another: a role with one action, reading a workflow trigger's callback URL
-# through Azure Resource Manager. The nearest built-in role, Logic Apps Standard Operator, also
-# allows reading run history, starting and stopping an app and writing to it.
+# signed_url only. What lets one app call another: a role with one action, reading a workflow
+# trigger's callback URL through Azure Resource Manager. The nearest built-in role, Logic Apps
+# Standard Operator, also allows reading run history, starting and stopping an app and writing to
+# it. With entra_id nothing asks for a callback URL, so there is no role and nobody holds it.
 module "callback_role" {
   source  = "libre-devops/role-assignment/azurerm"
   version = "~> 5.1"
 
   role_definitions = {
-    (local.callback_role_name) = {
+    for name in local.entra ? [] : [local.callback_role_name] : name => {
       scope       = var.resource_group_id
       description = "Reads a Logic App Standard workflow trigger's callback URL through Azure Resource Manager, and nothing else."
       permissions = {
@@ -338,6 +391,8 @@ module "callback_role" {
 
 # A new role takes a moment to become assignable.
 resource "time_sleep" "callback_role" {
+  for_each = toset(local.entra ? [] : ["callback"])
+
   create_duration = "60s"
 
   triggers = {
@@ -345,23 +400,11 @@ resource "time_sleep" "callback_role" {
   }
 }
 
-# Each caller holds the role on each app it calls and on nothing else, one entry for each pair. The
-# pairs are read from the definitions (an app's callees), so a call added to a template gets its
-# role without a second list to keep.
 module "callback_readers" {
   source  = "libre-devops/role-assignment/azurerm"
   version = "~> 5.1"
 
-  role_assignments = merge([
-    for caller, app in var.apps : {
-      for callee in app.callees : "${caller}_reads_${callee}" => {
-        scope          = module.apps.logic_app_ids[callee]
-        principal_ids  = [module.apps.identity_principal_ids[caller].system_assigned]
-        role_ids       = [time_sleep.callback_role.triggers.role_definition_id]
-        principal_type = "ServicePrincipal"
-      }
-    }
-  ]...)
+  role_assignments = local.callback_reader_assignments
 }
 
 # Each app's one workflow, with its parameters and, for the dispatcher, its connection. The

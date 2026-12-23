@@ -1,3 +1,13 @@
+output "app_call_authentication" {
+  description = "How one app calls another: signed_url or entra_id."
+  value       = module.hosting.app_call_authentication
+}
+
+output "app_callers" {
+  description = "Which apps call each app another app calls: for each callee, its callers by name. With entra_id these are the only identities the callee lets in."
+  value       = module.hosting.app_callers
+}
+
 output "app_service_environment_id" {
   description = "Resource id of the App Service Environment the apps run in."
   value       = module.app_service_environment.ids[local.ase_name]
@@ -6,6 +16,11 @@ output "app_service_environment_id" {
 output "automation_rule_ids" {
   description = "Resource ids of the automation rules that send incidents to the dispatcher, keyed by rule label."
   value       = module.soar.automation_rule_ids
+}
+
+output "callback_readers" {
+  description = "Which app calls which: for each caller, the apps it calls, read from the definitions."
+  value       = module.hosting.callback_readers
 }
 
 output "callee_private_ip_addresses" {

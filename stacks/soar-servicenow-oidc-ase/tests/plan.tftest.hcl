@@ -218,6 +218,66 @@ run "plans_from_nothing" {
   }
 }
 
+run "with_a_microsoft_entra_id_token_no_app_asks_for_a_callback_url" {
+  command = plan
+
+  variables {
+    app_call_authentication = "entra_id"
+    app_call_audience       = "api://99999999-9999-9999-9999-999999999999"
+  }
+
+  assert {
+    condition     = output.app_call_authentication == "entra_id" && length(output.app_callers) == 10
+    error_message = "Each of the ten apps another app calls names its callers."
+  }
+
+  assert {
+    condition = (
+      output.app_callers["logic-ldo-uks-default-ticket-servicenow"] == tolist([
+        "logic-ldo-uks-default-intake", "logic-ldo-uks-default-responder-cloud", "logic-ldo-uks-default-responder-default", "logic-ldo-uks-default-responder-email",
+        "logic-ldo-uks-default-responder-endpoint", "logic-ldo-uks-default-responder-identity", "logic-ldo-uks-default-responder-purview", "logic-ldo-uks-default-responder-xdr",
+        "logic-ldo-uks-default-sync",
+      ])
+      && output.app_callers["logic-ldo-uks-default-skipped"] == tolist(["logic-ldo-uks-default-dispatcher"])
+      && output.app_callers["logic-ldo-uks-default-sync"] == tolist(["logic-ldo-uks-default-dispatcher", "logic-ldo-uks-default-sweep"])
+    )
+    error_message = "A called app lets in the apps whose definitions call it, and no other: the ticket Logic App its nine callers, skipped the dispatcher, sync the dispatcher and the sweep."
+  }
+
+  assert {
+    condition = alltrue([
+      for name, app in module.soar.standard_apps :
+      length(regexall("/listCallbackUrl\"", app.workflow_json)) == 0
+    ])
+    error_message = "With a Microsoft Entra ID token no app asks Azure Resource Manager for another app's callback URL."
+  }
+
+  assert {
+    condition = alltrue([
+      for name, app in module.soar.standard_apps :
+      length(regexall("\"uri\":\\s*\"https://logic-ldo-uks-default-[a-z-]+\\.ase-ldo-uks-default-001\\.p\\.azurewebsites\\.net/api/", app.workflow_json))
+      == length(regexall("\"audience\":\\s*\"api://99999999-9999-9999-9999-999999999999\"", app.workflow_json))
+    ])
+    error_message = "Every call to another app posts to that app's host name in this App Service Environment, and asks for a token for the audience the stack was given."
+  }
+
+  # The pairs are the same whichever way a callee knows its caller.
+  assert {
+    condition     = module.hosting.callback_readers == run.plans_from_nothing.callback_readers
+    error_message = "Each app calls the same apps with a Microsoft Entra ID token as with a signed callback URL."
+  }
+}
+
+run "a_microsoft_entra_id_token_needs_the_audience" {
+  command = plan
+
+  variables {
+    app_call_authentication = "entra_id"
+  }
+
+  expect_failures = [var.app_call_authentication]
+}
+
 run "the_ticket_systems_addresses_must_be_named" {
   command = plan
 

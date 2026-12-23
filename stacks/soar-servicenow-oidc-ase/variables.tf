@@ -10,6 +10,33 @@ variable "allow_runner_ip" {
   default     = true
 }
 
+variable "app_call_audience" {
+  description = "api://<application id> of the app registration that stands for calls between the apps, as this stack's prerequisites folder gives it (its output app_call_audience). A caller asks Microsoft Entra ID for a token for it, and a callee accepts no other. It is an audience and nothing more: it has no secret, and nothing signs in as it. Required when app_call_authentication is entra_id, and not used otherwise."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.app_call_audience == null || can(regex("^api://[0-9a-fA-F-]{36}$", var.app_call_audience))
+    error_message = "app_call_audience must be api://<application id>, as the prerequisites folder gives it."
+  }
+}
+
+variable "app_call_authentication" {
+  description = "How one app calls another. signed_url (the default): the caller asks Azure Resource Manager for the callee's callback URL, which carries a signature, and posts to it. Azure throttles that request for a whole subscription, so under a burst of incidents a call waits for minutes. entra_id: the caller posts to the callee's own address with a Microsoft Entra ID token for its own identity, and the callee lets in only the apps that call it. Nothing is asked of Azure Resource Manager and no address carries a signature. It needs app_call_audience, from this stack's prerequisites folder. No secret is stored either way."
+  type        = string
+  default     = "signed_url"
+
+  validation {
+    condition     = contains(["signed_url", "entra_id"], var.app_call_authentication)
+    error_message = "app_call_authentication must be signed_url or entra_id."
+  }
+
+  validation {
+    condition     = var.app_call_authentication != "entra_id" || var.app_call_audience != null
+    error_message = "app_call_audience must be given when app_call_authentication is entra_id: apply this stack's prerequisites folder and pass its output app_call_audience."
+  }
+}
+
 variable "ase_subnet_prefix" {
   description = "Address prefix of the App Service Environment's subnet. Microsoft recommends a /24."
   type        = string

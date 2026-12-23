@@ -1124,6 +1124,7 @@ The variables changed most often:
 | `automation_rule_order` | `100` | The order of the two rules among the workspace's automation rules. The rule for a new incident uses this number, and the rule for a changed incident uses the next. |
 | `hosting` | `consumption` | Where the Logic Apps run. `standard` is the enterprise tier: one Logic App Standard app for each workflow, built by `modules/soar-standard-hosting`. |
 | `standard` | none | Required with `hosting = "standard"`: each app's resource id, its identity's object id and its workflow deployment's id, keyed by the app's name. They are outputs of `modules/soar-standard-hosting`. |
+| `app_calls` | `{}` | Only with `hosting = "standard"`: how one app calls another. `authentication` is `signed_url` (the default: the caller asks Azure Resource Manager for the callee's signed callback URL) or `entra_id` (the caller sends a Microsoft Entra ID token for its own identity, which needs `audience`, `api://<application id>`, and `host_suffix`, the apps' domain). `modules/soar-standard-hosting` must be given the same choice. See [Calls between apps](../../docs/enterprise-tier.md#calls-between-apps). |
 
 `variables.tf` describes every variable. The SOAR stacks expose the same settings as flat variables
 (`servicenow_table`, `jira_labels`, and so on) and pass on only the ones that are set, so each
@@ -1148,9 +1149,10 @@ just test-app    # compile the Jira app and run its tests
 
 - `scripts/render_definitions.py` renders each definition with placeholder values and passes it to
   `ldo-go logicapp check`, along with the parameters and connections the stack supplies. It renders
-  the same workflows for Logic App Standard as well, into `build/standard`, and holds those to the
-  rules in the [enterprise tier design](../../docs/enterprise-tier.md#how-the-two-steps-are-rendered).
-  `just gate` runs the scenarios against both.
+  the same workflows for Logic App Standard as well, once for each way one app calls another
+  (`build/standard` and `build/standard-entra`), and holds those to the rules in the
+  [enterprise tier design](../../docs/enterprise-tier.md#calls-between-apps). `just gate` runs the
+  scenarios against all three.
 - `tests/definitions/scenarios.py` runs each rendered definition against a synthetic incident with
   every call mocked, and asserts the path taken and what was sent. The cases include a claim that is
   rejected, a responder that is overtaken, a ticket system that refuses, a ledger that cannot be

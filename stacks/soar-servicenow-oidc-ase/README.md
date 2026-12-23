@@ -19,7 +19,7 @@ questions.
 | Network | Microsoft's shared service | Your virtual network, with a network security group on each subnet |
 | Who can call the dispatcher | Any address, with the trigger's signed URL | The `AzureSentinel` service tag, with the signed URL |
 | Who can call intake | Any address, with the trigger's signed URL | The `ActionGroup` service tag and any address ranges you name, with the signed URL |
-| One Logic App calling another | The built-in Workflow action | Two steps: read the callback URL as the caller's own identity, then post to the called app's private endpoint |
+| One Logic App calling another | The built-in Workflow action | An HTTPS request to the called app's private endpoint. By default the caller first reads the called app's signed callback URL as its own identity. With `app_call_authentication = "entra_id"` it sends a Microsoft Entra ID token instead. See [Calls between apps](#calls-between-apps) |
 | The ledger | Through its firewall, one rule for each Logic App | Through a private endpoint in this network |
 | Outbound traffic | From addresses shared with every Consumption Logic App in the region | From the ASE subnet, to named destinations only |
 | Cost with no incidents | A few US dollars a month | About GBP 0.85 an hour, for as long as the ASE exists |
@@ -76,6 +76,26 @@ internet is a decision. Name the address ranges ServiceNow publishes for your in
 `["Internet"]` allows any public address, for an estate that filters outbound traffic at its own
 firewall.
 
+## Calls between apps
+
+`app_call_authentication` chooses how an app knows which app is calling it. No secret is stored
+either way. [docs/enterprise-tier.md](../../docs/enterprise-tier.md#calls-between-apps) has the
+design of both.
+
+| | `signed_url` (the default) | `entra_id` |
+| --- | --- | --- |
+| How a call is made | The caller asks Azure Resource Manager for the called app's signed callback URL, then posts to it | The caller posts to the called app's own address with a Microsoft Entra ID token for its own managed identity |
+| What lets a caller in | A custom role on the called app, for that one action | The called app's App Service authentication, which accepts a token only from the apps that call it |
+| Under a burst of incidents | Azure throttles the request for the URL for a whole subscription, so a call can wait for minutes | Nothing is asked of Azure Resource Manager |
+| Needed first | Nothing | `app_call_audience`, from this stack's [prerequisites](prerequisites/README.md): an app registration with no secret |
+| Limit | The throttle | An app can be called by at most 13 apps |
+
+`entra_id` has been tested in Azure on an ordinary plan, and not yet on an ASE
+([results](../../docs/enterprise-tier.md#a-call-with-a-microsoft-entra-id-token-in-azure)), so
+`signed_url` is the default. With `entra_id` a called app still accepts its signed URL as well.
+Changing from one to the other is one apply. It restarts the apps, so apply between test runs, not
+during one.
+
 ## Requirements
 
 [docs/servicenow.md](../../docs/servicenow.md) covers the ServiceNow setup, in order. The stack
@@ -107,13 +127,16 @@ get-started tier. See [docs/defender.md](../../docs/defender.md).
 
 Apply it after the numbered stacks. An ASE takes one write at a time, so the fourteen apps are
 created one after another. The first apply took 44 minutes in the live test, and a change to the
-definitions took 4. A change restarts the apps it touches, so apply between test runs, not during
-one.
+definitions took 4. If the plan has not finished in about 30 minutes, its create may have been
+left unfinished by a gateway timeout: [Limits found](../../docs/enterprise-tier.md#limits-found)
+says how to tell and how to recover without rebuilding the ASE. A change restarts the apps it
+touches, so apply between test runs, not during one.
 
 ```sh
-just soar=servicenow-oidc apply prerequisites   # run once, first: creates the app registration
+just soar=servicenow-oidc apply prerequisites       # run once, first: the app registration for ServiceNow
+just soar=servicenow-oidc-ase apply prerequisites   # only for app_call_authentication = "entra_id"
 just soar=servicenow-oidc-ase apply soar
-just servicenow-setup                           # the instance accepts the new ticket identity
+just servicenow-setup                               # the instance accepts the new ticket identity
 ```
 
 To tear it down: `just soar=servicenow-oidc-ase destroy soar`.
@@ -151,6 +174,8 @@ stack:
 | `connectors_service_tag` | `AzureConnectors` | The service tag for Microsoft's managed connectors. `AzureConnectors.UKSouth`, for example, allows one region only. |
 | `deny_other_outbound` | `true` | Denies every outbound destination the rules do not name. |
 | `allow_runner_ip` | `true` | Allows the public address of whatever runs Terraform to upload to the package storage account. |
+| `app_call_authentication` | `signed_url` | How one app calls another: `signed_url` or `entra_id`. See [Calls between apps](#calls-between-apps). |
+| `app_call_audience` | none | `api://<application id>` of the app registration that stands for calls between the apps: the prerequisites' `app_call_audience` output. Required with `entra_id`. |
 | `intake_allowed_caller_ips` | `[]` | Address ranges allowed to call intake as well as Azure Monitor's action groups. Empty lets in nobody else. |
 | `package_sas_type` | `user_delegation` | How the link an app takes its workflow from is signed. |
 | `diagnostic_log_categories` | `["WorkflowRuntime", "AppServiceIPSecAuditLogs"]` | The log categories each app sends to the workspace: the run history and the firewall log. Empty sends all of them, which adds the host's own logs (about six times the size of the run history). |
@@ -170,6 +195,8 @@ app, so this restriction is broader than on the get-started tier. Who can assign
 | `workflow_names`, `workflow_ids` | The apps. Each holds one workflow of the same name. |
 | `dispatcher_playbook_id` | The id Microsoft Sentinel runs the dispatcher by: the app's id, then `/workflows/` and the workflow's name. |
 | `default_hostnames` | Each app's host name. |
+| `app_call_authentication` | How one app calls another: `signed_url` or `entra_id`. |
+| `app_callers` | For each app another app calls, the apps that call it. With `entra_id` these are the only identities it lets in. |
 | `callee_private_ip_addresses` | The private address of each app another app calls. |
 | `automation_rule_ids` | The automation rules that run the dispatcher. |
 | `app_service_environment_id`, `virtual_network_id` | The ASE and the network. |

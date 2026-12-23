@@ -1,3 +1,30 @@
+variable "app_call_audience" {
+  description = "api://<application id> of the app registration that stands for calls between the apps: what a caller asks Microsoft Entra ID for a token for, and the only audience a callee accepts. The app registration is an audience and nothing more, with no secret. Required when app_call_authentication is entra_id, and not used otherwise."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.app_call_audience == null || can(regex("^api://[0-9a-fA-F-]{36}$", var.app_call_audience))
+    error_message = "app_call_audience must be api://<application id>, as the prerequisites folder gives it."
+  }
+}
+
+variable "app_call_authentication" {
+  description = "How an app another app calls knows its caller. It must be the choice modules/soar was given (its app_calls.authentication), which is what writes the calls. signed_url (the default): each caller holds a role, on each app it calls, to read that app's signed callback URL from Azure Resource Manager. entra_id: each callee's App Service authentication accepts a Microsoft Entra ID token for app_call_audience from the identities of the apps that call it, and there is no role. Microsoft limits that list to 500 characters, which is 13 callers for one app."
+  type        = string
+  default     = "signed_url"
+
+  validation {
+    condition     = contains(["signed_url", "entra_id"], var.app_call_authentication)
+    error_message = "app_call_authentication must be signed_url or entra_id."
+  }
+
+  validation {
+    condition     = var.app_call_authentication != "entra_id" || var.app_call_audience != null
+    error_message = "app_call_audience must be given when app_call_authentication is entra_id."
+  }
+}
+
 variable "app_host_suffix" {
   description = "What follows an app's name in its host name. For an External App Service Environment v3 it is <ASE name>.p.azurewebsites.net. Each app another app calls gets a private DNS zone named <app>.<this>."
   type        = string
@@ -83,6 +110,12 @@ variable "log_analytics_workspace_id" {
   description = "Resource id of the Log Analytics workspace the apps' logs go to: the Microsoft Sentinel workspace."
   type        = string
   nullable    = false
+}
+
+variable "microsoft_entra_authority" {
+  description = "The Microsoft Entra ID sign-in address the issuer a callee accepts tokens from is built from: <this>/<tenant id>/v2.0. Change it only for a national cloud. Used only when app_call_authentication is entra_id."
+  type        = string
+  default     = "https://login.microsoftonline.com"
 }
 
 variable "package_allowed_ip_addresses" {

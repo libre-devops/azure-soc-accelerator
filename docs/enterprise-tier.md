@@ -8,6 +8,7 @@ ServiceNow and destroyed in one sitting.
 | Logic App definitions for Standard | Built. `modules/soar/workflows` takes `hosting = "standard"`. `just gate` renders them, checks them and runs the scenario tests against them |
 | Stack, network, ASE, apps, roles | Built: `stacks/soar-servicenow-oidc-ase`, with `modules/soar-standard-hosting`. Applied in Azure at the first attempt |
 | Tests in Azure | `just e2e` passed, and so did every `just suite` scenario that runs on this tier. [Live test results](#live-test-results) has the numbers and the limits found |
+| Calls between apps with a Microsoft Entra ID token | Built as a setting, `app_call_authentication = "entra_id"`. The call, the refusals and the settings were tested in Azure on three apps on an ordinary plan ([results](#a-call-with-a-microsoft-entra-id-token-in-azure)). Not run on an ASE yet, so the default is `signed_url`, the method the ASE test used |
 | Dashboard and alerts on Standard run history | Not built |
 
 The enterprise tier runs the same SOAR on Logic App Standard, in an External App Service Environment
@@ -47,14 +48,18 @@ With the default responders there are fourteen apps, all on one Isolated v2 plan
 
 | App | Triggered by | Inbound access | Roles on its own identity |
 | --- | --- | --- | --- |
-| `dispatcher` | Sentinel automation rules, and Sentinel again when sweep or watch request a run | Public address, `AzureSentinel` tag only | Ledger, incident rows, Sentinel Responder. Can fetch the callback URL of each responder, of skipped and of sync |
-| `responder-<key>` (seven) | The dispatcher | Its private endpoint only | Ledger, incident rows, Sentinel Responder. Can fetch the callback URL of `ticket-servicenow` |
+| `dispatcher` | Sentinel automation rules, and Sentinel again when sweep or watch request a run | Public address, `AzureSentinel` tag only | Ledger, incident rows, Sentinel Responder. Calls each responder, skipped and sync |
+| `responder-<key>` (seven) | The dispatcher | Its private endpoint only | Ledger, incident rows, Sentinel Responder. Calls `ticket-servicenow` |
 | `skipped` | The dispatcher | Its private endpoint only | Ledger, incident rows, Sentinel Responder. It calls no other app |
 | `ticket-servicenow` | The responders, sync and intake | Its private endpoint only | No Azure role. The ticket identity is attached only to this app |
-| `sync` | The dispatcher and the sweep | Its private endpoint only | Ledger, incident rows, Sentinel Responder. Can fetch the callback URL of `ticket-servicenow` |
-| `sweep` | Its timer | None: its access restriction allows no address, and it has no private endpoint | Incident rows, Sentinel Responder, Microsoft Sentinel Playbook Operator on the dispatcher. Can fetch the callback URL of `sync` |
+| `sync` | The dispatcher and the sweep | Its private endpoint only | Ledger, incident rows, Sentinel Responder. Calls `ticket-servicenow` |
+| `sweep` | Its timer | None: its access restriction allows no address, and it has no private endpoint | Incident rows, Sentinel Responder, Microsoft Sentinel Playbook Operator on the dispatcher. Calls `sync` |
 | `watch` | Its timer | None | Sentinel Responder, Microsoft Sentinel Playbook Operator on the dispatcher |
-| `intake` | The health action group, and any other caller named by address | Public address, the `ActionGroup` tag and the ranges in `intake_allowed_caller_ips` | Can fetch the callback URL of `ticket-servicenow` (it has no identity on Consumption) |
+| `intake` | The health action group, and any other caller named by address | Public address, the `ActionGroup` tag and the ranges in `intake_allowed_caller_ips` | Calls `ticket-servicenow` (it has no identity on Consumption) |
+
+An app that calls another is let in by that app in one of two ways, described under
+[Calls between apps](#calls-between-apps): a role to fetch its callback URL, or its own identity on
+that app's list of allowed callers.
 
 Every app's scm site denies all traffic. Code is deployed through Azure Resource Manager, which the
 earlier ASE proof showed works with the scm site closed.
@@ -62,26 +67,54 @@ earlier ASE proof showed works with the scm site closed.
 ## Calls between apps
 
 On Consumption, one Logic App calls another with the built-in Workflow action. On Standard, that
-action can reach only workflows in the same app. With one app per workflow, each call therefore
-becomes two steps. This is the pattern tested in the
-[private-ase example](https://github.com/libre-devops/terraform-azapi-logic-app-standard-workflows/tree/main/examples/private-ase):
+action can reach only workflows in the same app. With one app per workflow, each call is therefore
+an HTTPS request to the callee's trigger, through the callee's private endpoint. The stack's
+`app_call_authentication` chooses how the callee knows its caller. No secret is stored either way.
 
-1. The caller uses its own identity to request the callee's callback URL from Azure Resource
-   Manager. A custom role grants only that action
-   (`Microsoft.Web/sites/hostruntime/webhooks/api/workflows/triggers/listCallbackUrl/action`),
-   scoped to that callee.
-2. The caller posts to the URL through the callee's private endpoint. Secure inputs and outputs keep
-   the signature out of run history.
+| | `signed_url` (the default) | `entra_id` |
+| --- | --- | --- |
+| Steps in the caller | Two: request the callee's callback URL from Azure Resource Manager, then post to it | One: post to the callee's own address with a Microsoft Entra ID token |
+| What the caller proves itself with | The signature in the URL | A token issued to its own managed identity for each call |
+| What lets a caller in | A custom role on the callee, for one action (`Microsoft.Web/sites/hostruntime/webhooks/api/workflows/triggers/listCallbackUrl/action`) | The callee's App Service authentication, which accepts the token only from the identities of the apps that call it |
+| Requests to Azure Resource Manager for each call | One, which Azure throttles for a whole subscription ([Limits found](#limits-found)) | None |
+| What is hidden from run history | The first step's outputs and the call's inputs, which hold the signed URL | Nothing: the address carries no signature |
+| Needed before the first apply | Nothing | An app registration with no secret, from the stack's [prerequisites](../stacks/soar-servicenow-oidc-ase/prerequisites/README.md) |
+| Limit | The throttle | 13 callers for one app: Microsoft limits the list of identities to 500 characters |
 
-No secret is stored, and a callee accepts calls only from a caller that is inside the network and
-has the role.
+`signed_url` is the pattern tested in the
+[private-ase example](https://github.com/libre-devops/terraform-azapi-logic-app-standard-workflows/tree/main/examples/private-ase).
 
 The definitions remain a single set of templates. A hosting switch in `modules/soar/workflows`
-renders the Workflow action as these two steps on Standard, and renders the Sentinel trigger's
-connection in the form Standard uses (`connections.json`, with an access policy for the dispatcher's
-identity). `just gate` renders and checks both hosting types.
+renders the Workflow action in one of these two forms on Standard, and renders the Sentinel
+trigger's connection in the form Standard uses (`connections.json`, with an access policy for the
+dispatcher's identity). `just gate` renders and checks Consumption and both Standard forms.
 
-### How the two steps are rendered
+### A call with a Microsoft Entra ID token
+
+The caller posts to `https://<app>.<ASE domain>/api/<workflow>/triggers/<trigger>/invoke`, signed in
+as its own identity for the audience `api://<application id>`. The call keeps its name, so every
+step that reads its result reads it as before.
+
+Each app another app calls has App Service authentication set by `modules/soar-standard-hosting`:
+
+| Setting | Value | Why |
+| --- | --- | --- |
+| Issuer | `https://login.microsoftonline.com/<tenant id>/v2.0` | Only this tenant's version 2 tokens |
+| Audience | The app registration's id, and `api://<application id>` | Only tokens issued for calls between the apps |
+| Allowed identities | The object ids of the apps that call this one, read from the definitions | Microsoft Entra ID gives any identity in the tenant a token for an audience. This list is what refuses the others |
+| Client secret | None | Checking a token needs only Microsoft's public signing keys |
+| Unauthenticated requests | Passed to the Logic Apps runtime, which refuses a call that has neither a token nor a signature | With App Service refusing them first, run history cannot be read. This is the setting Microsoft's Logic Apps team gives |
+
+The list is never empty, because a callee is by definition an app something calls. App Service
+authentication reads an empty list as no restriction. The dispatcher and intake keep their signed
+URL: Microsoft Sentinel and an action group call them that way on both tiers.
+
+The gate holds every definition of this form to these rules: no step asks Azure Resource Manager for
+an address, each call posts to the Request trigger of a rendered app's own workflow as the caller's
+own identity, every call names the one audience, no address carries a signature, and the apps a
+definition calls are the apps the module says it calls.
+
+### How the two steps of a signed call are rendered
 
 | Step | Name | What it hides from run history |
 | --- | --- | --- |
@@ -91,7 +124,7 @@ identity). `just gate` renders and checks both hosting types.
 The call keeps its name, so every step that reads its result reads it as before.
 
 The callback URL carries a signature that anyone inside the network could call the callee with, so
-the gate holds every Standard definition to these rules:
+the gate holds every definition of this form to these rules:
 
 - No Workflow action and no `$connections` parameter is left.
 - The first step requests the URL of a rendered app's Request trigger, from Azure Resource Manager,
@@ -104,12 +137,14 @@ the gate holds every Standard definition to these rules:
 - The app's `workflow.json` and `parameters.json` match the definition.
 
 The module's `standard` output gives, for each app, those two files, the connections it uses and
-the apps it calls. The stack takes the role assignments from that list, so a call added to a
-template gets its role without a second list to maintain.
+the apps it calls. The stack takes the role assignments, or each callee's list of allowed
+identities, from that list, so a call added to a template is let in without a second list to
+maintain.
 
-The scenario tests run every scenario against the Standard definitions as well, with a made-up
-signature in each made-up URL, and fail a scenario if the signature appears anywhere but those two
-steps. With the failure exit's rule removed on a copy, 22 scenarios fail.
+The scenario tests run every scenario against both forms of the Standard definitions as well. For
+the signed form each made-up URL carries a made-up signature, and a scenario fails if the signature
+appears anywhere but those two steps. With the failure exit's rule removed on a copy, 22 scenarios
+fail.
 
 ## Identities
 
@@ -277,8 +312,10 @@ because Azure asks for about a minute between tries.
 | A caller waiting on intake can time out | Intake answers after `ticket-servicenow` does. The suite's `request` scenario timed out once, after 180 seconds. A request to open a ticket that is sent again with the same correlation id is answered with the same ticket |
 | The limit is shared | It is per subscription, so other Logic App Standard use in the subscription draws on it, including the portal's run history pages |
 
-The retry does not raise the limit. Open question 6 describes a design that does not ask Azure
-Resource Manager at all.
+The retry does not raise the limit. `app_call_authentication = "entra_id"` does not ask Azure
+Resource Manager at all ([Calls between apps](#calls-between-apps)). It has run in Azure on an
+ordinary plan and not yet on an ASE: see
+[the results](#a-call-with-a-microsoft-entra-id-token-in-azure) and open question 6.
 
 **Reading run history is throttled in the same way.** A test that followed 25 incidents and listed
 fourteen apps' runs for each was throttled within a minute. On this tier `just suite` now reads each
@@ -289,6 +326,56 @@ host for a minute or two. Runs in progress carry on afterwards. Until the host i
 history cannot be read, and Sentinel's request to run the dispatcher can fail (HTTP 500, seen once).
 An apply during a test run failed ten scenarios this way, so apply between test runs, not during
 one. The test recipes now wait for a restarting app.
+
+**A plan's create can be left unfinished.** In the first build the ASE took 11 minutes and its App
+Service plan 16. In a second build the ASE again took 11 minutes, and the plan never finished:
+
+| Time (UTC) | Activity log |
+| --- | --- |
+| 09:32:10 | The ASE's networking configuration is written |
+| 09:32:11 | The request to create the plan starts |
+| 09:33:11 | It fails with `GatewayTimeout`: Azure's gateway had no answer from App Service in 60 seconds |
+| 09:33:12 | Terraform sends the request again, and Azure accepts it |
+| 11:01:58 | The plan is still at "Creating" with no worker. It is deleted, in 3 seconds |
+
+A plan left like this does not finish. The module that creates the plan waits 60 minutes and then
+ends the apply with "context deadline exceeded", and the ASE bills for all of that time. Do not wait
+it out:
+
+1. If the plan has not finished in about 30 minutes, look in the resource group's activity log for
+   a failed `Microsoft.Web/serverfarms/write`.
+2. If there is one, stop the apply and delete the plan. Nothing runs on it yet.
+3. Apply again. The ASE stays as it is, so only the plan and what follows it are built.
+
+The cause is not established. The plan's request was sent one second after the write to the ASE's
+networking configuration returned, in both builds, and only the second one timed out.
+
+### A call with a Microsoft Entra ID token, in Azure
+
+The build meant to test `entra_id` on an ASE never got a plan to run its apps on (see above). The
+call was tested instead on three Logic App Standard apps on one WS1 plan, with no ASE and no private
+endpoint: a caller, a callee with the authentication settings this tier writes, and a third app
+with a valid token that the callee does not name. The caller's step was the step this tier renders.
+The estate was built, tested and destroyed in 17 minutes.
+
+| Call to the callee's trigger | Answer |
+| --- | --- |
+| From the app the callee names, with its managed identity's token | HTTP 200. The callee ran, and saw the caller's object id |
+| From the third app, with a valid token for the same audience | HTTP 403 from App Service. No run started |
+| With no token and no signature | HTTP 401 `DirectApiAuthorizationRequired`, from the Logic Apps runtime |
+| With a token that is not one | HTTP 401 `DirectApiInvalidAuthorizationScheme` |
+| With the callee's signed URL | HTTP 200. Checking tokens does not switch the signed URL off |
+| With the signed URL and a token together | HTTP 400 `DirectApiRequestHasMoreThanOneAuthorization` |
+
+| Other result | Detail |
+| --- | --- |
+| The settings | Azure accepted them as the module writes them, and a second apply did not change them |
+| Run history | Read through Azure Resource Manager as before, for all three apps |
+| A trigger's api-version | The signed URL Azure gives out names `2022-05-01`, the version the calls use |
+| The settings switched off | The callee stopped checking tokens and took its signed URL as before. A call with a token was then refused (HTTP 401) |
+| The signed URL switched off | One property on the app, `logicAppsAccessControlConfiguration.triggers.sasAuthenticationPolicy.state = "Disabled"`, made the callee refuse its signed URL (HTTP 401) while the named app's token still worked. The next apply rewrote the app without the property and the signed URL worked again, so the property has to be part of what Terraform writes. Microsoft does not document it for Logic App Standard, and the resource schema Terraform checks an app against does not have it, so the module does not set it |
+
+Not tested: the same call through a private endpoint to an app's host name in an ASE.
 
 ## Open questions
 
@@ -310,8 +397,11 @@ one. The test recipes now wait for a restarting app.
    the `AzureSentinel` rule. Running a playbook by hand from the Defender portal was not tested.
 5. `03-observability` on this tier: the dashboard, the failed-run alert and the alert test through
    intake. The live run gave the table's operation names ([Observability](#observability)).
-6. Calls between apps without Azure Resource Manager. Each callee could accept Microsoft Entra ID
-   sign-ins on its trigger (App Service authentication), and each caller would send its managed
-   identity's token. That removes the request for a callback URL, the throttle that comes with it,
-   the signed URL and the custom role. It needs an app registration for the audience,
-   authentication settings on the ten callee apps and a live test of its own. Not built.
+6. Calls between apps with a Microsoft Entra ID token (`app_call_authentication = "entra_id"`).
+   The call, the refusals and the settings work in Azure on an ordinary plan
+   ([results](#a-call-with-a-microsoft-entra-id-token-in-azure)). Two things are left. The call
+   has not run through a private endpoint in an ASE. And a callee still takes its signed URL.
+   With `entra_id` no app is given the role to read another app's signed URL, so that leaves
+   someone who can both manage the app in Azure and reach it inside the network. Switching the
+   signed URL off works, through a property Microsoft does not document for Logic App Standard.
+   Whether to depend on it is open. `signed_url` stays the default until the ASE run is done.

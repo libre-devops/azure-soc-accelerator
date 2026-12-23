@@ -1,10 +1,25 @@
+output "app_call_authentication" {
+  description = "How an app another app calls knows its caller: signed_url or entra_id."
+  value       = var.app_call_authentication
+}
+
+output "app_callers" {
+  description = "Which apps call each app another app calls: for each callee, its callers by name. With entra_id these are the identities the callee's App Service authentication lets in."
+  value       = local.callers
+
+  precondition {
+    condition     = !local.entra || alltrue([for callers in values(local.callers) : length(callers) <= 13])
+    error_message = "With app_call_authentication = entra_id an app can name at most 13 callers, because Microsoft limits the list of identities App Service authentication accepts to 500 characters. These apps have more: ${join(", ", [for callee, callers in local.callers : "${callee} (${length(callers)})" if length(callers) > 13])}. Use fewer responders, or signed_url."
+  }
+}
+
 output "callback_role_definition_id" {
-  description = "Resource id of the role that lets one app read another's callback URL."
-  value       = module.callback_role.role_definition_ids[local.callback_role_name]
+  description = "Resource id of the role that lets one app read another's callback URL. Null with entra_id, where there is no such role."
+  value       = try(module.callback_role.role_definition_ids[local.callback_role_name], null)
 }
 
 output "callback_readers" {
-  description = "Which app may read which app's callback URL, and so call it: for each caller, the apps it calls. It is read from the definitions, and each pair is one role assignment."
+  description = "Which app calls which: for each caller, the apps it calls. It is read from the definitions. With signed_url each pair is one role assignment, to read the callee's callback URL."
   value       = { for name, app in var.apps : name => app.callees if length(app.callees) > 0 }
 }
 

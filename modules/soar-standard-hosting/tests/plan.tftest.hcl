@@ -36,11 +36,13 @@ override_module {
   }
 }
 
-# Whatever runs Terraform: it is given the role to upload the workflows.
+# Whatever runs Terraform: it is given the role to upload the workflows. Its tenant is the one a
+# called app accepts tokens from.
 override_data {
   target = data.azurerm_client_config.current
   values = {
     object_id = "66666666-6666-6666-6666-666666666666"
+    tenant_id = "11111111-1111-1111-1111-111111111111"
   }
 }
 
@@ -125,6 +127,122 @@ run "plans_from_nothing" {
     condition     = local.callback_role_name == "Logic App Standard callback URL reader (rg-ldo-uks-default-002)"
     error_message = "The role's name carries the resource group's, because a role's name is unique in the tenant."
   }
+
+  assert {
+    condition = (
+      output.app_call_authentication == "signed_url"
+      && length(time_sleep.callback_role) == 1
+      && keys(local.callback_reader_assignments) == ["logic-ldo-uks-default-caller_reads_logic-ldo-uks-default-callee"]
+    )
+    error_message = "Unless told otherwise a caller holds the callback role on the app it calls: one assignment for the pair."
+  }
+
+  assert {
+    condition = (
+      keys(local.app_authentication) == ["logic-ldo-uks-default-callee"]
+      && local.app_authentication["logic-ldo-uks-default-callee"].auth_enabled == false
+      && local.app_authentication["logic-ldo-uks-default-callee"].active_directory_v2 == null
+    )
+    error_message = "With a signed callback URL a called app's App Service authentication is written switched off, and an app nothing calls has none."
+  }
+}
+
+run "with_a_microsoft_entra_id_token_a_called_app_lets_in_only_its_callers" {
+  command = plan
+
+  variables {
+    app_call_authentication = "entra_id"
+    app_call_audience       = "api://99999999-9999-9999-9999-999999999999"
+  }
+
+  assert {
+    condition = (
+      output.app_call_authentication == "entra_id"
+      && output.app_callers == { "logic-ldo-uks-default-callee" = tolist(["logic-ldo-uks-default-caller"]) }
+    )
+    error_message = "The one app that is called names the one app that calls it."
+  }
+
+  assert {
+    condition = (
+      keys(local.app_authentication) == ["logic-ldo-uks-default-callee"]
+      && local.app_authentication["logic-ldo-uks-default-callee"].auth_enabled == true
+      && local.app_authentication["logic-ldo-uks-default-callee"].active_directory_v2.client_id == "99999999-9999-9999-9999-999999999999"
+      && local.app_authentication["logic-ldo-uks-default-callee"].active_directory_v2.tenant_auth_endpoint == "https://login.microsoftonline.com/11111111-1111-1111-1111-111111111111/v2.0"
+      && local.app_authentication["logic-ldo-uks-default-callee"].active_directory_v2.allowed_audiences == ["99999999-9999-9999-9999-999999999999", "api://99999999-9999-9999-9999-999999999999"]
+    )
+    error_message = "A called app accepts this tenant's version 2 tokens, issued for the app registration that stands for calls between the apps."
+  }
+
+  assert {
+    condition     = length(local.app_authentication["logic-ldo-uks-default-callee"].active_directory_v2.allowed_identities) == 1
+    error_message = "A called app lets in one identity for each app that calls it, and the list is never empty: an empty list would be no restriction."
+  }
+
+  assert {
+    condition = (
+      length(time_sleep.callback_role) == 0
+      && length(local.callback_reader_assignments) == 0
+      && output.callback_role_definition_id == null
+    )
+    error_message = "With a Microsoft Entra ID token nothing asks for a callback URL, so there is no role and nobody holds it."
+  }
+}
+
+run "a_microsoft_entra_id_token_needs_an_audience" {
+  command = plan
+
+  variables {
+    app_call_authentication = "entra_id"
+  }
+
+  expect_failures = [var.app_call_authentication]
+}
+
+run "the_audience_is_an_app_registrations_identifier" {
+  command = plan
+
+  variables {
+    app_call_authentication = "entra_id"
+    app_call_audience       = "https://example.com/soar"
+  }
+
+  expect_failures = [var.app_call_audience]
+}
+
+run "a_called_app_can_name_at_most_thirteen_callers" {
+  command = plan
+
+  variables {
+    app_call_authentication = "entra_id"
+    app_call_audience       = "api://99999999-9999-9999-9999-999999999999"
+
+    # Fourteen apps that all call one: Microsoft limits the list of identities to 500 characters,
+    # and fourteen object ids are 504.
+    apps = merge(
+      {
+        "logic-ldo-uks-default-callee" = {
+          workflow_json   = "{\"definition\":{},\"kind\":\"Stateful\"}"
+          parameters_json = "{}"
+          connections     = []
+          callees         = []
+          title           = "Is called by every other app"
+        }
+      },
+      {
+        for number in range(14) : format("logic-ldo-uks-default-caller-%02d", number) => {
+          workflow_json   = "{\"definition\":{},\"kind\":\"Stateful\"}"
+          parameters_json = "{}"
+          # One of them is the dispatcher, whose connection needs an identity to name.
+          connections = number == 0 ? ["azuresentinel"] : []
+          callees     = ["logic-ldo-uks-default-callee"]
+          title       = "Calls the one app"
+        }
+      },
+    )
+  }
+
+  expect_failures = [output.app_callers]
 }
 
 run "an_apps_other_callers_are_let_in_by_address" {

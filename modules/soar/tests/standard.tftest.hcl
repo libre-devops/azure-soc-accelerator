@@ -154,6 +154,91 @@ run "a_request_for_a_callees_address_is_tried_again_for_long_enough" {
   }
 }
 
+run "with_a_microsoft_entra_id_token_a_call_asks_azure_resource_manager_for_nothing" {
+  command = plan
+
+  variables {
+    app_calls = {
+      authentication = "entra_id"
+      audience       = "api://88888888-8888-8888-8888-888888888888"
+      host_suffix    = "ase-ldo-uks-default-001.p.azurewebsites.net"
+    }
+  }
+
+  assert {
+    condition = alltrue([
+      for name, app in output.standard_apps :
+      length(regexall("/listCallbackUrl\"", app.workflow_json)) == 0 && length(regexall("HTTP_-_Callback_URL_for_", app.workflow_json)) == 0
+    ])
+    error_message = "With entra_id no app asks Azure Resource Manager for another app's address."
+  }
+
+  assert {
+    condition = alltrue([
+      for name, app in output.standard_apps :
+      length(regexall("\"uri\":\\s*\"https://logic-ldo-uks-default-[a-z-]+\\.ase-ldo-uks-default-001\\.p\\.azurewebsites\\.net/api/[^\"]+/triggers/[^\"/]+/invoke\"", app.workflow_json))
+      == length(regexall("\"audience\":\\s*\"api://88888888-8888-8888-8888-888888888888\"", app.workflow_json))
+    ])
+    error_message = "Every call to another app posts to that app's own address, and asks for a token for the audience."
+  }
+
+  assert {
+    condition = sum([
+      for name, app in output.standard_apps : length(regexall("\"audience\":\\s*\"api://88888888-8888-8888-8888-888888888888\"", app.workflow_json))
+    ]) >= 19
+    error_message = "There is a call with a token for every call between apps: at least one for each pair of caller and callee."
+  }
+
+  # The pairs are what each callee's authentication is built from, as the role assignments are
+  # with a signed callback URL, so the two must agree.
+  assert {
+    condition = (
+      { for name, app in output.standard_apps : name => app.callees }
+      == { for name, app in run.each_app_says_who_may_call_it_and_what_it_calls.standard_apps : name => app.callees }
+    )
+    error_message = "Each app calls the same apps whichever way a callee knows its caller."
+  }
+}
+
+run "a_microsoft_entra_id_token_needs_an_audience_and_the_apps_domain" {
+  command = plan
+
+  variables {
+    app_calls = {
+      authentication = "entra_id"
+      audience       = "api://88888888-8888-8888-8888-888888888888"
+    }
+  }
+
+  expect_failures = [var.app_calls]
+}
+
+run "the_audience_is_an_app_registrations_identifier" {
+  command = plan
+
+  variables {
+    app_calls = {
+      authentication = "entra_id"
+      audience       = "https://example.com/soar"
+      host_suffix    = "ase-ldo-uks-default-001.p.azurewebsites.net"
+    }
+  }
+
+  expect_failures = [var.app_calls]
+}
+
+run "a_call_is_made_one_of_two_ways" {
+  command = plan
+
+  variables {
+    app_calls = {
+      authentication = "shared_key"
+    }
+  }
+
+  expect_failures = [var.app_calls]
+}
+
 run "the_automation_rules_name_the_dispatchers_workflow_in_its_app" {
   command = plan
 

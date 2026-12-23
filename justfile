@@ -138,12 +138,13 @@ scan: init
 render: _terraform-version
     python3 scripts/render_definitions.py
 
-# The rendered definitions checked offline against what Azure rejects or what fails once it runs (a warning fails too), then run through the scenario tests: once as Consumption hosts them and once as Logic App Standard does.
+# The rendered definitions checked offline against what Azure rejects or what fails once it runs (a warning fails too), then run through the scenario tests: once as Consumption hosts them, and twice as Logic App Standard does, for each way one app calls another (a signed callback URL, and a Microsoft Entra ID token).
 [group('check')]
 gate: _terraform-version
     python3 scripts/render_definitions.py --check --ldo-go "{{ ldo_go }}"
     python3 tests/definitions/scenarios.py --ldo-go "{{ ldo_go }}"
     python3 tests/definitions/scenarios.py --ldo-go "{{ ldo_go }}" --hosting standard
+    python3 tests/definitions/scenarios.py --ldo-go "{{ ldo_go }}" --hosting standard-entra
 
 # terraform test in every stack and module that has tests.
 [group('check')]

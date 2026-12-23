@@ -1,0 +1,9 @@
+# For a plan on your own machine without the remote state: copy this to backend_override.tf (git
+# ignores it) and run terraform init -reconfigure. Never commit it, and never apply from it to an
+# environment whose app registration the remote state holds: this state would not know about it,
+# and would make a second one.
+terraform {
+  backend "local" {
+    path = "terraform.tfstate.local"
+  }
+}
