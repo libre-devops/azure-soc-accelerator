@@ -1,13 +1,14 @@
 # Enterprise tier
 
-The enterprise tier is built and checked offline. None of it has run in Azure yet.
+The enterprise tier is built and has run in Azure. One estate was built from nothing, tested against
+ServiceNow and destroyed in one sitting.
 
 | Part | State |
 | --- | --- |
 | Logic App definitions for Standard | Built. `modules/soar/workflows` takes `hosting = "standard"`. `just gate` renders them, checks them and runs the scenario tests against them |
-| Stack, network, ASE, apps, roles | Built: `stacks/soar-servicenow-oidc-ase`, with `modules/soar-standard-hosting`. Its plan test passes with mocked providers |
+| Stack, network, ASE, apps, roles | Built: `stacks/soar-servicenow-oidc-ase`, with `modules/soar-standard-hosting`. Applied in Azure at the first attempt |
+| Tests in Azure | `just e2e` passed, and so did every `just suite` scenario that runs on this tier. [Live test results](#live-test-results) has the numbers and the limits found |
 | Dashboard and alerts on Standard run history | Not built |
-| A run in Azure | None |
 
 The enterprise tier runs the same SOAR on Logic App Standard, in an External App Service Environment
 v3 (ASE) inside your own virtual network. The first stack to get it is the ServiceNow stack that
@@ -132,8 +133,9 @@ earlier ASE proof ran with, plus the rules for intake.
 
 Apart from what the ASE itself needs (its load balancer's health probe, and traffic between its own
 workers inside its subnet), the ASE subnet's network security group allows inbound HTTPS from
-outside the network only from `AzureSentinel` and `ActionGroup`. Each app's access restriction then
-allows only its own caller's tag, or no address at all. The private endpoint subnet allows HTTPS
+outside the network only from `AzureSentinel`, `ActionGroup` and any ranges named in
+`intake_allowed_caller_ips`. Each app's access restriction then allows only its own callers, or no
+address at all. The private endpoint subnet allows HTTPS
 only from the ASE subnet.
 
 Outbound, apart from traffic inside its own subnet, the ASE subnet allows HTTPS to these
@@ -171,15 +173,29 @@ All other outbound traffic is denied. A rule applies to the whole ASE subnet, no
   its logs to the Sentinel workspace.
 - `03-observability` reads only `AzureDiagnostics` today. Its run panels, its failed-run alert and
   the incident journey query still have to read both tables, so that one dashboard covers either
-  tier. Microsoft documents the columns of `LogicAppWorkflowRuntime` but not its operation names, so
-  the queries are written after the first live run shows them.
+  tier. The live run showed what `LogicAppWorkflowRuntime` holds:
+
+  | Column | Values seen |
+  | --- | --- |
+  | `OperationName` | `WorkflowRunStarted`, `WorkflowRunCompleted`, `WorkflowTriggerStarted`, `WorkflowTriggerCompleted`, `WorkflowActionStarted`, `WorkflowActionCompleted` |
+  | `Status` | `Running`, `Succeeded`, `Failed`, `Skipped`, `Cancelled` |
+  | Other columns the queries need | `WorkflowName`, `RunId`, `ClientTrackingId`, `ActionName`, `TriggerName`, `Code`, `Error`, `RetryHistory`, `StartTime`, `EndTime` |
+
+  The table's first rows appeared between 8 and 50 minutes after the first run.
+- Each app sends two log categories by default: `WorkflowRuntime` (the run history) and
+  `AppServiceIPSecAuditLogs` (what its access restriction allowed or refused). The host's own logs
+  (`FunctionAppLogs`) are left out. With fourteen apps under test they came to 133 MB in 50 minutes,
+  against 21.5 MB of run history. `diagnostic_log_categories = []` sends every category.
 - The health action group does not call intake on this tier yet. `03-observability` looks intake up
   as a Consumption Logic App.
-- New on this tier are the access restriction logs, which show the callers the dispatcher and intake
-  allowed or denied (`AppServiceIPSecAuditLogs`), and the apps' platform logs.
+- New on this tier are the access restriction logs, which show the callers each app allowed or
+  denied (`AppServiceIPSecAuditLogs`).
 
 The test recipes find the SOAR on either tier. `just e2e`, `just suite`, the rehearsals and
-`just incident-trace` read each app's runs through Azure Resource Manager. `just alert-e2e` and
+`just incident-trace` read each app's runs through Azure Resource Manager, which works with every
+app refusing public callers. `just suite` follows about 25 incidents at once, so on this tier it
+reads each app's runs once for all of them, at most every 10 seconds
+([Limits found](#limits-found)). `just alert-e2e` and
 `just payload-save` do not run on this tier yet: both read what a run was sent, which a Standard app
 serves from its own address, inside the network.
 
@@ -217,29 +233,62 @@ Prices are UK South retail, pay as you go, before tax, from the
 The stack creates 54 private endpoints: blob, queue and table for each of the fourteen apps' host
 storage (42), the ten callee apps, the package storage account and the ledger. They cost about GBP
 300 a month, so the tier costs about GBP 615 a month before storage and logs, or about GBP 0.85 an
-hour. A live run of three hours, including an hour to build, costs about GBP 2.50. With one shared
+hour. The live test kept the ASE for 2 hours 40 minutes, about GBP 2. With one shared
 host storage account there would be 15 private endpoints, at about GBP 83 a month (open question
 1).
 
-## Live test plan
+## Live test results
 
-The live test starts from an empty environment and runs in one sitting:
+One estate was built from nothing in UK South on 23 December 2026, tested against a ServiceNow
+developer instance and destroyed in the same sitting.
 
-1. Plan and apply. The ASE took about 11 minutes in the earlier proof, but allow an hour.
-2. Run `servicenow-setup`.
-3. Run the end-to-end test: an incident raises a SIR, status and severity changes reach it, and
-   closing the incident closes the SIR.
-4. Run the watch test. The alert test through intake waits for the observability work above.
-5. Check that the access restriction log shows only `AzureSentinel` and `ActionGroup` were allowed
-   in.
-6. Check what the offline tests cannot:
-   - A ticket call that waits on ServiceNow finishes within the time Standard allows one app to wait
-     on another.
-   - Sentinel runs the dispatcher when sweep and watch request it by the Standard playbook id (the
-     app's id, then `/workflows/` and the workflow's name).
-   - A failed call's error text, and the failure exit's steps as run history shows them, do not
-     hold the callback URL.
-7. Destroy, and check that nothing is left.
+| Check | Result |
+| --- | --- |
+| First apply | 388 resources in 44 minutes, with no error. The ASE took 11 minutes and the plan 16 |
+| A change to the definitions | 4 minutes. Each app whose definition changed got a new package |
+| Destroy | 23 minutes, with no error. The ASE itself took 9 |
+| `just e2e` | Passed at the first attempt. Sentinel ran the dispatcher by its Standard playbook id, the ticket opened and closed, and all seven rows were recorded |
+| `just suite` | Every scenario that runs on this tier passed: 25 of the 26. `alert` does not run on this tier yet. No single run passed all 25, for the reasons under [Limits found](#limits-found) |
+| Runs | 824 across the fourteen apps. Six failed, all before the retry change described below. None failed after it |
+| Access restrictions (`AppServiceIPSecAuditLogs`) | The dispatcher was called 303 times, each allowed by its `AzureSentinel` rule. Intake was called 27 times, each allowed by a rule for a named address. Every other app was reached only through its private endpoint. No call was refused, because nothing else called |
+| Run history through Azure Resource Manager | Read for every app while each app refused public callers |
+| A ticket call | `ticket-servicenow` took 3 seconds at the median and 12 at the longest, well inside the time one app waits on another |
+| Sentinel running the dispatcher for `sweep` and `watch` | Worked by the Standard playbook id: `held-close` and `deleted` passed, and `watch` re-checked incidents |
+| The callback URL's signature | No row of `LogicAppWorkflowRuntime`, `SocIncidents_CL` or the host logs holds one. No call step failed, so a failed call's error text was not seen |
+| Memory and CPU | Fourteen apps on one I1v2 instance: memory 46% on average and 61% at its peak, CPU 16% on average |
+
+### Limits found
+
+**Azure throttles the request for a callback URL.** Every call between apps starts with a request to
+Azure Resource Manager for the callee's callback URL. The App Service resource provider answers it,
+and throttles a whole subscription (HTTP 429, "Endpoint is currently throttled") once too many
+requests arrive together, for a minute or more at a time. Microsoft publishes no figure for the
+limit. In the first part of the live test 35 of 1,464 requests were throttled. Six of them came in
+one burst, with about forty incidents being worked at once: the default retry policy's four tries
+were all refused over four minutes, and six `sync` runs failed.
+
+The request now has its own retry policy: twelve more tries, 30 seconds to 3 minutes apart. After
+that change 55 of 1,761 requests were throttled and none failed. Each waited one to four minutes,
+because Azure asks for about a minute between tries.
+
+| Effect | Detail |
+| --- | --- |
+| A burst of incidents is worked more slowly | A throttled call waits. It is not lost |
+| A caller waiting on intake can time out | Intake answers after `ticket-servicenow` does. The suite's `request` scenario timed out once, after 180 seconds. A request to open a ticket that is sent again with the same correlation id is answered with the same ticket |
+| The limit is shared | It is per subscription, so other Logic App Standard use in the subscription draws on it, including the portal's run history pages |
+
+The retry does not raise the limit. Open question 6 describes a design that does not ask Azure
+Resource Manager at all.
+
+**Reading run history is throttled in the same way.** A test that followed 25 incidents and listed
+fourteen apps' runs for each was throttled within a minute. On this tier `just suite` now reads each
+app's runs once for all the incidents it follows, and waits when a read is throttled.
+
+**A change restarts an app.** A new package, or a change to its diagnostic setting, stops the app's
+host for a minute or two. Runs in progress carry on afterwards. Until the host is back its run
+history cannot be read, and Sentinel's request to run the dispatcher can fail (HTTP 500, seen once).
+An apply during a test run failed ten scenarios this way, so apply between test runs, not during
+one. The test recipes now wait for a restarting app.
 
 ## Open questions
 
@@ -253,8 +302,16 @@ The live test starts from an empty environment and runs in one sitting:
    list you maintain), or `["Internet"]` for an estate that filters at its own firewall. Whether a
    default would serve better is open.
 3. Intake on Standard. Does an action group's Logic App receiver accept a Standard workflow? If
-   not, the fallback is a webhook receiver with the same signed URL.
+   not, the fallback is a webhook receiver with the same signed URL. Not tested yet: the live run
+   called intake only from an address named in `intake_allowed_caller_ips`.
 4. The Defender portal. Which role does Microsoft's UnifiedActions principal need on Standard apps
-   (Logic App Contributor covers only Consumption), and do its playbook calls also come from the
-   `AzureSentinel` tag? The first live run checks both.
-5. Memory. Do fourteen workflow hosts fit on one I1v2 instance? The first live run measures it.
+   (Logic App Contributor covers only Consumption)? In the live run the workspace's incidents
+   showed Microsoft Defender XDR as their provider, and every call to the dispatcher came through
+   the `AzureSentinel` rule. Running a playbook by hand from the Defender portal was not tested.
+5. `03-observability` on this tier: the dashboard, the failed-run alert and the alert test through
+   intake. The live run gave the table's operation names ([Observability](#observability)).
+6. Calls between apps without Azure Resource Manager. Each callee could accept Microsoft Entra ID
+   sign-ins on its trigger (App Service authentication), and each caller would send its managed
+   identity's token. That removes the request for a callback URL, the throttle that comes with it,
+   the signed URL and the custom role. It needs an app registration for the audience,
+   authentication settings on the ten callee apps and a live test of its own. Not built.

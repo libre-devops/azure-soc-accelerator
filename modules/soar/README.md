@@ -1176,9 +1176,10 @@ just test-app    # compile the Jira app and run its tests
 
 `just suite` and the rehearsals have run against two deployments, one with ServiceNow and one with
 Jira. Both had Consumption Logic Apps and a workspace in the Microsoft Defender portal. The
-[root README](../../README.md#testing-a-deployment) lists what each scenario tests. Nothing has run
-on Logic App Standard: `hosting = "standard"` is checked offline only, and
-[the enterprise tier](../../docs/enterprise-tier.md#live-test-plan) lists what its first run tests.
+[root README](../../README.md#testing-a-deployment) lists what each scenario tests. `hosting = "standard"`
+has run in one more deployment, on an App Service Environment with ServiceNow:
+[the enterprise tier](../../docs/enterprise-tier.md#live-test-results) lists what passed and the
+limits found.
 
 The Jira test project's own workflow accepts every close, reopen and priority. Four cases were
 therefore produced on the Jira deployment by applying the stack with a setting that Jira rejects:

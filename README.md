@@ -229,8 +229,10 @@ tenant. [stacks/urbac/README.md](stacks/urbac/README.md) describes the first run
 
 ## Deployment tiers
 
-The SOAR runs on either of two kinds of Logic App. The first has run in Azure. The second is built
-and checked offline, and has not run in Azure yet.
+The SOAR runs on either of two kinds of Logic App. Both have run in Azure. The enterprise tier was
+built, tested against ServiceNow and destroyed once:
+[docs/enterprise-tier.md](docs/enterprise-tier.md#live-test-results) has the results and the limits
+found.
 
 | | Get started | Enterprise |
 | --- | --- | --- |
@@ -747,11 +749,11 @@ diagram embedded. GitHub renders the SVG, and draw.io can still open it.
 | Page | What it shows |
 | --- | --- |
 | [SOC Accelerator](docs/diagrams/export/soc-accelerator-SOC-Accelerator.svg) | What each stack builds in the get-started tier, where it sits, and the paths between them. |
-| [Enterprise tier](docs/diagrams/export/soc-accelerator-Enterprise-tier.svg) | The same view for the enterprise tier: the SOAR on Logic App Standard in an App Service Environment, and its private endpoints. Design, not built yet. |
+| [Enterprise tier](docs/diagrams/export/soc-accelerator-Enterprise-tier.svg) | The same view for the enterprise tier: the SOAR on Logic App Standard in an App Service Environment, and its private endpoints. Drawn from the design, before the stack was built. |
 | [Incident to ticket](docs/diagrams/export/soc-accelerator-Incident-to-ticket.svg) | The steps one incident goes through, in order, and what the dispatcher decides. |
 | [Network boundary](docs/diagrams/export/soc-accelerator-Network-boundary.svg) | What can reach the get-started tier, and what is denied. |
-| [Enterprise ingress](docs/diagrams/export/soc-accelerator-Enterprise-ingress.svg) | What can reach the SOAR on an App Service Environment, and where everything else is denied. Design, not built yet. |
-| [Enterprise egress](docs/diagrams/export/soc-accelerator-Enterprise-egress.svg) | What the SOAR on an App Service Environment can reach outbound, rule by rule. Design, not built yet. |
+| [Enterprise ingress](docs/diagrams/export/soc-accelerator-Enterprise-ingress.svg) | What can reach the SOAR on an App Service Environment, and where everything else is denied. Drawn from the design, before the stack was built. |
+| [Enterprise egress](docs/diagrams/export/soc-accelerator-Enterprise-egress.svg) | What the SOAR on an App Service Environment can reach outbound, rule by rule. Drawn from the design, before the stack was built. |
 | [Ticket sign-in](docs/diagrams/export/soc-accelerator-Ticket-sign-in.svg) | How a ticket Logic App signs in without a secret, what restricts where its identity can be assigned, and why it has no access to anything in Azure. |
 | [Stacks](docs/diagrams/export/soc-accelerator-Stacks.svg) | The stacks of one environment, the order they run in, the SOAR stacks to choose from, and the two tiers. |
 
