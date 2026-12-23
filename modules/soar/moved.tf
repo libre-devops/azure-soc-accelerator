@@ -151,3 +151,12 @@ moved {
   from = module.role_assignments.azurerm_role_assignment.this["sentinel|r0|p9"]
   to   = module.role_assignments.azurerm_role_assignment.this["sweep_sentinel|r0|p0"]
 }
+
+# The Consumption Logic Apps' module call gained a count when the module learned to host the
+# workflows on Logic App Standard, where it is not called. This carries a SOAR applied before then
+# to the new address, so its Logic Apps are kept and not made again. Remove it once every
+# environment has applied this version.
+moved {
+  from = module.workflows
+  to   = module.workflows[0]
+}

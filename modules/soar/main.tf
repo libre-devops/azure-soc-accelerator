@@ -34,6 +34,11 @@ data "azuread_service_principals" "unified_actions" {
 }
 
 locals {
+  # Where the Logic Apps run. On standard this module creates everything but the apps themselves:
+  # modules/soar-standard-hosting builds those from this module's standard_apps output, and gives
+  # this module their ids and identities back (var.standard).
+  standard = var.hosting == "standard"
+
   # A ticket system is part of the SOAR when it is given settings.
   ticket_systems = concat(
     var.servicenow != null ? ["servicenow"] : [],
@@ -54,6 +59,7 @@ locals {
   ticket_identity_ids = {
     for system, name in local.ticket_identity_names : system => "${local.resource_group_id}/providers/Microsoft.ManagedIdentity/userAssignedIdentities/${name}"
   }
+  sentinel_connection_id = "${local.resource_group_id}/providers/Microsoft.Web/connections/${var.sentinel_connection_name}"
 
   # An assignment restriction is sent only with an API version that has the property. With one that
   # has, an empty list is sent too, which is how a restriction is taken off an identity again.
@@ -123,7 +129,8 @@ module "ticket_identity" {
 }
 
 # The dispatcher's connection to Microsoft Sentinel: the trigger an automation rule calls. It signs in with
-# the dispatcher's own identity and stores no credential.
+# the dispatcher's own identity and stores no credential. On Standard the connection is of another
+# kind and names the dispatcher app's identity, so the hosting module creates it with the app.
 module "sentinel_connection" {
   source  = "libre-devops/api-connection/azapi"
   version = "~> 5.1"
@@ -133,12 +140,12 @@ module "sentinel_connection" {
   tags              = var.tags
 
   api_connections = {
-    (var.sentinel_connection_name) = {
+    for name in [var.sentinel_connection_name] : name => {
       managed_api_name     = "azuresentinel"
       display_name         = "Microsoft Sentinel (managed identity)"
       use_managed_identity = true
       tags                 = { "hidden-title" = "Microsoft Sentinel trigger for the dispatcher" }
-    }
+    } if !local.standard
   }
 }
 
@@ -188,6 +195,8 @@ module "definitions" {
 
   name_prefix       = var.name_prefix
   resource_group_id = local.resource_group_id
+  hosting           = var.hosting
+  web_api_version   = var.web_api_version
 
   claim_stale_minutes           = var.claim_stale_minutes
   default_responder             = var.default_responder
@@ -204,7 +213,7 @@ module "definitions" {
   storage_api_version  = var.storage_api_version
 
   sentinel_connection = {
-    connection_id   = module.sentinel_connection.api_connection_ids[var.sentinel_connection_name]
+    connection_id   = try(module.sentinel_connection.api_connection_ids[var.sentinel_connection_name], local.sentinel_connection_id)
     connection_name = var.sentinel_connection_name
     managed_api_id  = "/subscriptions/${data.azurerm_client_config.current.subscription_id}/providers/Microsoft.Web/locations/${var.location}/managedApis/azuresentinel"
   }
@@ -246,9 +255,12 @@ module "definitions" {
   workspace_guid   = var.platform.workspace_guid
 }
 
+# The Consumption Logic Apps. On Standard there are none, and the module is not called at all: it
+# warns on every plan when it is given nothing to create.
 # Taken from its repository at a released tag: the module is not on the Terraform Registry yet.
 module "workflows" {
   source = "git::https://github.com/libre-devops/terraform-azapi-logic-app-workflow.git?ref=4.6.0"
+  count  = local.standard ? 0 : 1
 
   resource_group_id = module.rg.ids[var.resource_group_name]
   location          = var.location
@@ -275,7 +287,11 @@ locals {
   # Every workflow that writes rows to the incident table. A ticket Logic App writes none.
   row_writers = concat(local.ledger_workflows, [local.names.sweep])
 
-  principal_ids = { for name in local.row_writers : name => module.workflows.identities[name].principal_id }
+  # Each Logic App's id and its own identity: the workflow's on Consumption, the app's on Standard.
+  logic_app_ids          = local.standard ? var.standard.logic_app_ids : one(module.workflows[*].ids)
+  identity_principal_ids = local.standard ? var.standard.identity_principal_ids : { for name, identity in one(module.workflows[*].identities) : name => try(identity.principal_id, null) }
+
+  principal_ids = { for name in local.row_writers : name => local.identity_principal_ids[name] }
 
   # The same Logic Apps, keyed by the label their role assignments are known by: their part in the
   # SOAR, which stays the same whichever other Logic Apps there are.
@@ -339,14 +355,14 @@ locals {
   watch_role_assignments = {
     watch_sentinel = {
       scope          = var.platform.workspace_id
-      principal_ids  = [module.workflows.identities[local.names.watch].principal_id]
+      principal_ids  = [local.identity_principal_ids[local.names.watch]]
       role_names     = ["Microsoft Sentinel Responder"]
       principal_type = "ServicePrincipal"
     }
 
     watch_runs_dispatcher = {
-      scope          = module.workflows.ids[local.names.dispatcher]
-      principal_ids  = [module.workflows.identities[local.names.watch].principal_id]
+      scope          = local.logic_app_ids[local.names.dispatcher]
+      principal_ids  = [local.identity_principal_ids[local.names.watch]]
       role_names     = ["Microsoft Sentinel Playbook Operator"]
       principal_type = "ServicePrincipal"
     }
@@ -357,9 +373,10 @@ locals {
 # (stacks/01-platform, ledger_logic_apps). A Logic App that reads or writes the ledger and is not
 # named would be turned away on every call, so the plan stops here and says what to add, rather than
 # the first incident failing. It holds nothing and costs nothing, and a destroy does not check it.
-# A caller that does not pass the firewall's rules is not checked.
+# A caller that does not pass the firewall's rules is not checked. On Standard the apps reach the
+# ledger through a private endpoint, which no firewall rule applies to, so nothing is checked.
 resource "terraform_data" "ledger_firewall" {
-  count = var.platform.ledger_firewall_resource_ids == null ? 0 : 1
+  count = local.standard || var.platform.ledger_firewall_resource_ids == null ? 0 : 1
 
   input = sort(values(local.ledger_workflow_ids))
 
@@ -380,7 +397,7 @@ module "role_assignments" {
     # The sweep names the dispatcher as the playbook to run, which Sentinel allows only to a caller that can
     # read it.
     sweep_runs_dispatcher = {
-      scope          = module.workflows.ids[local.names.dispatcher]
+      scope          = local.logic_app_ids[local.names.dispatcher]
       principal_ids  = [local.principal_ids[local.names.sweep]]
       role_names     = ["Microsoft Sentinel Playbook Operator"]
       principal_type = "ServicePrincipal"
@@ -406,12 +423,12 @@ resource "time_sleep" "role_assignments" {
   }
 }
 
-module "automation_rules" {
-  source  = "libre-devops/sentinel-automation-rule/azurerm"
-  version = "~> 5.0"
+locals {
+  # The id Microsoft Sentinel runs the dispatcher by. On Standard it is the app's id and then the
+  # workflow's name.
+  dispatcher_playbook_id = local.standard ? "${local.logic_app_ids[local.names.dispatcher]}/workflows/${local.names.dispatcher}" : local.logic_app_ids[local.names.dispatcher]
 
-  workspace_id = var.platform.workspace_id
-
+  # The rules are the same in both hostings. Only the module that creates them differs.
   automation_rules = {
     "${var.name_prefix}-incident-created" = {
       display_name  = "Ticket automation: incident created"
@@ -421,7 +438,7 @@ module "automation_rules" {
 
       action_playbook = [{
         order        = 1
-        logic_app_id = module.workflows.ids[local.names.dispatcher]
+        logic_app_id = local.dispatcher_playbook_id
         tenant_id    = data.azurerm_client_config.current.tenant_id
       }]
     }
@@ -485,11 +502,41 @@ module "automation_rules" {
 
       action_playbook = [{
         order        = 1
-        logic_app_id = module.workflows.ids[local.names.dispatcher]
+        logic_app_id = local.dispatcher_playbook_id
         tenant_id    = data.azurerm_client_config.current.tenant_id
       }]
     }
   }
+}
+
+module "automation_rules" {
+  source  = "libre-devops/sentinel-automation-rule/azurerm"
+  version = "~> 5.0"
+
+  workspace_id = var.platform.workspace_id
+
+  automation_rules = { for label, rule in local.automation_rules : label => rule if !local.standard }
 
   depends_on = [time_sleep.role_assignments]
+}
+
+# What the hosting module deployed, held so the rules below wait for it: Microsoft Sentinel refuses
+# a rule whose playbook is not in the app yet.
+resource "terraform_data" "standard_deployed" {
+  count = local.standard ? 1 : 0
+
+  input = var.standard.deployment_ids
+}
+
+# The same rules for Standard. The azurerm provider refuses a Standard workflow's id as a rule's
+# playbook, so these are created through azapi, by a module that takes the same input. It is taken
+# from its repository at a released tag: it is not on the Terraform Registry yet.
+module "automation_rules_standard" {
+  source = "git::https://github.com/libre-devops/terraform-azapi-sentinel-automation-rules.git?ref=5.0.0"
+
+  workspace_id = var.platform.workspace_id
+
+  automation_rules = { for label, rule in local.automation_rules : label => rule if local.standard }
+
+  depends_on = [time_sleep.role_assignments, terraform_data.standard_deployed]
 }

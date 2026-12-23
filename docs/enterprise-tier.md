@@ -1,18 +1,19 @@
-# Enterprise tier (design)
+# Enterprise tier
 
-This is a design for review. The Logic App definitions for it are built and checked offline. No
-stack deploys it yet, and none of it has run in Azure.
+The enterprise tier is built and checked offline. None of it has run in Azure yet.
 
 | Part | State |
 | --- | --- |
 | Logic App definitions for Standard | Built. `modules/soar/workflows` takes `hosting = "standard"`. `just gate` renders them, checks them and runs the scenario tests against them |
-| Stack, network, ASE, apps, roles | Not built |
+| Stack, network, ASE, apps, roles | Built: `stacks/soar-servicenow-oidc-ase`, with `modules/soar-standard-hosting`. Its plan test passes with mocked providers |
+| Dashboard and alerts on Standard run history | Not built |
 | A run in Azure | None |
 
 The enterprise tier runs the same SOAR on Logic App Standard, in an External App Service Environment
 v3 (ASE) inside your own virtual network. The first stack to get it is the ServiceNow stack that
-signs in with a managed identity. It becomes a new, complete stack, `soar-servicenow-oidc-ase`. The
-get-started tier, `soar-servicenow-oidc` on Consumption, stays as it is.
+signs in with a managed identity. It is a new, complete stack,
+[soar-servicenow-oidc-ase](../stacks/soar-servicenow-oidc-ase/README.md). The get-started tier,
+`soar-servicenow-oidc` on Consumption, stays as it is.
 
 ## Decisions
 
@@ -25,8 +26,9 @@ get-started tier, `soar-servicenow-oidc` on Consumption, stays as it is.
   trigger's signed URL remains the real access control, as it is today.
 - Live runs are short. An ASE bills an instance for every hour it exists, so each live run builds,
   tests and destroys in one sitting.
-- Automation rules come from `libre-devops/sentinel-automation-rules/azapi` 5.x. The azurerm
-  provider rejects a Standard workflow's id in a rule's playbook action
+- Automation rules come from `terraform-azapi-sentinel-automation-rules` 5.0.0, taken from its
+  repository at that tag until it is on the Terraform Registry. The azurerm provider rejects a
+  Standard workflow's id in a rule's playbook action
   ([hashicorp/terraform-provider-azurerm#22381](https://github.com/hashicorp/terraform-provider-azurerm/issues/22381)).
   The azapi module accepts the same input as the azurerm one, plus Standard ids.
 
@@ -49,7 +51,7 @@ With the default responders there are fourteen apps, all on one Isolated v2 plan
 | `skipped` | The dispatcher | Its private endpoint only | Ledger, incident rows, Sentinel Responder. It calls no other app |
 | `ticket-servicenow` | The responders, sync and intake | Its private endpoint only | No Azure role. The ticket identity is attached only to this app |
 | `sync` | The dispatcher and the sweep | Its private endpoint only | Ledger, incident rows, Sentinel Responder. Can fetch the callback URL of `ticket-servicenow` |
-| `sweep` | Its timer | None: public access off, no private endpoint | Incident rows, Sentinel Responder, Microsoft Sentinel Playbook Operator on the dispatcher. Can fetch the callback URL of `sync` |
+| `sweep` | Its timer | None: its access restriction allows no address, and it has no private endpoint | Incident rows, Sentinel Responder, Microsoft Sentinel Playbook Operator on the dispatcher. Can fetch the callback URL of `sync` |
 | `watch` | Its timer | None | Sentinel Responder, Microsoft Sentinel Playbook Operator on the dispatcher |
 | `intake` | The health action group | Public address, `ActionGroup` tag only | Can fetch the callback URL of `ticket-servicenow` (it has no identity on Consumption) |
 
@@ -131,54 +133,70 @@ earlier ASE proof ran with, plus the rules for intake.
 Apart from what the ASE itself needs (its load balancer's health probe, and traffic between its own
 workers inside its subnet), the ASE subnet's network security group allows inbound HTTPS from
 outside the network only from `AzureSentinel` and `ActionGroup`. Each app's access restriction then
-allows only its own caller's tag, or the app has public access off. The private endpoint subnet
-allows HTTPS only from the ASE subnet.
+allows only its own caller's tag, or no address at all. The private endpoint subnet allows HTTPS
+only from the ASE subnet.
 
 Outbound, apart from traffic inside its own subnet, the ASE subnet allows HTTPS to these
 destinations, in this order:
 
 | Destination | Used for |
 | --- | --- |
-| The private endpoint subnet | The ledger, the host storage, the callee apps |
+| The private endpoint subnet | The ledger, the host storage, the package storage account, the callee apps |
 | `AzureActiveDirectory` | Tokens |
 | `AzureResourceManager` | The Sentinel API, callback URLs, and requests for Sentinel to run the dispatcher |
-| `AzureConnectors.<region>` | The Sentinel connector behind the dispatcher's trigger |
+| `AzureConnectors` | The Sentinel connector behind the dispatcher's trigger. Every region's by default, and `connectors_service_tag` narrows it to one |
 | `AzureMonitor` | Incident rows through the data collection endpoint, and workspace queries |
-| The ServiceNow instance | Tickets, from `ticket-servicenow` only (open question 2) |
+| `ticket_system_address_prefixes` | ServiceNow. The stack requires it: the instance's address ranges, or `["Internet"]` for any public address (open question 2) |
 
 All other outbound traffic is denied. A rule applies to the whole ASE subnet, not to a single app.
 
 ## Data
 
-- The ledger gets a table private endpoint in the ASE network, and public access is turned off on
-  its storage account. `01-platform` gains a switch for this. The resource instance rules stay for
-  the get-started tier.
+- The ledger gets a table private endpoint in the ASE network, which the stack creates. The apps
+  reach the ledger through it, and the storage account's firewall does not apply to that traffic.
+  The account itself stays as `01-platform` built it. A switch in `01-platform` that turns the
+  account's public access off is not built.
 - The data collection endpoint and the workspace stay public and accept only Microsoft Entra ID
   sign-ins, as in the get-started tier. The Azure Monitor private link scope stays off by default.
-- Host storage is open question 1.
+- Each app has its own host storage account, with no account key and no public network access
+  (open question 1).
+- Each workflow is uploaded to a package storage account, and its app fetches it from there through
+  a private endpoint. The account allows one public address, that of whatever runs Terraform. A
+  storage firewall ignores an address rule for a caller in the account's own region, so a runner
+  hosted in that region needs a path inside the network.
 
 ## Observability
 
-- Standard writes run history to `LogicAppWorkflowRuntime`, not `AzureDiagnostics`. The dashboard's
-  run panels, the failed-run alert and the incident journey query read both tables, so one dashboard
-  covers either tier.
+- Standard writes run history to `LogicAppWorkflowRuntime`, not `AzureDiagnostics`. Each app sends
+  its logs to the Sentinel workspace.
+- `03-observability` reads only `AzureDiagnostics` today. Its run panels, its failed-run alert and
+  the incident journey query still have to read both tables, so that one dashboard covers either
+  tier. Microsoft documents the columns of `LogicAppWorkflowRuntime` but not its operation names, so
+  the queries are written after the first live run shows them.
+- The health action group does not call intake on this tier yet. `03-observability` looks intake up
+  as a Consumption Logic App.
 - New on this tier are the access restriction logs, which show the callers the dispatcher and intake
   allowed or denied (`AppServiceIPSecAuditLogs`), and the apps' platform logs.
 
 ## Stack layout
 
-- New: `stacks/soar-servicenow-oidc-ase`, a complete stack for this shape. It builds the network,
-  the ASE and its plan, then calls `modules/soar` with `hosting = "standard"`. An estate that
-  already has a network or an ASE passes their ids instead.
-- `modules/soar` gains `hosting` (`consumption` by default) and the inputs Standard needs.
-- `01-platform` gains the ledger's private endpoint. `03-observability` reads both run tables.
-- Unchanged: `soar-servicenow-oidc`, `soar-jira`.
-- The new stack gets its own diagrams, one page per view, like every other stack.
+| Part | What it does |
+| --- | --- |
+| `stacks/soar-servicenow-oidc-ase` | A complete stack for this shape. It builds the network, the ASE and the ledger's private endpoint, then calls the two modules below |
+| `modules/soar` | Takes `hosting` (`consumption` by default). With `standard` it renders the Standard definitions, creates no Consumption Logic App, and takes the apps' ids and identities in `standard` for its role assignments and automation rules |
+| `modules/soar-standard-hosting` | Builds the plan, the apps, their storage, their private endpoints, the role that lets one app call another, and each app's workflow. It takes the ASE and the network as ids, so an estate that already has them calls it from its own stack |
 
-The modules come from the Registry: `app-service-environment/azurerm`, `logic-app-standard/azapi`
-and `logic-app-standard-workflows/azapi`, with the Libre DevOps network modules.
-`sentinel-automation-rules/azapi` 5.x is being updated now, and goes to the Registry when it is
-released.
+The hosting is a separate module so that the get-started stacks download none of what Standard
+needs. The two modules read each other's outputs: `modules/soar` describes each app, and the hosting
+module returns the apps' ids and identities. Terraform orders resources, not module calls, so this
+plans as long as neither call has a `depends_on` that names the other.
+
+`soar-servicenow-oidc` and `soar-jira` are unchanged. The new stack's diagrams are still to be
+drawn.
+
+The modules come from the Terraform Registry: `app-service-environment/azapi`,
+`logic-app-standard/azapi` and `logic-app-standard-workflows/azapi`, with the Libre DevOps network,
+storage and private endpoint modules.
 
 ## Cost
 
@@ -191,10 +209,12 @@ Prices are UK South retail, pay as you go, before tax, from the
 | I1mv2 instead, with twice the memory, if fourteen hosts need it | GBP 0.52 | GBP 378 |
 | A private endpoint | GBP 0.0076 | GBP 5.55 |
 
-With one shared host storage account there are 14 private endpoints (10 callee apps, the ledger, and
-blob, queue and table for the host), which cost about GBP 78 a month. With an account per app there
-are 53, at about GBP 294. The tier therefore costs about GBP 390 or GBP 610 a month before logs. A
-live run of about two hours costs GBP 1 to 2.
+The stack creates 54 private endpoints: blob, queue and table for each of the fourteen apps' host
+storage (42), the ten callee apps, the package storage account and the ledger. They cost about GBP
+300 a month, so the tier costs about GBP 615 a month before storage and logs, or about GBP 0.85 an
+hour. A live run of three hours, including an hour to build, costs about GBP 2.50. With one shared
+host storage account there would be 15 private endpoints, at about GBP 83 a month (open question
+1).
 
 ## Live test plan
 
@@ -218,13 +238,15 @@ The live test starts from an empty environment and runs in one sitting:
 
 ## Open questions
 
-1. Host storage: one account shared by every app, or one per app? A shared account saves about GBP
-   200 a month and is supported for a load this light, but every app's host identity could then read
-   and change every other app's run state. An account per app keeps each app's run history separate.
-   A shared account also needs the keyless host module to accept an account it did not create, which
-   is an upstream change.
-2. How `ticket-servicenow` reaches ServiceNow. The options are a rule for the instance's published
-   addresses (a list you maintain), a rule for any HTTPS address, or your own firewall.
+1. Host storage: one account shared by every app, or one per app? The stack is built with one per
+   app, which keeps each app's run history separate. A shared account saves about GBP 215 a month
+   and is supported for a load this light, but every app's host identity could then read and change
+   every other app's run state. A shared account also needs the keyless host module to accept an
+   account it did not create, which is an upstream change.
+2. How `ticket-servicenow` reaches ServiceNow. The stack is built with one rule whose destination
+   has no default: `ticket_system_address_prefixes` takes the instance's published address ranges (a
+   list you maintain), or `["Internet"]` for an estate that filters at its own firewall. Whether a
+   default would serve better is open.
 3. Intake on Standard. Does an action group's Logic App receiver accept a Standard workflow? If
    not, the fallback is a webhook receiver with the same signed URL.
 4. The Defender portal. Which role does Microsoft's UnifiedActions principal need on Standard apps

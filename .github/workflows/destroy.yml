@@ -15,7 +15,7 @@ on:
       soar:
         description: The SOAR the environment has, which all and soar take.
         type: choice
-        options: [servicenow-oidc, jira]
+        options: [servicenow-oidc, servicenow-oidc-ase, jira]
         default: servicenow-oidc
       environment:
         description: The environment, which is both the Terraform workspace and the GitHub environment.
@@ -47,12 +47,13 @@ jobs:
       id-token: write
     env:
       # What the SOAR stacks need to know about their ticket system: soar-servicenow-oidc reads the
-      # first two, soar-jira the last three, and Terraform ignores a TF_VAR_ for a variable the stack
-      # does not have. They are addresses and names, not credentials, and are set as variables on
+      # first two, soar-servicenow-oidc-ase the first three, soar-jira the last three, and Terraform
+      # ignores a TF_VAR_ for a variable the stack does not have. They are addresses and names, not credentials, and are set as variables on
       # the repository or the environment. A run's log shows the plan, and so these values, to
       # whoever may read it: set as secrets of the same names instead, GitHub masks them there.
       TF_VAR_servicenow_instance_url: ${{ secrets.SERVICENOW_INSTANCE_URL || vars.SERVICENOW_INSTANCE_URL }}
       TF_VAR_servicenow_audience: ${{ secrets.SERVICENOW_AUDIENCE || vars.SERVICENOW_AUDIENCE }}
+      TF_VAR_ticket_system_address_prefixes: ${{ vars.TICKET_SYSTEM_ADDRESS_PREFIXES || '["Internet"]' }}
       TF_VAR_jira_web_trigger_url: ${{ secrets.JIRA_WEB_TRIGGER_URL || vars.JIRA_WEB_TRIGGER_URL }}
       TF_VAR_jira_audience: ${{ secrets.JIRA_AUDIENCE || vars.JIRA_AUDIENCE }}
       TF_VAR_jira_project: ${{ vars.JIRA_PROJECT }}

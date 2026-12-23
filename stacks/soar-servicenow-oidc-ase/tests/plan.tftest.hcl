@@ -1,0 +1,265 @@
+# Plans the stack with every provider mocked: no Azure sign-in and nothing created. It proves the
+# stack plans from nothing, finds the platform by the names 01-platform gives things, builds one
+# Logic App Standard app for each workflow and lets each app be reached only by its own caller.
+# What modules/soar does with its settings is tested in modules/soar/tests.
+
+mock_provider "azurerm" {}
+mock_provider "azapi" {}
+mock_provider "azuread" {}
+mock_provider "time" {}
+
+# The link an app takes its workflow from is signed by the Azure CLI, which a test does not run.
+mock_provider "local" {
+  mock_ephemeral "local_command" {
+    defaults = {
+      exit_code = 0
+      stdout    = "sv=2025-01-01&sp=r&sig=made-up\n"
+    }
+  }
+}
+
+# The public address of whatever runs Terraform is looked up over the network, which a test does not do.
+override_module {
+  target = module.runner_ip[0]
+  outputs = {
+    public_ip_address = "203.0.113.7"
+  }
+}
+
+# The App Service Environment module warns whenever an environment is External, and a test counts
+# a module's warning as a failure that a run cannot say it expects. This environment is External on
+# purpose: Microsoft Sentinel calls the dispatcher from outside the network. So the module stands
+# in here with the one output the stack reads. terraform validate still checks what it is given.
+override_module {
+  target = module.app_service_environment
+  outputs = {
+    ids = {
+      "ase-ldo-uks-default-001" = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-003/providers/Microsoft.Web/hostingEnvironments/ase-ldo-uks-default-001"
+    }
+  }
+}
+
+override_data {
+  target = module.soar.data.azurerm_client_config.current
+  values = {
+    subscription_id = "00000000-0000-0000-0000-000000000000"
+    tenant_id       = "11111111-1111-1111-1111-111111111111"
+  }
+}
+
+# Two modules check, after a plan, things a mocked plan cannot know: whether each storage endpoint
+# found its DNS zone, and how large each workflow's package is. A test counts a check it cannot
+# evaluate as a failure, so both stand in here with the outputs the hosting module reads.
+# terraform validate still checks what each is given.
+override_module {
+  target = module.hosting.module.storage_private_endpoints
+  outputs = {
+    ids = {
+      "package-blob" = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Network/privateEndpoints/pep-package-blob"
+    }
+  }
+}
+
+override_module {
+  target = module.hosting.module.workflows
+  outputs = {
+    deployment_id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-002/providers/Microsoft.Web/sites/app/extensions/ZipDeploy"
+  }
+}
+
+# Whatever runs Terraform: it is given the role to upload the workflows.
+override_data {
+  target = module.hosting.data.azurerm_client_config.current
+  values = {
+    object_id = "66666666-6666-6666-6666-666666666666"
+  }
+}
+
+override_data {
+  target = module.soar.data.azuread_service_principal.sentinel[0]
+  values = {
+    object_id = "33333333-3333-3333-3333-333333333333"
+  }
+}
+
+override_data {
+  target = module.soar.data.azuread_service_principals.unified_actions[0]
+  values = {
+    object_ids = ["55555555-5555-5555-5555-555555555555"]
+  }
+}
+
+override_data {
+  target = data.azurerm_resource_group.platform
+  values = {
+    id   = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-001"
+    name = "rg-ldo-uks-default-001"
+  }
+}
+
+override_data {
+  target = data.azurerm_log_analytics_workspace.sentinel
+  values = {
+    id           = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-001/providers/Microsoft.OperationalInsights/workspaces/log-ldo-uks-default-001"
+    workspace_id = "22222222-2222-2222-2222-222222222222"
+  }
+}
+
+override_data {
+  target = data.azurerm_monitor_data_collection_endpoint.soc
+  values = {
+    logs_ingestion_endpoint = "https://dce-ldo-uks-default-001-abcd.uksouth-1.ingest.monitor.azure.com"
+  }
+}
+
+override_data {
+  target = data.azurerm_monitor_data_collection_rule.soc
+  values = {
+    id           = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-001/providers/Microsoft.Insights/dataCollectionRules/dcr-ldo-uks-default-001"
+    immutable_id = "dcr-0123456789abcdef0123456789abcdef"
+  }
+}
+
+override_data {
+  target = data.azapi_resource.ledger
+  values = {
+    id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-001/providers/Microsoft.Storage/storageAccounts/saldouksdefault001"
+    output = {
+      properties = {
+        primaryEndpoints = { table = "https://saldouksdefault001.table.core.windows.net/" }
+      }
+    }
+  }
+}
+
+variables {
+  servicenow_instance_url = "https://example.service-now.com"
+  servicenow_audience     = "api://44444444-4444-4444-4444-444444444444"
+
+  ticket_system_address_prefixes = ["203.0.113.0/24"]
+}
+
+run "plans_from_nothing" {
+  command = plan
+
+  assert {
+    condition     = module.soar.hosting == "standard" && output.ticket_system == "servicenow"
+    error_message = "This stack runs the SOAR on Logic App Standard and raises tickets in ServiceNow."
+  }
+
+  assert {
+    condition     = length(module.soar.standard_apps) == 14 && length(module.soar.workflow_definitions) == 14
+    error_message = "With no responders named there are fourteen apps, one for each workflow: the dispatcher, seven responders, skipped, sync, sweep, watch, intake and the ticket Logic App."
+  }
+
+  assert {
+    condition     = output.resource_group_name == "rg-ldo-uks-default-002" && output.network_resource_group_name == "rg-ldo-uks-default-003"
+    error_message = "The apps go in the environment's second resource group, as every SOAR stack's Logic Apps do, and the network and the App Service Environment in the third."
+  }
+
+  assert {
+    condition     = local.app_host_suffix == "ase-ldo-uks-default-001.p.azurewebsites.net"
+    error_message = "An app's host name ends in the App Service Environment's name and the suffix of an External environment."
+  }
+
+  assert {
+    condition = {
+      for name, app in module.soar.standard_apps : name => app.inbound_service_tag if app.inbound_service_tag != null
+      } == {
+      "logic-ldo-uks-default-dispatcher" = "AzureSentinel"
+      "logic-ldo-uks-default-intake"     = "ActionGroup"
+    }
+    error_message = "Only the dispatcher and intake are called from outside the network, each from its own service tag."
+  }
+
+  assert {
+    condition = module.hosting.callback_readers == {
+      "logic-ldo-uks-default-dispatcher" = tolist([
+        "logic-ldo-uks-default-responder-cloud", "logic-ldo-uks-default-responder-default", "logic-ldo-uks-default-responder-email", "logic-ldo-uks-default-responder-endpoint",
+        "logic-ldo-uks-default-responder-identity", "logic-ldo-uks-default-responder-purview", "logic-ldo-uks-default-responder-xdr", "logic-ldo-uks-default-skipped", "logic-ldo-uks-default-sync",
+      ])
+      "logic-ldo-uks-default-intake"             = tolist(["logic-ldo-uks-default-ticket-servicenow"])
+      "logic-ldo-uks-default-responder-cloud"    = tolist(["logic-ldo-uks-default-ticket-servicenow"])
+      "logic-ldo-uks-default-responder-default"  = tolist(["logic-ldo-uks-default-ticket-servicenow"])
+      "logic-ldo-uks-default-responder-email"    = tolist(["logic-ldo-uks-default-ticket-servicenow"])
+      "logic-ldo-uks-default-responder-endpoint" = tolist(["logic-ldo-uks-default-ticket-servicenow"])
+      "logic-ldo-uks-default-responder-identity" = tolist(["logic-ldo-uks-default-ticket-servicenow"])
+      "logic-ldo-uks-default-responder-purview"  = tolist(["logic-ldo-uks-default-ticket-servicenow"])
+      "logic-ldo-uks-default-responder-xdr"      = tolist(["logic-ldo-uks-default-ticket-servicenow"])
+      "logic-ldo-uks-default-sweep"              = tolist(["logic-ldo-uks-default-sync"])
+      "logic-ldo-uks-default-sync"               = tolist(["logic-ldo-uks-default-ticket-servicenow"])
+    }
+    error_message = "Each app may read the callback URL of the apps its own definition calls, and of no other."
+  }
+
+  assert {
+    condition     = length(module.hosting.callee_private_ip_addresses) == 10 && !contains(keys(module.hosting.callee_private_ip_addresses), "logic-ldo-uks-default-dispatcher")
+    error_message = "Each of the ten apps another app calls has a private endpoint. The dispatcher, intake, the sweep and watch have none: no app calls them."
+  }
+
+  assert {
+    condition     = module.soar.standard_apps["logic-ldo-uks-default-ticket-servicenow"].identity.type == "UserAssigned" && module.soar.standard_apps["logic-ldo-uks-default-dispatcher"].identity == null
+    error_message = "The ticket Logic App signs in as the ticket identity and has no identity of its own. Every other app has its own."
+  }
+
+  assert {
+    condition     = module.soar.ticket_identities["servicenow"].assignment_restrictions.providers == tolist(["Microsoft.Web/sites"])
+    error_message = "The ticket identity can be assigned only to an app, the type a Logic App Standard app has, unless the stack is told otherwise."
+  }
+
+  assert {
+    condition     = local.upstream.ledger_table_url == "https://saldouksdefault001.table.core.windows.net/ledger"
+    error_message = "The ledger table's address should be the account's table endpoint and the table name."
+  }
+
+  assert {
+    condition     = output.dispatcher_playbook_id != null
+    error_message = "The automation rules name the dispatcher by its app and its workflow."
+  }
+}
+
+run "the_ticket_systems_addresses_must_be_named" {
+  command = plan
+
+  variables {
+    ticket_system_address_prefixes = []
+  }
+
+  expect_failures = [var.ticket_system_address_prefixes]
+}
+
+run "any_public_address_is_a_choice_that_has_to_be_made" {
+  command = plan
+
+  variables {
+    ticket_system_address_prefixes = ["Internet"]
+  }
+
+  assert {
+    condition     = var.ticket_system_address_prefixes == tolist(["Internet"])
+    error_message = "One service tag on its own is accepted."
+  }
+}
+
+run "a_service_tag_cannot_be_mixed_with_address_ranges" {
+  command = plan
+
+  variables {
+    ticket_system_address_prefixes = ["Internet", "203.0.113.0/24"]
+  }
+
+  expect_failures = [var.ticket_system_address_prefixes]
+}
+
+run "no_public_path_to_the_package_account_for_a_runner_inside_the_network" {
+  command = plan
+
+  variables {
+    allow_runner_ip = false
+  }
+
+  assert {
+    condition     = length(module.runner_ip) == 0
+    error_message = "With allow_runner_ip off, no public address is looked up or let in."
+  }
+}

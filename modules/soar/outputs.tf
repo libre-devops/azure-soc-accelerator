@@ -1,14 +1,25 @@
 output "automation_rule_ids" {
   description = "Resource ids of the automation rules that send incidents to the dispatcher, keyed by rule label."
-  value       = module.automation_rules.automation_rule_ids
+  value       = merge(module.automation_rules.automation_rule_ids, module.automation_rules_standard.automation_rule_ids)
+}
+
+output "dispatcher_playbook_id" {
+  description = "The id Microsoft Sentinel runs the dispatcher by. On Consumption it is the Logic App's id. On Standard it is the app's id, then /workflows/ and the workflow's name."
+  value       = local.dispatcher_playbook_id
+}
+
+output "hosting" {
+  description = "Where the Logic Apps run: consumption or standard."
+  value       = var.hosting
 }
 
 output "intake" {
-  description = "Intake, for whatever calls it, such as an action group: its name, its resource id and the name of its Request trigger, whose signed URL listCallbackUrl on <id>/triggers/<trigger_name> gives."
+  description = "Intake, for whatever calls it, such as an action group: its name, its resource id and the name of its Request trigger. On Consumption listCallbackUrl on <id>/triggers/<trigger_name> gives the trigger's signed URL. On Standard the id is the app's, and callback_path is what follows it in that request: the workflow inside the app."
   value = {
-    id           = module.workflows.ids[local.names.intake]
-    name         = local.names.intake
-    trigger_name = "When_called"
+    callback_path = local.standard ? "/hostruntime/runtime/webhooks/workflow/api/management/workflows/${local.names.intake}" : ""
+    id            = local.logic_app_ids[local.names.intake]
+    name          = local.names.intake
+    trigger_name  = "When_called"
   }
 }
 
@@ -20,6 +31,24 @@ output "resource_group_id" {
 output "resource_group_name" {
   description = "Name of the resource group that holds the Logic Apps."
   value       = var.resource_group_name
+}
+
+output "standard_apps" {
+  description = "Only when hosting is standard, and empty otherwise: what modules/soar-standard-hosting builds each app from, keyed by the app's name. workflow_json is its one workflow, parameters_json its parameters.json, connections the connection names its connections.json needs, callees the apps it calls (each of which it must be allowed to ask for the callback URL of), identity the identity setting of an app that signs in as something other than itself (a ticket Logic App), inbound_service_tag the service tag its caller comes from (AzureSentinel for the dispatcher, ActionGroup for intake, null for an app nothing outside the network calls), and title what the app is for."
+  value = {
+    for name, app in module.definitions.standard : name => merge(app, {
+      # Read from the identity itself and not built from its name, so the app that carries it is
+      # created after it.
+      identity = contains(values(local.names.tickets), name) ? {
+        type         = "UserAssigned"
+        identity_ids = [for system, ticket in local.names.tickets : module.ticket_identity.ids[local.ticket_identity_names[system]] if ticket == name]
+      } : null
+      # Microsoft Sentinel calls the dispatcher and an Azure Monitor action group calls intake, each
+      # from its own service tag. Nothing outside the network calls any other app.
+      inbound_service_tag = name == local.names.dispatcher ? "AzureSentinel" : name == local.names.intake ? "ActionGroup" : null
+      title               = try(module.definitions.workflows[name].title, name)
+    })
+  }
 }
 
 output "ticket_identities" {
@@ -53,8 +82,8 @@ output "ticket_system" {
 }
 
 output "workflow_ids" {
-  description = "Resource id of every Logic App, keyed by its name."
-  value       = module.workflows.ids
+  description = "Resource id of every Logic App, keyed by its name. On Standard each is the id of the app that holds the workflow."
+  value       = local.logic_app_ids
 }
 
 output "workflow_definitions" {

@@ -59,6 +59,18 @@ variable "dispatcher_allowed_caller_ips" {
   nullable    = false
 }
 
+variable "hosting" {
+  description = "Where the Logic Apps run. consumption (the default): each is a Consumption Logic App, created here. standard: each is the one workflow of a Logic App Standard app of the same name. This module then creates everything but the apps, which modules/soar-standard-hosting builds from the output standard_apps, and takes their ids and identities back in standard."
+  type        = string
+  default     = "consumption"
+  nullable    = false
+
+  validation {
+    condition     = contains(["consumption", "standard"], var.hosting)
+    error_message = "hosting must be consumption or standard."
+  }
+}
+
 variable "intake_allowed_caller_ips" {
   description = "Address ranges allowed to call intake's trigger. Empty (the default) leaves it open to any address, with the signed callback URL as the gate: Azure Monitor's action groups call from the ActionGroup service tag, which is global and long."
   type        = list(string)
@@ -407,6 +419,30 @@ variable "skipped" {
   }
 }
 
+variable "standard" {
+  description = <<-EOT
+    The Logic App Standard apps, as modules/soar-standard-hosting built them. Required when hosting
+    is standard, and not used otherwise.
+      logic_app_ids           Resource id of each app, keyed by its name.
+      identity_principal_ids  Object id of each app's own (system-assigned) identity, keyed by the
+                              app's name. Null for an app that has none, as a ticket Logic App.
+      deployment_ids          The id of each app's workflow deployment, keyed by the app's name.
+                              The automation rules wait for these: Microsoft Sentinel refuses a
+                              rule whose playbook is not in the app yet.
+  EOT
+  type = object({
+    logic_app_ids          = map(string)
+    identity_principal_ids = map(string)
+    deployment_ids         = map(string)
+  })
+  default = null
+
+  validation {
+    condition     = var.hosting != "standard" || var.standard != null
+    error_message = "standard must be given when hosting is standard: pass the outputs of modules/soar-standard-hosting."
+  }
+}
+
 variable "storage_api_version" {
   description = "Version of the Azure Table storage REST API the Logic Apps read and write the ledger with (the x-ms-version header)."
   type        = string
@@ -641,4 +677,11 @@ variable "watch" {
     condition     = length(var.watch.offsets_minutes) >= 1 && length(var.watch.offsets_minutes) <= 10 && length(distinct(var.watch.offsets_minutes)) == length(var.watch.offsets_minutes) && alltrue([for m in var.watch.offsets_minutes : m >= 1 && m <= 1440 && floor(m) == m])
     error_message = "watch.offsets_minutes must hold 1 to 10 different whole numbers of minutes, each from 1 to 1440 (a day)."
   }
+}
+
+variable "web_api_version" {
+  description = "The Microsoft.Web api-version a Logic App Standard app uses when it asks Azure Resource Manager for the address of another app's trigger. Used only when hosting is standard."
+  type        = string
+  default     = "2024-04-01"
+  nullable    = false
 }

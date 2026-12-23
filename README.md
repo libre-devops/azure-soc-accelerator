@@ -229,9 +229,10 @@ tenant. [stacks/urbac/README.md](stacks/urbac/README.md) describes the first run
 
 ## Deployment tiers
 
-The SOAR is designed to run on either of two kinds of Logic App. Only the first has been built.
+The SOAR runs on either of two kinds of Logic App. The first has run in Azure. The second is built
+and checked offline, and has not run in Azure yet.
 
-| | Get started (built) | Enterprise (planned) |
+| | Get started | Enterprise |
 | --- | --- | --- |
 | Logic Apps | Consumption, on Microsoft's shared service | Logic App Standard, on an App Service Environment in your virtual network |
 | Cost | Billed per action run. A few US dollars a month when no incidents arrive, most of it for the `watch` timer | At least one Isolated v2 instance, running continuously |
@@ -260,8 +261,9 @@ estate already has, or stay off.
 The diagram below shows the enterprise tier in the same layout as the overview above, so the two
 can be compared. The platform is the same. The SOAR runs on Logic App Standard in an
 External App Service Environment, with one app per workflow, and the ledger and the apps' storage
-are on private endpoints. This tier is a design and has not been built. See
-[docs/enterprise-tier.md](docs/enterprise-tier.md).
+are on private endpoints. The stack is
+[soar-servicenow-oidc-ase](stacks/soar-servicenow-oidc-ase/README.md), and
+[docs/enterprise-tier.md](docs/enterprise-tier.md) has the design and what is still to be tested.
 
 ![Libre DevOps - SOC Enterprise Tier Diagram](docs/diagrams/export/soc-accelerator-Enterprise-tier.svg)
 
@@ -286,7 +288,7 @@ Sentinel.
 
 ![Libre DevOps - SOC Network Boundary Diagram](docs/diagrams/export/soc-accelerator-Network-boundary.svg)
 
-### Enterprise tier (design only)
+### Enterprise tier
 
 On an App Service Environment, the network is a boundary in addition to identity. Each workflow is
 a separate app.
@@ -300,12 +302,12 @@ Inbound:
 - Every other app accepts calls only through its private endpoint, from an app that has a role to
   fetch its callback URL, or accepts no calls.
 - No scm site accepts external traffic.
-- The ledger and the apps' own storage have public access disabled and are reached through private
-  endpoints.
+- The apps' own storage has public access disabled and is reached through private endpoints. The
+  apps reach the ledger through a private endpoint as well.
 
 Outbound, the network security group allows, in order, the private endpoints, Microsoft Entra ID,
-Azure Resource Manager, the region's managed connectors and Azure Monitor, and denies everything
-else.
+Azure Resource Manager, Microsoft's managed connectors, Azure Monitor and the ticket system, and
+denies everything else.
 
 The full design, including the points not settled yet, is in
 [docs/enterprise-tier.md](docs/enterprise-tier.md).
@@ -628,8 +630,9 @@ give that environment its own subscription or state.
 | `TFSTATE_RESOURCE_GROUP` | The resource group of the state storage account |
 | `TFSTATE_STORAGE_ACCOUNT` | The state storage account. The action opens its firewall to the runner for the run and closes it afterwards |
 | `TFSTATE_BLOB_CONTAINER` | The blob container for the state |
-| `SERVICENOW_INSTANCE_URL` | For `soar-servicenow-oidc`: the ServiceNow instance tickets are raised in, such as `https://example.service-now.com` |
-| `SERVICENOW_AUDIENCE` | For `soar-servicenow-oidc`: the audience the ticket identity requests a token for, `api://<application id>`. See [docs/servicenow.md](docs/servicenow.md) |
+| `SERVICENOW_INSTANCE_URL` | For `soar-servicenow-oidc` and `soar-servicenow-oidc-ase`: the ServiceNow instance tickets are raised in, such as `https://example.service-now.com` |
+| `SERVICENOW_AUDIENCE` | For `soar-servicenow-oidc` and `soar-servicenow-oidc-ase`: the audience the ticket identity requests a token for, `api://<application id>`. See [docs/servicenow.md](docs/servicenow.md) |
+| `TICKET_SYSTEM_ADDRESS_PREFIXES` | For `soar-servicenow-oidc-ase`: where the apps may reach ServiceNow on HTTPS, as a list such as `["203.0.113.0/24"]`. See [its README](stacks/soar-servicenow-oidc-ase/README.md#network-rules) |
 | `JIRA_WEB_TRIGGER_URL` | For `soar-jira`: the web trigger of the Forge app on your Jira site. See [docs/jira.md](docs/jira.md) |
 | `JIRA_AUDIENCE` | For `soar-jira`: the audience the ticket identity requests a token for, `api://<application id>` |
 | `JIRA_PROJECT` | For `soar-jira`: the key of the Jira project issues are raised in |
@@ -772,10 +775,12 @@ stacks/01-platform/           the Sentinel workspace, data collection, the ledge
 stacks/02-content/            content that raises incidents: solutions, rules, connectors, watchlists, workbooks
 stacks/03-observability/      the dashboard and the alerts
 stacks/soar-servicenow-oidc/  the SOAR for ServiceNow, authenticating with a managed identity
+stacks/soar-servicenow-oidc-ase/  the same SOAR on Logic App Standard, in an App Service Environment
 stacks/soar-jira/             the SOAR for Jira Cloud
 stacks/urbac/                 Defender unified RBAC: the role model, the stack, its identity and its tool
 modules/soar/                 the SOAR itself: the Logic Apps, the identities and how Sentinel runs them
 modules/soar/workflows/       the Logic App definitions, as a module that creates no resources
+modules/soar-standard-hosting/  the Logic App Standard apps the enterprise tier runs the SOAR in
 apps/jira/                    the Forge app that lets the Jira ticket Logic App sign in with its identity
 docs/                         guides: ticket system setup, the Defender portal, the enterprise tier design
 docs/diagrams/                the draw.io diagrams, and each page exported as an SVG

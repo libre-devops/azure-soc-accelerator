@@ -103,8 +103,9 @@ and [the UEBA behaviours layer](https://learn.microsoft.com/en-us/azure/sentinel
 
 Both service principals belong to Microsoft. Each has the same application id in every tenant and a
 different object id in each, so the stacks look them up by application id. Logic App Contributor is
-the role for Consumption Logic Apps, the only kind the SOAR stacks build. Logic App Standard would
-also need Website Contributor.
+the role for Consumption Logic Apps. The enterprise tier's stack grants the same role, and which
+role the Defender portal needs on Logic App Standard apps is not known until that tier's first live
+run ([docs/enterprise-tier.md](enterprise-tier.md#open-questions), question 4).
 
 Until UnifiedActions has its role, the Defender portal shows a missing permissions warning on
 playbooks. The portal's Update permissions button fails while the service principal is missing from

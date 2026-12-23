@@ -30,8 +30,14 @@ resource group.
 | Automation rules | two | Run the dispatcher when an incident is created, and when its status, severity or owner changes or an alert is added to it. |
 | Role assignments | | Each Logic App's identity is granted only what that Logic App needs, at the narrowest scope that allows it. |
 
-All are Consumption Logic Apps, billed for each action that runs. When no incidents arrive, only the
-sweep and watch timers run. See [Cost](#cost).
+By default all are Consumption Logic Apps, billed for each action that runs. When no incidents
+arrive, only the sweep and watch timers run. See [Cost](#cost).
+
+With `hosting = "standard"` the module creates no Logic App and no connection. It renders the same
+definitions for Logic App Standard and describes each app in its `standard_apps` output.
+[modules/soar-standard-hosting](../soar-standard-hosting/README.md) builds the apps from that
+description, and this module takes their ids and identities back in `standard` for the role
+assignments and the automation rules. See [the enterprise tier](../../docs/enterprise-tier.md).
 
 ## How an incident becomes a ticket
 
@@ -1116,14 +1122,18 @@ The variables changed most often:
 | `defender_unified_actions` | `true` | Grants Microsoft's UnifiedActions service principal Logic App Contributor on this stack's resource group, for the Defender portal. |
 | `defender_unified_actions_object_id` | looked up | Object id of the UnifiedActions service principal, for a deploying identity that cannot read Microsoft Entra ID. |
 | `automation_rule_order` | `100` | The order of the two rules among the workspace's automation rules. The rule for a new incident uses this number, and the rule for a changed incident uses the next. |
+| `hosting` | `consumption` | Where the Logic Apps run. `standard` is the enterprise tier: one Logic App Standard app for each workflow, built by `modules/soar-standard-hosting`. |
+| `standard` | none | Required with `hosting = "standard"`: each app's resource id, its identity's object id and its workflow deployment's id, keyed by the app's name. They are outputs of `modules/soar-standard-hosting`. |
 
 `variables.tf` describes every variable. The SOAR stacks expose the same settings as flat variables
 (`servicenow_table`, `jira_labels`, and so on) and pass on only the ones that are set, so each
 default is defined in one place, in this module.
 
 The Logic Apps are deployed through `terraform-azapi-logic-app-workflow`, sourced from its
-repository at a released tag (4.6.0) until it is published on the Terraform Registry. The other
-modules come from the Registry.
+repository at a released tag (4.6.0) until it is published on the Terraform Registry. On Standard
+the automation rules come from `terraform-azapi-sentinel-automation-rules`, sourced the same way
+(5.0.0), because the azurerm provider rejects a Standard workflow's id in a rule. The other modules
+come from the Registry.
 
 ## Offline tests
 
@@ -1166,7 +1176,9 @@ just test-app    # compile the Jira app and run its tests
 
 `just suite` and the rehearsals have run against two deployments, one with ServiceNow and one with
 Jira. Both had Consumption Logic Apps and a workspace in the Microsoft Defender portal. The
-[root README](../../README.md#testing-a-deployment) lists what each scenario tests.
+[root README](../../README.md#testing-a-deployment) lists what each scenario tests. Nothing has run
+on Logic App Standard: `hosting = "standard"` is checked offline only, and
+[the enterprise tier](../../docs/enterprise-tier.md#live-test-plan) lists what its first run tests.
 
 The Jira test project's own workflow accepts every close, reopen and priority. Four cases were
 therefore produced on the Jira deployment by applying the stack with a setting that Jira rejects:
