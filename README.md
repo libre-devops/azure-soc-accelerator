@@ -752,12 +752,12 @@ diagram embedded. GitHub renders the SVG, and draw.io can still open it.
 | Page | What it shows |
 | --- | --- |
 | [SOC Accelerator](docs/diagrams/export/soc-accelerator-SOC-Accelerator.svg) | What each stack builds in the get-started tier, where it sits, and the paths between them. |
-| [Enterprise tier](docs/diagrams/export/soc-accelerator-Enterprise-tier.svg) | The same view for the enterprise tier: the SOAR on Logic App Standard in an App Service Environment, and its private endpoints. Drawn from the design, before the stack was built. |
+| [Enterprise tier](docs/diagrams/export/soc-accelerator-Enterprise-tier.svg) | The same view for the enterprise tier: the SOAR on Logic App Standard in an App Service Environment, and its private endpoints. |
 | [Incident to ticket](docs/diagrams/export/soc-accelerator-Incident-to-ticket.svg) | The steps one incident goes through, in order, and what the dispatcher decides. |
 | [Network boundary](docs/diagrams/export/soc-accelerator-Network-boundary.svg) | What can reach the get-started tier, and what is denied. |
-| [Enterprise ingress](docs/diagrams/export/soc-accelerator-Enterprise-ingress.svg) | What can reach the SOAR on an App Service Environment, and where everything else is denied. Drawn from the design, before the stack was built. |
-| [Enterprise egress](docs/diagrams/export/soc-accelerator-Enterprise-egress.svg) | What the SOAR on an App Service Environment can reach outbound, rule by rule. Drawn from the design, before the stack was built. |
-| [Ticket sign-in](docs/diagrams/export/soc-accelerator-Ticket-sign-in.svg) | How a ticket Logic App signs in without a secret, what restricts where its identity can be assigned, and why it has no access to anything in Azure. |
+| [Enterprise ingress](docs/diagrams/export/soc-accelerator-Enterprise-ingress.svg) | What can reach the SOAR on an App Service Environment, and where everything else is denied. |
+| [Enterprise egress](docs/diagrams/export/soc-accelerator-Enterprise-egress.svg) | What the SOAR on an App Service Environment can reach outbound, rule by rule, and the Azure Monitor private link scope, an option that is off by default. |
+| [Ticket sign-in](docs/diagrams/export/soc-accelerator-Ticket-sign-in.svg) | How a ticket Logic App signs in without a secret, what restricts where its identity can be assigned, and how little its identity can do in Azure. |
 | [Stacks](docs/diagrams/export/soc-accelerator-Stacks.svg) | The stacks of one environment, the order they run in, the SOAR stacks to choose from, and the two tiers. |
 
 Each stack also has its own pages, drawn from that stack's code. They are in the stack's

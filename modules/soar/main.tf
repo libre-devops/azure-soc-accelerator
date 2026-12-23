@@ -82,7 +82,8 @@ locals {
 
   # The Defender portal's newer permission model: Microsoft's UnifiedActions service principal on the
   # resource group that holds the playbooks. Logic App Contributor is the role for Consumption Logic
-  # Apps, the only kind this module builds.
+  # Apps. Which role Logic App Standard apps need is not established (docs/enterprise-tier.md, open
+  # question 4), so the same assignment is made for them.
   defender_role_assignments = var.defender_unified_actions ? {
     defender_runs_playbooks = {
       scope = module.rg.ids[var.resource_group_name]

@@ -11,6 +11,8 @@ The stack has been applied in Azure, tested against ServiceNow and destroyed.
 [live test results](../../docs/enterprise-tier.md#live-test-results), the limits found and the open
 questions.
 
+![Libre DevOps - Enterprise SOAR with ServiceNow Diagram](docs/diagrams/export/soar-servicenow-oidc-ase-Overview.svg)
+
 ## How it differs from soar-servicenow-oidc
 
 | | soar-servicenow-oidc | soar-servicenow-oidc-ase |
@@ -78,6 +80,10 @@ internet is a decision. Name the address ranges ServiceNow publishes for your in
 `["Internet"]` allows any public address, for an estate that filters outbound traffic at its own
 firewall.
 
+![Libre DevOps - Enterprise SOAR with ServiceNow Network Ingress Diagram](docs/diagrams/export/soar-servicenow-oidc-ase-Network-ingress.svg)
+
+![Libre DevOps - Enterprise SOAR with ServiceNow Network Egress Diagram](docs/diagrams/export/soar-servicenow-oidc-ase-Network-egress.svg)
+
 ## Calls between apps
 
 `app_call_authentication` chooses how an app knows which app is calling it. No secret is stored
@@ -97,6 +103,8 @@ design of both.
 `signed_url` is still the default. With `entra_id` a called app still accepts its signed URL as well.
 Changing from one to the other is one apply. It restarts the apps, so apply between test runs, not
 during one.
+
+![Libre DevOps - Enterprise SOAR with ServiceNow Calls Between Apps Diagram](docs/diagrams/export/soar-servicenow-oidc-ase-Calls-between-apps.svg)
 
 ## Requirements
 
@@ -219,3 +227,21 @@ in as its identity ([Observability](../../docs/enterprise-tier.md#observability)
 
 `03-observability` reads Consumption run history only. Its dashboard panels and its failed-run alert
 do not read `LogicAppWorkflowRuntime` yet, and its action group does not call intake on this tier.
+
+## Diagrams
+
+The diagrams are draw.io pages in [docs/diagrams/soar-servicenow-oidc-ase.drawio](docs/diagrams/soar-servicenow-oidc-ase.drawio).
+Edit the file in draw.io, then run `just diagrams` to export each page to `docs/diagrams/export` as
+an SVG with the diagram embedded. GitHub renders the SVG, and draw.io can still open it.
+
+| Page | What it shows |
+| --- | --- |
+| [Overview](docs/diagrams/export/soar-servicenow-oidc-ase-Overview.svg) | What the stack builds: the 14 apps in the ASE subnet, the private endpoints, the storage accounts and the two automation rules. Also what it uses from `01-platform`, and where the SIRs go. |
+| [Incident to ticket](docs/diagrams/export/soar-servicenow-oidc-ase-Incident-to-ticket.svg) | How one incident becomes a SIR, call by call, and what the dispatcher decides. |
+| [Responders](docs/diagrams/export/soar-servicenow-oidc-ase-Responders.svg) | Which responder app handles which product, in what order, what each adds to the SIR, and which incidents go to `skipped`, which raises no SIR. |
+| [Sync and sweep](docs/diagrams/export/soar-servicenow-oidc-ase-Sync-and-sweep.svg) | How a change to the incident reaches the SIR, what `sync` sends to ServiceNow, and how the two timers re-run an incident. |
+| [Ticket sign-in](docs/diagrams/export/soar-servicenow-oidc-ase-Ticket-sign-in.svg) | How `ticket-servicenow` signs in with no secret, what ServiceNow trusts, how the identity is restricted, and who sets up each part. |
+| [Permissions](docs/diagrams/export/soar-servicenow-oidc-ase-Permissions.svg) | Every role assignment the stack creates, with its principal and scope, and the roles only this tier needs. |
+| [Network ingress](docs/diagrams/export/soar-servicenow-oidc-ase-Network-ingress.svg) | What can reach each app: Microsoft Sentinel to the dispatcher, action groups and named ranges to intake, and one app to another at a private endpoint. Everything else is refused. |
+| [Network egress](docs/diagrams/export/soar-servicenow-oidc-ase-Network-egress.svg) | What the apps can reach outbound, by NSG rule, and the Azure Monitor private link scope, an option that is off by default. |
+| [Calls between apps](docs/diagrams/export/soar-servicenow-oidc-ase-Calls-between-apps.svg) | How one app calls another, for each value of `app_call_authentication`: `signed_url` and `entra_id`, side by side. |

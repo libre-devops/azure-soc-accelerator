@@ -73,7 +73,7 @@ With the default responders there are fourteen apps, all on one Isolated v2 plan
 | `dispatcher` | Sentinel automation rules, and Sentinel again when sweep or watch request a run | Public address, `AzureSentinel` tag only | Ledger, incident rows, Sentinel Responder. Calls each responder, skipped and sync |
 | `responder-<key>` (seven) | The dispatcher | Its private endpoint only | Ledger, incident rows, Sentinel Responder. Calls `ticket-servicenow` |
 | `skipped` | The dispatcher | Its private endpoint only | Ledger, incident rows, Sentinel Responder. It calls no other app |
-| `ticket-servicenow` | The responders, sync and intake | Its private endpoint only | No Azure role. The ticket identity is attached only to this app |
+| `ticket-servicenow` | The responders, sync and intake | Its private endpoint only | One Azure role, held by the ticket identity: Monitoring Metrics Publisher on the Application Insights component, to send telemetry. The ticket identity is attached only to this app |
 | `sync` | The dispatcher and the sweep | Its private endpoint only | Ledger, incident rows, Sentinel Responder. Calls `ticket-servicenow` |
 | `sweep` | Its timer | None: its access restriction allows no address, and it has no private endpoint | Incident rows, Sentinel Responder, Microsoft Sentinel Playbook Operator on the dispatcher. Calls `sync` |
 | `watch` | Its timer | None | Sentinel Responder, Microsoft Sentinel Playbook Operator on the dispatcher |
@@ -317,8 +317,8 @@ needs. The two modules read each other's outputs: `modules/soar` describes each 
 module returns the apps' ids and identities. Terraform orders resources, not module calls, so this
 plans as long as neither call has a `depends_on` that names the other.
 
-`soar-servicenow-oidc` and `soar-jira` are unchanged. The new stack's diagrams are still to be
-drawn.
+`soar-servicenow-oidc` and `soar-jira` are unchanged. The stack's diagrams are listed in its
+[README](../stacks/soar-servicenow-oidc-ase/README.md#diagrams).
 
 The modules come from the Terraform Registry: `app-service-environment/azapi`,
 `logic-app-standard/azapi` and `logic-app-standard-workflows/azapi`, with the Libre DevOps network,
