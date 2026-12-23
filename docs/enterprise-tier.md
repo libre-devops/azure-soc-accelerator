@@ -262,8 +262,8 @@ developer instance and destroyed in the same sitting.
 **Azure throttles the request for a callback URL.** Every call between apps starts with a request to
 Azure Resource Manager for the callee's callback URL. The App Service resource provider answers it,
 and throttles a whole subscription (HTTP 429, "Endpoint is currently throttled") once too many
-requests arrive together, for a minute or more at a time. Microsoft publishes no figure for the
-limit. In the first part of the live test 35 of 1,464 requests were throttled. Six of them came in
+requests arrive together, for a minute or more at a time. No published figure for the limit was
+found. In the first part of the live test 35 of 1,464 requests were throttled. Six of them came in
 one burst, with about forty incidents being worked at once: the default retry policy's four tries
 were all refused over four minutes, and six `sync` runs failed.
 
