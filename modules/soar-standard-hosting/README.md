@@ -131,7 +131,7 @@ Optional inputs:
 | `plan_sku_name` | `I1v2` | Size of the plan. `I1mv2` has twice the memory. |
 | `package_allowed_ip_addresses` | `[]` | Public addresses allowed to upload to the package account. Empty turns its public network access off. |
 | `package_sas_type` | `user_delegation` | How the link an app takes its workflow from is signed. |
-| `diagnostic_log_categories` | `[]` | The log categories each app sends to the workspace. Empty sends all of them. |
+| `diagnostic_log_categories` | `["WorkflowRuntime", "AppServiceIPSecAuditLogs"]` | The log categories each app sends to the workspace: the run history and the firewall log. Empty sends all of them, which adds the host's own logs (about six times the size of the run history). |
 | `dependency_ids` | `[]` | Resource ids the apps wait for before their first start, such as the DNS zones' links to the network. |
 | `sentinel_connection_name` | `azuresentinel` | Name of the dispatcher's connection. |
 | `app_settle_wait` | `60s` | The wait between an app's diagnostic setting and its workflow deployment. Creating the setting restarts the app's deployment service. |

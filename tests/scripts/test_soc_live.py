@@ -682,6 +682,192 @@ class StandardTests(unittest.TestCase):
         self.assertIn("PASS: incident 7 opened its ticket and closed it, and both are recorded.", out)
 
 
+class SharedRunsTests(unittest.TestCase):
+    """On the enterprise tier, one read of each app's runs serves every incident followed at once."""
+
+    FIRST, SECOND = "55555555-5555-5555-5555-555555555555", "66666666-6666-6666-6666-666666666666"
+
+    def run_of(self, name, tracking, start):
+        return {"name": name, "properties": {"startTime": start, "status": "Succeeded", "correlation": {"clientTrackingId": tracking}}}
+
+    def sentinel(self, fake=None):
+        fake = fake or FakeStandardAzure()
+        fake.listed = []
+        runs = {
+            "dispatcher": [self.run_of("run-3", self.SECOND, "2026-12-23T01:00:09Z"), self.run_of("run-1", self.FIRST, "2026-12-23T01:00:01Z")],
+            # A correlation id is matched whatever its case.
+            "ticket-servicenow": [self.run_of("run-2", self.FIRST.upper(), "2026-12-23T01:00:05Z")],
+        }
+
+        def arm_list(path, api_version, what, parameters=None, passed_on=False):
+            workflow = path.split("/")[-2]
+            fake.listed.append((workflow, parameters, passed_on))
+            return copy.deepcopy(runs.get(workflow[len(PREFIX):], []))
+
+        if isinstance(fake, FakeStandardAzure):
+            fake.arm_list = arm_list
+        sentinel = soc_live.Sentinel(fake, soc_live.Estate("dev", soc_live.read_brand()))
+        moment, waits = [100.0], []
+
+        def pause(seconds):
+            waits.append(seconds)
+            moment[0] += seconds
+
+        sentinel.clock, sentinel.pause = (lambda: moment[0]), pause
+        return sentinel, fake, moment, waits
+
+    def test_one_read_of_each_app_serves_every_incident(self):
+        sentinel, fake, _, waits = self.sentinel()
+        sentinel.share_runs("2026-12-23T01:00:00")
+        self.assertEqual([(run["id"], run["workflow"]) for run in sentinel.runs(self.FIRST)], [("run-1", "dispatcher"), ("run-2", "ticket-servicenow")])
+        self.assertEqual([(run["id"], run["workflow"]) for run in sentinel.runs(self.SECOND)], [("run-3", "dispatcher")])
+        self.assertEqual(sorted(workflow for workflow, _, _ in fake.listed), sorted(PREFIX + name for name in WORKFLOWS))
+        for _, parameters, passed_on in fake.listed:
+            self.assertEqual(parameters, {"$filter": "startTime ge 2026-12-23T01:00:00Z", "$top": soc_live.RUN_PAGE})
+            self.assertTrue(passed_on)
+        self.assertEqual(waits, [])
+
+    def test_a_later_question_waits_for_the_next_read_and_an_app_is_read_no_more_often(self):
+        sentinel, fake, moment, waits = self.sentinel()
+        sentinel.share_runs("2026-12-23T01:00:00")
+        app = PREFIX + "dispatcher"
+        sentinel.shared_runs(app)
+        moment[0] += 3
+        # Asked three seconds after the last read began: what it is given must be newer than that.
+        self.assertEqual(len(sentinel.shared_runs(app)), 2)
+        self.assertEqual(waits, [soc_live.RUNS_SHARED_SECONDS - 3])
+        self.assertEqual(len(fake.listed), 2)
+        # A question no later than the read that has just been made shares it.
+        sentinel.shared_runs(app)
+        self.assertEqual(len(fake.listed), 2)
+
+    def test_runs_are_not_shared_on_consumption(self):
+        fake = FakeAzure()
+        sentinel, _, _, _ = self.sentinel(fake)
+        sentinel.share_runs("2026-12-23T01:00:00")
+        self.assertIsNone(sentinel.shared_since)
+        # The stand-in for Consumption takes only a read by correlation id.
+        self.assertEqual(sentinel.runs(self.FIRST), [])
+
+    def test_runs_are_shared_only_when_asked_for(self):
+        sentinel, fake, _, _ = self.sentinel()
+        sentinel.runs(self.FIRST)
+        self.assertTrue(all(parameters["$filter"] == f"ClientTrackingId eq '{self.FIRST}'" for _, parameters, _ in fake.listed), fake.listed)
+
+    def test_the_time_is_one_utc_writes(self):
+        sentinel, _, _, _ = self.sentinel()
+        for wrong in ("yesterday", "2026-12-23T01:00:00Z", "2026-12-23 01:00:00"):
+            with self.subTest(wrong), self.assertRaises(ValueError):
+                sentinel.share_runs(wrong)
+
+
+class ThrottledTests(unittest.TestCase):
+    """A call Azure throttles, and one that meets a fault at Azure's end."""
+
+    WEB = "https://management.azure.com/subscriptions/s/resourceGroups/rg/providers/Microsoft.Web/sites/app/hostruntime/runtime/webhooks/workflow/api/management/workflows/app/runs?api-version=2024-04-01"
+    SENTINEL = "https://management.azure.com/subscriptions/s/resourceGroups/rg/providers/Microsoft.OperationalInsights/workspaces/w/providers/Microsoft.SecurityInsights/incidents?api-version=2025-07-01-preview"
+
+    def azure(self, answers):
+        moment, waits, asked = [0.0], [], []
+
+        def pause(seconds):
+            waits.append(seconds)
+            moment[0] += seconds
+
+        def once(method, url, resource, body, what):
+            asked.append(url)
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        azure = soc_live.Azure(run=None, opener=None, clock=lambda: moment[0], pause=pause)
+        azure.once = once
+        return azure, asked, waits
+
+    def throttled(self, retry_after=None):
+        return soc_live.Failed("Could not list the runs: HTTP 429. Throttled.", status=429, retry_after=retry_after)
+
+    def test_what_is_throttled_is_the_resource_provider_the_address_ends_in(self):
+        self.assertEqual(soc_live.throttled_by(self.WEB), "microsoft.web")
+        self.assertEqual(soc_live.throttled_by(self.SENTINEL), "microsoft.securityinsights")
+        self.assertEqual(soc_live.throttled_by("https://api.loganalytics.io/v1/workspaces/w/query"), "api.loganalytics.io")
+
+    def test_a_throttled_call_is_made_again_after_a_longer_wait_each_time(self):
+        azure, asked, waits = self.azure([self.throttled(), self.throttled(), self.throttled(), {"value": []}])
+        self.assertEqual(azure.call("GET", self.WEB, None, None, "list the runs"), {"value": []})
+        self.assertEqual(waits, [5, 10, 20])
+        self.assertEqual(len(asked), 4)
+
+    def test_a_throttled_write_is_made_again_too(self):
+        azure, asked, waits = self.azure([self.throttled(), {}])
+        self.assertEqual(azure.call("PUT", self.SENTINEL, None, {"properties": {}}, "write the incident"), {})
+        self.assertEqual(waits, [5])
+
+    def test_the_wait_azure_asks_for_is_the_one_kept(self):
+        azure, _, waits = self.azure([self.throttled(retry_after=17), {}])
+        azure.call("GET", self.WEB, None, None, "list the runs")
+        self.assertEqual(waits, [17])
+
+    def test_a_call_throttled_every_time_is_given_up(self):
+        azure, asked, waits = self.azure([self.throttled() for _ in range(soc_live.THROTTLED_ATTEMPTS)])
+        with self.assertRaisesRegex(soc_live.Failed, "HTTP 429"):
+            azure.call("GET", self.WEB, None, None, "list the runs")
+        self.assertEqual(len(asked), soc_live.THROTTLED_ATTEMPTS)
+        self.assertEqual(waits, [5, 10, 20, 40, 60, 60, 60, 60])
+
+    def test_every_call_to_the_provider_that_throttled_waits_and_no_other_does(self):
+        azure, asked, waits = self.azure([{}, {}])
+        # As another thread's throttled call leaves it: Microsoft.Web takes calls again in twelve seconds.
+        azure.held["microsoft.web"] = 12.0
+        azure.call("GET", self.SENTINEL, None, None, "list the incidents")
+        self.assertEqual(waits, [])
+        azure.call("GET", self.WEB, None, None, "list the runs")
+        self.assertEqual(waits, [12.0])
+        self.assertEqual(len(asked), 2)
+
+    def test_a_read_of_an_app_that_is_restarting_is_made_for_about_four_minutes(self):
+        away = lambda: soc_live.Failed(  # noqa: E731
+            'Could not list the runs: HTTP 400. {"Code":"BadRequest","Message":"Encountered an error (ServiceUnavailable) from host runtime."}', status=400,
+        )
+        slow = lambda: soc_live.Failed("Could not list the runs: HTTP 408. The operation timed out and could not be completed.", status=408)  # noqa: E731
+        azure, asked, waits = self.azure([away(), slow(), away(), slow(), {"value": []}])
+        self.assertEqual(azure.call("GET", self.WEB, None, None, "list the runs"), {"value": []})
+        self.assertEqual(waits, [5, 10, 20, 40])
+        azure, asked, waits = self.azure([away() for _ in range(soc_live.RESTARTING_ATTEMPTS)])
+        with self.assertRaisesRegex(soc_live.Failed, "host runtime"):
+            azure.call("GET", self.WEB, None, None, "list the runs")
+        self.assertEqual((len(asked), sum(waits)), (soc_live.RESTARTING_ATTEMPTS, 5 + 10 + 20 + 40 + 60 + 60 + 60))
+
+    def test_a_refusal_is_not_a_restart_and_nor_is_a_time_out_elsewhere(self):
+        refused = soc_live.Failed("Could not list the runs: HTTP 400. The filter is not valid.", status=400)
+        azure, asked, waits = self.azure([refused])
+        with self.assertRaisesRegex(soc_live.Failed, "filter"):
+            azure.call("GET", self.WEB, None, None, "list the runs")
+        self.assertEqual((len(asked), waits), (1, []))
+        elsewhere = soc_live.Failed("Could not list the incidents: HTTP 408. Timed out.", status=408)
+        azure, asked, waits = self.azure([elsewhere])
+        with self.assertRaisesRegex(soc_live.Failed, "HTTP 408"):
+            azure.call("GET", self.SENTINEL, None, None, "list the incidents")
+        self.assertEqual((len(asked), waits), (1, []))
+        # A write to an app that is restarting may have landed: it is made once.
+        azure, asked, waits = self.azure([soc_live.Failed("Could not run the trigger: HTTP 408. Timed out.", status=408)])
+        with self.assertRaisesRegex(soc_live.Failed, "HTTP 408"):
+            azure.call("POST", self.WEB, None, {}, "run the trigger")
+        self.assertEqual((len(asked), waits), (1, []))
+
+    def test_a_read_that_meets_a_fault_is_made_four_times_and_a_write_once(self):
+        fault = lambda: soc_live.Failed("Could not list the runs: HTTP 503. Unavailable.", status=503)  # noqa: E731
+        azure, asked, waits = self.azure([fault() for _ in range(4)])
+        with self.assertRaisesRegex(soc_live.Failed, "HTTP 503"):
+            azure.call("GET", self.WEB, None, None, "list the runs")
+        self.assertEqual((len(asked), waits), (4, [5, 10, 20]))
+        azure, asked, waits = self.azure([fault()])
+        with self.assertRaisesRegex(soc_live.Failed, "HTTP 503"):
+            azure.call("PUT", self.SENTINEL, None, {}, "write the incident")
+        self.assertEqual((len(asked), waits), (1, []))
+
+
 class NextPageTests(unittest.TestCase):
     """A list read a page at a time, where the next page's address is not Azure Resource Manager's."""
 

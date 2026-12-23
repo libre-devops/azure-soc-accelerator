@@ -133,6 +133,27 @@ run "each_app_says_who_may_call_it_and_what_it_calls" {
   }
 }
 
+run "a_request_for_a_callees_address_is_tried_again_for_long_enough" {
+  command = plan
+
+  # Azure throttles the request for a whole subscription, for minutes at a time, once many runs
+  # ask together. The default policy's four tries were all refused in the live run.
+  assert {
+    condition = alltrue([
+      for name, app in output.standard_apps :
+      length(regexall("/listCallbackUrl\"", app.workflow_json)) == length(regexall("\"maximumInterval\":\\s*\"PT3M\"", app.workflow_json))
+    ])
+    error_message = "Every step that asks Azure Resource Manager for a callee's address carries the long retry policy."
+  }
+
+  assert {
+    condition = sum([
+      for name, app in output.standard_apps : length(regexall("/listCallbackUrl\"", app.workflow_json))
+    ]) >= 19
+    error_message = "There is a step that asks for a callee's address for every call between apps: at least one for each pair of caller and callee."
+  }
+}
+
 run "the_automation_rules_name_the_dispatchers_workflow_in_its_app" {
   command = plan
 

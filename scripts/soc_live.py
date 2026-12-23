@@ -148,6 +148,17 @@ SWEEP_GRACE_MINUTES = 20
 # read met a fault at Azure's end and not a refusal.
 ATTEMPTS = 4
 PASSING_FAULTS = {500, 502, 503, 504}
+# How many times a call Azure throttles (HTTP 429) is made before it is given up: with the waits
+# between them, about five minutes. The App Service resource provider, which the enterprise tier's
+# run history is read through, throttles a whole subscription for a minute or more at a time.
+THROTTLED_ATTEMPTS = 9
+# How many times a read is made of an app that is restarting, as an app on the enterprise tier does
+# when its definition, its settings or its diagnostic setting changes: with the waits between them,
+# about four minutes.
+RESTARTING_ATTEMPTS = 8
+# On the enterprise tier, with runs shared (Sentinel.share_runs), the least time between two reads
+# of one app's runs.
+RUNS_SHARED_SECONDS = 10
 
 
 class Failed(Exception):
@@ -182,6 +193,9 @@ class Azure:
         # Several checks can run at the same time, and one of them asks for a new token at a time.
         self.asking = threading.Lock()
         self.tokens = {}
+        # When each resource provider that throttled a call takes calls again, for every thread.
+        self.holding = threading.Lock()
+        self.held = {}
         self.subscription_id = None
         self.tenant = None
 
@@ -224,19 +238,37 @@ class Azure:
 
     def call(self, method, url, resource, body, what, read=None):
         """One call to Azure, made again when making it again is safe. A call Azure throttled (HTTP
-        429) did nothing, so it is made again after the wait Azure asks for, whatever the call. A
-        read that met a fault at Azure's end, or could not reach it, is made again as well. A write
-        that did is not: it may have landed. read says a POST only reads, as a query does."""
+        429) did nothing, so it is made again after the wait Azure asks for, whatever the call, and
+        every other call to the resource provider that throttled it waits as long: checks that run
+        at the same time would otherwise keep it throttled. A read that met a fault at Azure's end,
+        or could not reach it, is made again as well. A write that did is not: it may have landed.
+        read says a POST only reads, as a query does."""
         read = method == "GET" if read is None else read
-        for attempt in range(1, ATTEMPTS + 1):
+        provider = throttled_by(url)
+        faults = throttled = 0
+        with self.holding:
+            left = self.held.get(provider, 0) - self.clock()
+        if left > 0:
+            (self.pause or time.sleep)(left)
+        while True:
             try:
                 return self.once(method, url, resource, body, what)
             except Failed as failed:
-                passing = failed.status == 429 or (read and (failed.unreachable or failed.status in PASSING_FAULTS))
-                if not passing or attempt == ATTEMPTS:
+                if failed.status == 429:
+                    throttled += 1
+                    if throttled == THROTTLED_ATTEMPTS:
+                        raise
+                    wait = min(60, failed.retry_after or 5 * 2 ** (throttled - 1))
+                    with self.holding:
+                        self.held[provider] = max(self.held.get(provider, 0), self.clock() + wait)
+                    (self.pause or time.sleep)(wait)
+                    continue
+                faults += 1
+                away = restarting(url, failed)
+                passing = read and (away or failed.unreachable or failed.status in PASSING_FAULTS)
+                if not passing or faults == (RESTARTING_ATTEMPTS if away else ATTEMPTS):
                     raise
-                (self.pause or time.sleep)(min(60, failed.retry_after or 5 * 2 ** (attempt - 1)))
-        return None
+                (self.pause or time.sleep)(min(60, 5 * 2 ** (faults - 1)))
 
     def once(self, method, url, resource, body, what):
         data = json.dumps(body).encode("utf-8") if body is not None else None
@@ -351,6 +383,23 @@ def read_brand(path=REPO / "brand.toml"):
         return tomllib.load(handle)
 
 
+def throttled_by(url):
+    """What a throttled call names as throttled: the resource provider the address ends in, or the
+    host of an address with none."""
+    providers = re.findall(r"/providers/([^/?]+)", url)
+    return (providers[-1] if providers else urllib.parse.urlsplit(url).netloc).lower()
+
+
+def restarting(url, failed):
+    """Whether a call to a Logic App Standard app found its host away, as it is for a minute or two
+    while the app restarts. Azure Resource Manager passes the call on to the host, and says the
+    host did not answer in one of two ways: a time-out of its own (HTTP 408), or a refusal (HTTP
+    400) that quotes the host as unavailable."""
+    if "/hostruntime/" not in url:
+        return False
+    return failed.status == 408 or (failed.status == 400 and "ServiceUnavailable" in str(failed) and "host runtime" in str(failed))
+
+
 class Sentinel:
     """The environment's Sentinel incidents, the SOAR's Logic Apps and the SocIncidents_CL table."""
 
@@ -373,6 +422,13 @@ class Sentinel:
         self.guid = None
         self.workflow_names = None
         self.standard = False
+        # Runs shared between the incidents being followed (share_runs): since when, one lock for
+        # each app, and each app's runs as last read with the time that read began.
+        self.shared_since = None
+        self.listing = {}
+        self.listed = {}
+        self.clock = time.monotonic
+        self.pause = time.sleep
 
     def workspace_guid(self):
         if self.guid is None:
@@ -614,11 +670,52 @@ class Sentinel:
         """The SOAR's Logic Apps by the part of their name that says what each is, such as responder-identity."""
         return [name[len(self.estate.logic_prefix):] for name in self.workflows()]
 
+    def share_runs(self, since):
+        """From here on, on the enterprise tier, each app's runs since a time (as utc() writes it)
+        are read once for every incident being followed, and not once for each incident. That
+        tier's run history is read through the App Service resource provider, which throttles a
+        whole subscription (HTTP 429) when many incidents followed at the same time each list
+        fourteen apps' runs. Only runs that started since that time are found, so it is for a
+        command whose incidents are all raised after it starts. Consumption is read as before."""
+        if not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d", since):
+            raise ValueError(f"since is {since!r}: it has to be a time as utc() writes it")
+        if self.is_standard():
+            self.listing = {name: threading.Lock() for name in self.workflows()}
+            self.shared_since = since
+
+    def shared_runs(self, name):
+        """One app's runs since shared_since, as Azure lists them. What a caller is given was read
+        after it asked, so it is never older than the question, and one app is read at most once in
+        RUNS_SHARED_SECONDS: callers that ask in between wait for the next read and share it."""
+        asked = self.clock()
+        with self.listing[name]:
+            held = self.listed.get(name)
+            if held is not None and held[0] >= asked:
+                return held[1]
+            if held is not None:
+                wait = RUNS_SHARED_SECONDS - (self.clock() - held[0])
+                if wait > 0:
+                    self.pause(wait)
+            began = self.clock()
+            path, api = self.managed_at(name)
+            found = self.azure.arm_list(
+                f"{path}/runs", api, f"list the runs of {name}",
+                parameters={"$filter": f"startTime ge {self.shared_since}Z", "$top": RUN_PAGE}, passed_on=True,
+            )
+            self.listed[name] = (began, found)
+            return found
+
     def runs(self, tracking_id):
         """Every run of the SOAR's Logic Apps that carried this correlation id, oldest first."""
         check_tracking(tracking_id)
 
         def runs_of(name):
+            if shared:
+                found = [
+                    run for run in self.shared_runs(name)
+                    if ((run["properties"].get("correlation") or {}).get("clientTrackingId") or "").lower() == tracking_id.lower()
+                ]
+                return listed(name, found)
             # Azure cuts a Logic App's runs into pages before it applies the filter, so a page can
             # come back empty with more to follow, and a run that is not among the newest is on a
             # later page: every page is read, at the largest size, which keeps them few.
@@ -627,6 +724,9 @@ class Sentinel:
                 f"{path}/runs", api, f"list the runs of {name}",
                 parameters={"$filter": f"ClientTrackingId eq '{tracking_id}'", "$top": RUN_PAGE}, passed_on=standard,
             )
+            return listed(name, found)
+
+        def listed(name, found):
             return [
                 {
                     "id": run["name"],
@@ -641,6 +741,7 @@ class Sentinel:
 
         # Read before the threads start, so the one call that finds the Logic Apps is made once.
         names, standard = self.workflows(), self.is_standard()
+        shared = self.shared_since is not None
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
             found = [run for runs in pool.map(runs_of, names) for run in runs]
         return sorted(found, key=lambda run: run["start"])

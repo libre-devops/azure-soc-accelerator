@@ -6,9 +6,10 @@ Each one is the single workflow of a Logic App Standard app, in an External App 
 v3 (ASE) inside a virtual network that this stack builds. `ticket-servicenow` signs in to the
 instance with a managed identity, and no secret is stored.
 
-The stack has been planned with mocked providers. It has not been applied in Azure yet.
-[docs/enterprise-tier.md](../../docs/enterprise-tier.md) has the design, the test plan and the
-questions the first live run answers.
+The stack has been applied in Azure, tested against ServiceNow and destroyed.
+[docs/enterprise-tier.md](../../docs/enterprise-tier.md) has the design, the
+[live test results](../../docs/enterprise-tier.md#live-test-results), the limits found and the open
+questions.
 
 ## How it differs from soar-servicenow-oidc
 
@@ -105,7 +106,9 @@ get-started tier. See [docs/defender.md](../../docs/defender.md).
 ## Deployment
 
 Apply it after the numbered stacks. An ASE takes one write at a time, so the fourteen apps are
-created one after another. Allow about an hour for the first apply.
+created one after another. The first apply took 44 minutes in the live test, and a change to the
+definitions took 4. A change restarts the apps it touches, so apply between test runs, not during
+one.
 
 ```sh
 just soar=servicenow-oidc apply prerequisites   # run once, first: creates the app registration
@@ -150,7 +153,7 @@ stack:
 | `allow_runner_ip` | `true` | Allows the public address of whatever runs Terraform to upload to the package storage account. |
 | `intake_allowed_caller_ips` | `[]` | Address ranges allowed to call intake as well as Azure Monitor's action groups. Empty lets in nobody else. |
 | `package_sas_type` | `user_delegation` | How the link an app takes its workflow from is signed. |
-| `diagnostic_log_categories` | `[]` | The log categories each app sends to the workspace. Empty sends all of them. |
+| `diagnostic_log_categories` | `["WorkflowRuntime", "AppServiceIPSecAuditLogs"]` | The log categories each app sends to the workspace: the run history and the firewall log. Empty sends all of them, which adds the host's own logs (about six times the size of the run history). |
 | `ticket_identity_assignment_restrictions` | `["Microsoft.Web/sites"]` | The resource types the ticket identity can be assigned to. |
 
 `Microsoft.Web/sites` is the type of every web app and function app as well as a Logic App Standard

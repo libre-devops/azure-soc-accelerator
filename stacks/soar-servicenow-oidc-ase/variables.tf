@@ -77,9 +77,9 @@ variable "deployed_repo" {
 }
 
 variable "diagnostic_log_categories" {
-  description = "The log categories each app sends to the Sentinel workspace. Empty (the default) sends every category, which includes the host's own logs (FunctionAppLogs) and counts towards the workspace's daily cap. WorkflowRuntime is the run history the dashboard and the failed-run alert read, and AppServiceIPSecAuditLogs is what each app's firewall let in or turned away."
+  description = "The log categories each app sends to the Sentinel workspace. WorkflowRuntime is the run history (the LogicAppWorkflowRuntime table), and AppServiceIPSecAuditLogs is what each app's firewall let in or turned away. Empty sends every category, which adds the host's own logs (FunctionAppLogs): in the live proof they were about six times the size of the run history, and they count towards the workspace's daily cap."
   type        = list(string)
-  default     = []
+  default     = ["WorkflowRuntime", "AppServiceIPSecAuditLogs"]
 }
 
 variable "incident_table_name" {

@@ -1008,6 +1008,8 @@ def main(argv=None, azure=None, environ=None, desk=None, out=print, sleep=None):
     environ = os.environ if environ is None else environ
     try:
         sentinel = soc_live.Sentinel(azure or soc_live.Azure(), soc_live.Estate(arguments.environment, soc_live.read_brand()))
+        # Every incident the suite follows is raised after this, and it follows them all at once.
+        sentinel.share_runs(soc_live.utc(seconds_ago=120))
         workflows = sentinel.workflows_by_name()
         rules = sentinel.rehearsal_rules()
         picked = chosen(scenarios(workflows, rules), arguments.only, arguments.skip)

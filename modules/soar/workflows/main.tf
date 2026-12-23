@@ -92,6 +92,12 @@ locals {
   # pattern matches the head of a Workflow action as the templates write it (type, description,
   # runAfter, then inputs with the host block first), and the output workflows fails the plan if a
   # Workflow action is left that it did not match.
+  #
+  # The first step is a request to the App Service resource provider, which throttles a whole
+  # subscription (HTTP 429) for minutes at a time once many runs ask together: seen live with about
+  # forty incidents being worked at once, when the default policy's four tries were all refused
+  # over four minutes and six runs failed. The request only reads, so it is tried again for far
+  # longer than the default: twelve more times, 30 seconds to 3 minutes apart.
   peer_call_pattern = chomp(<<-EOT
     /"(Workflow_-_([^"]+))":\s*\{\s*"type":\s*"Workflow",\s*"description":\s*"((?:[^"\\]|\\.)*)",\s*"runAfter":\s*(\{[^{}]*\}),\s*"inputs":\s*\{\s*"host":\s*\{\s*"triggerName":\s*"([^"]+)",\s*"workflow":\s*\{\s*"id":\s*"([^"]+)"\s*\}\s*\},/
   EOT
@@ -99,7 +105,7 @@ locals {
   peer_call_steps = chomp(<<-EOT
     "${local.address_step_prefix}$${2}": {
       "type": "Http",
-      "description": "Asks Azure Resource Manager, as this Logic App's own identity, for the address of the trigger of the Logic App the next step calls. On Logic App Standard an app cannot call a workflow in another app directly, so the call is an HTTPS request to that address, which is read here each time and stored nowhere. A role on the callee, for this one action, is what lets this app ask. The address carries a signature, so this step's outputs are kept out of run history.",
+      "description": "Asks Azure Resource Manager, as this Logic App's own identity, for the address of the trigger of the Logic App the next step calls. On Logic App Standard an app cannot call a workflow in another app directly, so the call is an HTTPS request to that address, which is read here each time and stored nowhere. A role on the callee, for this one action, is what lets this app ask. Azure throttles this request for a whole subscription when many runs ask at the same time (HTTP 429), and for minutes at a time, so it is tried again for about twenty-five minutes before the run fails. The address carries a signature, so this step's outputs are kept out of run history.",
       "runAfter": $${4},
       "inputs": {
         "method": "POST",
@@ -110,6 +116,13 @@ locals {
         "authentication": {
           "type": "ManagedServiceIdentity",
           "audience": "https://management.azure.com/"
+        },
+        "retryPolicy": {
+          "type": "exponential",
+          "count": 12,
+          "interval": "PT30S",
+          "minimumInterval": "PT30S",
+          "maximumInterval": "PT3M"
         }
       },
       "runtimeConfiguration": {
