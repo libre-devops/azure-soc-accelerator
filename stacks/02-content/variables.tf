@@ -187,7 +187,7 @@ variable "threat_intelligence_lookback_date" {
 }
 
 variable "workbook_baseline_overrides" {
-  description = "Changes to the four baseline workbooks the workbook module deploys (incident-overview, identity-signin-analysis, ingestion-health and detection-activity), keyed by baseline name. Set enabled = false to drop one, for example identity-signin-analysis, which reads Entra ID sign-in logs this stack does not collect."
+  description = "Changes to the workbooks the workbook module ships, keyed by the module's key for each. Four are deployed by default (incident-overview, identity-signin-analysis, ingestion-health and detection-activity): set enabled = false to drop one, for example identity-signin-analysis, which reads Entra ID sign-in logs this stack does not collect. The module ships eleven more that are off by default: naming one, for example shift-handover, adds it."
   type = map(object({
     enabled      = optional(bool, true)
     display_name = optional(string)

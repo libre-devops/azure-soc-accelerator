@@ -73,7 +73,7 @@ module "content_hub" {
 
 module "sentinel_workbook" {
   source  = "libre-devops/sentinel-workbook/azurerm"
-  version = "~> 5.0"
+  version = "~> 5.2"
 
   resource_group_id = local.upstream.platform_rg_id
   location          = var.location

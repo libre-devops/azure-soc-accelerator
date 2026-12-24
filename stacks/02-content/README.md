@@ -18,7 +18,7 @@ needs a licence or a directory role is behind an `enable_` variable that default
 | What | Module | Notes |
 | --- | --- | --- |
 | Content Hub solutions | `libre-devops/sentinel-content-hub-solution/azapi` | `content_hub_solutions`. Installs templates only; see below. |
-| Workbooks | `libre-devops/sentinel-workbook/azurerm` | The module's four baseline workbooks (incident overview, identity sign-in analysis, ingestion health, detection activity), plus any in `workbooks`. Adjust or disable a baseline workbook with `workbook_baseline_overrides`. |
+| Workbooks | `libre-devops/sentinel-workbook/azurerm` | The module's four baseline workbooks (incident overview, identity sign-in analysis, ingestion health, detection activity), plus any in `workbooks`. Adjust or disable a baseline workbook with `workbook_baseline_overrides`. The module ships [eleven more](https://github.com/libre-devops/terraform-azurerm-sentinel-workbook#workbooks) that are off by default: naming one in `workbook_baseline_overrides`, for example `{ "shift-handover" = {} }`, adds it. |
 | Activity log export | `libre-devops/diagnostic-settings/azurerm` | A subscription diagnostic setting that sends the activity log to the `AzureActivity` table. |
 | Data connectors | `libre-devops/sentinel-data-connector/azurerm` | Each has its own switch, and all are off by default. |
 | Watchlist `wl-approved-deployers` | `libre-devops/sentinel-watchlist/azapi` | Rows from `watchlists/approved-deployers.csv`. The module retries Sentinel's "does not exist" answer for a watchlist it has just created, which can last a while after the workspace is recreated. |

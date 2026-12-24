@@ -61,6 +61,31 @@ run "the_insider_risk_switch_creates_only_that_connector" {
   }
 }
 
+run "the_four_baseline_workbooks_are_the_default" {
+  command = plan
+
+  assert {
+    condition     = toset(keys(module.sentinel_workbook.workbooks)) == toset(["incident-overview", "identity-signin-analysis", "ingestion-health", "detection-activity"])
+    error_message = "With nothing set, the stack deploys the workbook module's four baseline workbooks and no other."
+  }
+}
+
+run "naming_another_of_the_modules_workbooks_adds_only_that_one" {
+  command = plan
+
+  variables {
+    workbook_baseline_overrides = {
+      "shift-handover"           = {}
+      "identity-signin-analysis" = { enabled = false }
+    }
+  }
+
+  assert {
+    condition     = toset(keys(module.sentinel_workbook.workbooks)) == toset(["incident-overview", "ingestion-health", "detection-activity", "shift-handover"])
+    error_message = "Naming one of the module's other workbooks adds that one, and enabled = false drops a baseline workbook."
+  }
+}
+
 run "no_rehearsal_exists_unless_one_is_asked_for" {
   command = plan
 
