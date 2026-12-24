@@ -130,8 +130,10 @@ RUN_PAGE = 250
 # What starts a rehearsal rule's description (rehearsal.tf), and keeps Microsoft Defender from
 # merging its alerts with another rule's: with it, only the rule's own grouping places an alert.
 UNCORRELATED = "#DONT_CORR#"
-# providerName on an incident Microsoft Defender made. One Microsoft Sentinel made itself names Sentinel.
-DEFENDER_MADE = "Microsoft XDR"
+# providerName on an incident Microsoft Defender made, in lower case. A new incident can carry the
+# older name for its first minutes and the newer one later, so both count, as they do where the
+# Logic Apps build the Defender link. One Microsoft Sentinel made itself names Sentinel.
+DEFENDER_MADE = ("microsoft xdr", "microsoft 365 defender")
 REHEARSAL_ALERT = "Rehearsal ({responder})"
 REHEARSAL_LABEL = "rehearsal"
 REHEARSAL_LIMIT = 4
@@ -1316,17 +1318,22 @@ def check_alone(sentinel, incident, rule, responder):
     )
 
 
+def defender_made(incident):
+    """Whether Microsoft Defender made the incident, under either name it gives itself."""
+    return (incident["properties"].get("providerName") or "").lower() in DEFENDER_MADE
+
+
 def taken_over(sentinel, incident, rule, since):
     """The incident Microsoft Defender opened for the rule's next alert, when Microsoft Sentinel made
     this one; else None. A new workspace is connected to the Defender portal some minutes after it is
     created. An alert raised before then becomes an incident Sentinel makes. Defender makes every
     incident after that and adds nothing to one it did not make, so the rule's next alert opens a
     second incident and the first never gets its second alert."""
-    if incident["properties"].get("providerName") == DEFENDER_MADE:
+    if defender_made(incident):
         return None
     later = [
         found for found in sentinel.incidents_of_rule(rule["id"], since)
-        if found["name"] != incident["name"] and found["properties"].get("providerName") == DEFENDER_MADE
+        if found["name"] != incident["name"] and defender_made(found)
     ]
     return later[0] if later else None
 

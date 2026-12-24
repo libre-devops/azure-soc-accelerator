@@ -299,6 +299,20 @@ class TakenOverTests(unittest.TestCase):
         self.assertIs(soc_live.taken_over(listing, first, rule(), "2026-12-22T11:00:00"), second)
         self.assertEqual(listing.asked, [(RULE_ID, "2026-12-22T11:00:00")])
 
+    def test_defender_is_known_by_its_older_name_too(self):
+        # Seen in a workspace the day it became the Defender portal's primary: a new incident said
+        # "Microsoft 365 Defender" for its first minutes and "Microsoft XDR" later.
+        first, second = self.made("a", "Azure Sentinel"), self.made("b", "Microsoft 365 Defender")
+        listing = self.Listing([first, second])
+        self.assertIs(soc_live.taken_over(listing, first, rule(), "2026-12-22T11:00:00"), second)
+        self.assertIsNone(soc_live.taken_over(self.Listing([first]), second, rule(), "2026-12-22T11:00:00"))
+
+    def test_an_incident_with_no_provider_name_is_not_defenders(self):
+        first = self.made("a", "Azure Sentinel")
+        nameless = {"name": "b", "properties": {}}
+        self.assertFalse(soc_live.defender_made(nameless))
+        self.assertIsNone(soc_live.taken_over(self.Listing([first, nameless]), first, rule(), "2026-12-22T11:00:00"))
+
     def test_another_incident_sentinel_made_does_not(self):
         first = self.made("a", "Azure Sentinel")
         self.assertIsNone(soc_live.taken_over(self.Listing([first, self.made("b", "Azure Sentinel")]), first, rule(), "2026-12-22T11:00:00"))
