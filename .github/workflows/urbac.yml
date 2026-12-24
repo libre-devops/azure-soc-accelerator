@@ -110,7 +110,7 @@ jobs:
           terraform -chdir=stacks/urbac/prerequisites init -backend=false -input=false
 
       - name: ${{ inputs.operation }}
-        uses: libre-devops/terraform-azure@3b6488e447065ba997b656b68a13b7a5264e29dc # v1.0.6
+        uses: libre-devops/terraform-azure@ff5486222197655c028c9398ac763d4ae592d8ca # v1.1.0
         with:
           terraform-code-location: stacks
           # Only ever this one stack.
