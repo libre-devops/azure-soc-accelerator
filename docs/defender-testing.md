@@ -193,6 +193,27 @@ fixed, and has a scenario in `tests/definitions/scenarios.py`:
 The ticket keeps the title and the severity it was opened with. The note records the severity
 change. It does not record the new title.
 
+### Enterprise tier in a Defender-portal workspace, 24 December 2026
+
+Run on the enterprise tier (`soar-servicenow-oidc-ase`), with the same Windows 11 device. The
+workspace was new that evening and had been the primary one in the Defender portal for about 40
+minutes when the tests started.
+
+| Step | Result |
+| --- | --- |
+| Run the detection test again, a day after the first | Defender added to the incident it had raised the day before, and sent that incident to the new primary workspace within three minutes. |
+| Incident to ticket | `dispatcher`, `responder-endpoint` and `ticket-servicenow` ran on the ASE. The ticket was open 5 seconds after the dispatcher started. It is a second ticket for the same Defender incident, because the incident has a new name in a new workspace and the ticket is keyed by that name. |
+| Close the incident in Microsoft Sentinel | `dispatcher`, `sync` and `ticket-servicenow` ran and the ticket closed, within two minutes. |
+| Where the calls came from | Every call to the dispatcher was allowed by its `AzureSentinel` rule, for incidents Defender made as for those Sentinel made: 92 calls, none refused. |
+| `just suite` | 24 of the 25 scenarios that run on this tier passed. |
+
+Two things were seen that had not been seen before:
+
+| What happened | What it means |
+| --- | --- |
+| For four of the seven rehearsal rules, Microsoft Sentinel made the incident for the rule's first alert, and five minutes later Defender made a second incident for the rule's next alert. Each incident got a ticket. For the other three rules Defender made the only incident | Soon after a workspace becomes the primary one (here, about 40 minutes after), one detection can raise two incidents and so two tickets. How long this lasts was not measured. The rehearsal closes the first with its ticket and carries on with the second |
+| An incident Defender made named its provider "Microsoft 365 Defender" at first and "Microsoft XDR" later. One still had the older name 24 minutes after it was made | The Logic Apps accept both names. The test tool knew only the newer one, so the `rehearsal-identity` scenario did not see Defender's incident and gave up after 30 minutes. Both of that rule's incidents had been ticketed and kept up to date by the apps. The tool now accepts both names |
+
 ## Insider risk incidents
 
 There are two ways for an insider risk alert to reach Microsoft Sentinel, and Microsoft documents a

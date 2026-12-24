@@ -34,8 +34,10 @@ moderator's answer on Microsoft Q&A,
 [Unable to connect Microsoft Sentinel workspace to Defender portal as Primary workspace](https://learn.microsoft.com/en-in/answers/questions/5894185/unable-to-connect-microsoft-sentinel-workspace-to),
 reports that the Defender portal can keep a reference to a workspace that was deleted or recreated,
 that the reference stops a new workspace from connecting, and that no documented command clears it.
-This repository's environment has not tested what `just destroy` leaves behind when the workspace
-is the primary.
+Seen once in this repository's environment, on 23 December 2026: the primary workspace was
+destroyed, which purges it, and a workspace built afterwards was shown as connected in the Defender
+portal and made the primary one there about 25 minutes later, with no support request. Defender's
+incidents arrived in it from the first alert after that.
 
 Microsoft's documentation:
 [multiple workspaces in the Defender portal](https://learn.microsoft.com/en-us/azure/sentinel/workspaces-defender-portal)
@@ -174,9 +176,11 @@ points are still open:
 
 - Whether Logic App Contributor on its own clears the Defender portal's missing permissions warning
   on a resource group of Consumption Logic Apps.
-- Where the Defender portal's calls to a playbook come from. This matters for the enterprise tier,
-  whose Logic Apps accept calls only from sources their network allows. The get-started tier's
-  dispatcher accepts calls from any address and relies on its signed address for access control.
+- Where the Defender portal's calls to a playbook come from, when a person runs one by hand from
+  an incident there. An automation rule's calls are answered: on the enterprise tier, whose
+  dispatcher allows only the `AzureSentinel` service tag, every call was allowed, for incidents
+  Defender made as for those Sentinel made
+  ([results](defender-testing.md#enterprise-tier-in-a-defender-portal-workspace-24-december-2026)).
 - Whether turning on UEBA creates anything outside the workspace's resource group, such as a
   diagnostic setting on the tenant, and what `just destroy` leaves behind when UEBA is on.
 

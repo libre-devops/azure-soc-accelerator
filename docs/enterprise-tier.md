@@ -10,7 +10,7 @@ ServiceNow and destroyed in one sitting.
 | Tests in Azure | `just e2e` passed, and so did every `just suite` scenario that runs on this tier. [Live test results](#live-test-results) has the numbers and the limits found |
 | Calls between apps with a Microsoft Entra ID token | Built as `app_call_authentication = "entra_id"`, and tested in Azure on an ASE: `just e2e` passed, all 25 `just suite` scenarios that run on this tier passed in one run, and a caller the called app does not name was refused ([results](#a-call-with-a-microsoft-entra-id-token-in-azure)). It is the stack's default |
 | Application Insights for every app | Built: one component on the Sentinel workspace, with no instrumentation key, that each app sends its telemetry to signed in as its identity ([Observability](#observability)). Tested in Azure on an ASE: telemetry arrived from all fourteen apps |
-| Azure Monitor through a private endpoint | Built as a setting, `monitor_private_link`, which is off unless chosen ([why](#azure-monitor-no-private-link-scope-by-default)). Tested in Azure by switching it on in a running estate: telemetry, workspace queries and incident rows then went through the private endpoint, after 11 minutes in which rows were refused on and off ([results](#application-insights-and-the-azure-monitor-private-link-scope-in-azure)). Joining a scope the estate already has, `monitor_private_link_scope_id`, is built and has been planned against Azure. It has not been applied |
+| Azure Monitor through a private endpoint | Built as a setting, `monitor_private_link`, which is off unless chosen ([why](#azure-monitor-no-private-link-scope-by-default)). Tested in Azure by switching it on in a running estate: telemetry, workspace queries and incident rows then went through the private endpoint, after 11 minutes in which rows were refused on and off ([results](#application-insights-and-the-azure-monitor-private-link-scope-in-azure)). Joining a scope the estate already has, `monitor_private_link_scope_id`, is built and tested in Azure in a build from nothing ([results](#joining-a-scope-in-azure)) |
 | Dashboard and alerts on Standard run history | Not built |
 
 The enterprise tier runs the same SOAR on Logic App Standard, in an External App Service Environment
@@ -239,7 +239,9 @@ connect to only one scope
 
 Set it before the first apply. Switched on in a running estate, the data collection endpoint
 refused rows on and off for 11 minutes
-([results](#application-insights-and-the-azure-monitor-private-link-scope-in-azure)).
+([results](#application-insights-and-the-azure-monitor-private-link-scope-in-azure)). In a build
+from nothing with it on, the first test after the apply recorded every row
+([results](#joining-a-scope-in-azure)).
 
 #### Joining a scope the estate already has
 
@@ -271,10 +273,9 @@ networks that are peered or share DNS is one private endpoint on a network the o
 That arrangement is not built: the stack's network is not peered to another and uses no shared DNS.
 
 The stack writes to the estate's scope through a second provider configuration, which takes the
-subscription from the scope's resource id. A plan against Azure showed no scope to build, three
-links into the named scope and the private endpoint connecting to it. It has not been applied in
-Azure: a scope in another subscription, the endpoint's approval and rows through an estate's scope
-are untested.
+subscription from the scope's resource id. Tested in Azure with a scope in another resource group
+of the same subscription ([results](#joining-a-scope-in-azure)). A scope in another subscription is
+not tested.
 
 ## Data
 
@@ -473,6 +474,9 @@ ServiceNow developer instance and destroyed in the same sitting.
 | A call from the internet | Refused by the app's access restriction (HTTP 403), before any token is checked |
 | Throttling | None seen. The run-log table held no step that asks for a callback URL and no throttled call. It began taking rows eleven minutes into the suite, so it covers the later part of that run and the tests after it |
 
+A second estate was later built from nothing with no value set for `app_call_authentication`, so
+`entra_id` by default: [Joining a scope, in Azure](#joining-a-scope-in-azure).
+
 A run's inputs and outputs cannot be read from outside the network on an ASE: their links point at
 the app's own host, which refuses public callers. A run's status, and each step's status and error,
 are read through Azure Resource Manager as before.
@@ -521,8 +525,33 @@ yet accept the link everywhere. Its own `privateLinkScopedResources` property st
 writes worked, so it is not a sign to wait for. This is why the setting belongs in the first apply,
 where the link is made about 40 minutes before any app exists.
 
-Not tested: `just suite` with the scope on, a build from nothing with it on, and switching it off
-again.
+Not tested: switching it off again. A build from nothing with the scope on, and `just suite` with
+it on, are under [Joining a scope, in Azure](#joining-a-scope-in-azure).
+
+### Joining a scope, in Azure
+
+One estate was built from nothing on 23 and 24 December 2026 with `monitor_private_link = true` and
+`monitor_private_link_scope_id` naming a scope in another resource group of the same subscription.
+That scope had ingestion Private Only and queries Open, and held nothing. `app_call_authentication`
+was left at its default, `entra_id`. The workspace was the primary one in the Defender portal.
+
+| Check | Result |
+| --- | --- |
+| First apply | 403 resources in 44 minutes, with no error and nothing destroyed. The ASE's plan took 16 minutes |
+| The scope | None built. The workspace, the data collection endpoint and the component were each added to the named scope in under 15 seconds |
+| The private endpoint | Created in 52 seconds and approved by the scope with no manual step. One identity ran Terraform and had Owner over both |
+| The scope's access modes | The same after the apply as before it |
+| DNS and outbound rules | 12 records in `privatelink.monitor.azure.com` and one in each of the other three zones. No outbound rule for `AzureMonitor` |
+| `just e2e` | Passed in the first run, which started half a minute after the apply ended. All seven rows were recorded |
+| Telemetry | All fourteen apps had sent telemetry by the end of that run. The component refuses public ingestion |
+| Calls between apps | Every call used a Microsoft Entra ID token, with no setting made for it. Ten apps were given a sign-in configuration and no role for a callback URL was made |
+| `just suite` | 24 of the 25 scenarios that run on this tier passed in one run of 31 minutes. The other, `rehearsal-identity`, failed in the test tool and not in the apps ([why](defender-testing.md#enterprise-tier-in-a-defender-portal-workspace-24-december-2026)) |
+| Ledger | 31 incidents received and 31 tickets opened. 30 closed, and one deleted by its test |
+| Calls to the dispatcher | 92, each allowed by its `AzureSentinel` rule, incidents Defender made included. None was refused |
+| Destroy | All 403 resources in 23 minutes, with no error, the three links into the scope and the private endpoint included. The scope is not in the stack's state and was left in place |
+
+Not tested: a scope in another subscription, a scope whose owner approves private endpoints by
+hand, and taking the setting off again.
 
 ## Open questions
 
