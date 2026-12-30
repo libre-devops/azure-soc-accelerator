@@ -180,13 +180,32 @@ A note with nothing to report is not sent.
 
 Two runs for one incident often start within a second of each other, because the automation rule,
 the sweep and watch can all submit the same incident. Before `sync` compares anything, it takes a
-lease on the incident's ledger row. The lease is the run's name and an expiry time ten minutes
+lease on the incident's ledger row. The lease is the run's name and an expiry time fifteen minutes
 ahead, written conditionally on the row version it read, so only one of two runs can write it. A run
 that finds the row leased waits ten seconds and checks again, for slightly longer than a lease
 lasts. It then compares the incident with what the other run recorded, so the same change is not
-sent twice. Every path ends with a single write that records what was synced to the ticket and
-releases the lease. A run that fails keeps its lease until it expires, so the next run for that
-incident can wait up to ten minutes.
+sent twice. Every path that succeeds ends with a single write that records what was synced to the
+ticket and releases the lease.
+
+A run that fails releases its lease as well, if it holds one, with a write that changes nothing
+else on the row and is conditional on the row version read under the lease. In two cases the lease
+is left to expire, and the next run for that incident can wait up to fifteen minutes:
+
+- A ticket Logic App was called and did not answer: the call timed out, or the platform answered
+  HTTP 502 or 504 in its place. That Logic App may still be updating the ticket, and the lease is
+  what stops another run from sending the same change alongside it. A ticket Logic App that fails
+  answers HTTP 502 itself, with the code `TicketFailed`. That is an answer, as a refusal such as
+  HTTP 409 is, so the lease is released.
+- The ledger refuses the release, for example because the row has changed since the run read it
+  (HTTP 412). The run still fails with the original error, and the `failed` row and the comment on
+  the incident are still written.
+
+Fifteen minutes is longer than a ticket Logic App takes over a read and a note when the ticket
+system has stopped responding: three attempts of up to 2 minutes each, ten seconds apart, for each
+of the two calls, which is 12 minutes 40 seconds. A held close and a reopen make more calls, so
+such a run can still be working when its lease expires. If another run then takes the row, the
+ledger refuses the slower run's final write, because the row version has changed, and the ticket
+may receive the same update from both runs.
 
 #### Out-of-order runs
 
@@ -1225,6 +1244,9 @@ raise an alert in each product, and what to check.
 - The Defender portal accepting Logic App Contributor on its own for UnifiedActions on Consumption
   Logic Apps, and where its calls to a playbook come from.
 - A lease that `sync` left on a ledger row when its run failed being taken over once it expires.
+- A failed `sync` run releasing its lease, and keeping it when a ticket Logic App did not answer.
+  Both are covered by the offline scenarios only. What the platform returns in a ticket Logic App's
+  place has not been observed in a deployment.
 - The failure comment being replaced, not repeated, when a run fails twice.
 - An existing table and data collection rule accepting the `Confidential` column in place.
 - The trigger's payload containing every alert of an incident that has a very large number of them.

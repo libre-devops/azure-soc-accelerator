@@ -217,14 +217,17 @@ class Run:
 SCENARIOS = []
 
 
-LEASE_UNTIL = "2026-01-10T00:10:05.0000000Z"
+LEASE_UNTIL = "2026-01-10T00:15:05.0000000Z"
 LEASED_ETAG = 'W/"leased"'
+# The write by which a run that fails gives its lease back, in sync's failure exit.
+RELEASE = "HTTP_-_Release_lease_failed"
 
 
 def leased(mocks):
     """Sync takes its incident's ledger row for itself before it does anything else. Unless a scenario
     says how that goes, the row is free, the write that takes it is accepted, and the read-back shows
-    this run holding it, with the row version that write gave it."""
+    this run holding it, with the row version that write gave it. A run that fails gives the lease
+    back, and unless a scenario says how that goes, the ledger accepts that write too."""
     read = mocks.get("HTTP_-_Read_ledger_row")
     found = ((read.get("outputs") or {}).get("body") or {}).get("value") if isinstance(read, dict) else None
     lease = {}
@@ -232,7 +235,49 @@ def leased(mocks):
         lease["HTTP_-_Take_sync_lease"] = ok(204)
     if "HTTP_-_Confirm_sync_lease" not in mocks and found:
         lease["HTTP_-_Confirm_sync_lease"] = rows({**found[0], "odata.etag": LEASED_ETAG, "SyncLeaseRun": "offline", "SyncLeaseUntil": LEASE_UNTIL})
+    if RELEASE not in mocks:
+        lease[RELEASE] = ok(204)
     return {**lease, **mocks}
+
+
+# A call that got no answer in time, and the ledger's refusal of a write that carries a row version
+# the row no longer has.
+TIMED_OUT = {"status": "TimedOut", "code": "ActionTimedOut", "error": {"code": "ActionTimedOut", "message": "The action timed out."}}
+NOT_THIS_VERSION = refused(412, {"odata.error": {"code": "UpdateConditionNotSatisfied"}})
+
+
+def given_back(run):
+    """True when a run that failed gave its lease back: the write went, carried the row version read
+    under the lease, and changed nothing else on the row."""
+    if run.status(RELEASE) != "Succeeded":
+        return f"{RELEASE} ended {run.status(RELEASE)}"
+    return same((run.sent(RELEASE)["headers"]["If-Match"], sorted(run.body(RELEASE)), run.body(RELEASE)["SyncLeaseUntil"]), (LEASED_ETAG, ["LastTouched", "SyncLeaseUntil"], ""))
+
+
+def unanswered(run):
+    """The calls to a ticket Logic App that a failed run found had ended without its answer."""
+    return [call["name"] for call in run.gave("Filter_-_Ticket_calls_unanswered")]
+
+
+def own_502_codes():
+    """The error code of every 502 a rendered ticket Logic App sends itself. Sync knows such an answer
+    from a 502 the platform gives in a ticket Logic App's place by this code, so the two are held to
+    each other here."""
+    found = set()
+
+    def walk(actions):
+        for action in actions.values():
+            if action.get("type") == "Response" and action.get("inputs", {}).get("statusCode") == 502:
+                found.add(action["inputs"]["body"]["error"]["code"])
+            walk(action.get("actions", {}))
+            walk(action.get("else", {}).get("actions", {}))
+            walk(action.get("default", {}).get("actions", {}))
+            for case in action.get("cases", {}).values():
+                walk(case.get("actions", {}))
+
+    for path in DEFINITIONS.glob(f"{PREFIX}ticket-*.json"):
+        walk(json.loads(path.read_text(encoding="utf-8"))["actions"])
+    return found
 
 
 def scenario(title, workflow, trigger, mocks, expect, checks, parameters=None, exit=False, fits=True):
@@ -2335,13 +2380,30 @@ scenario("the ledger has no row for the incident: the run fails and guesses noth
     ("the ticket system is not called", lambda run: idle(run, "Workflow_-_Ticket_servicenow")),
     ("failed row", lambda run: same((run.body("HTTP_-_Record_failure")[0]["Responder"], run.body("HTTP_-_Record_failure")[0]["Decision"]), ("sync", "sync"))),
     ("a run that fails before it can tell does not say the incident is confidential", lambda run: same(run.body("HTTP_-_Record_failure")[0]["Confidential"], False)),
+    ("this run never held the lease, so it has none to give back", lambda run: idle(run, RELEASE)),
     ("comment id", lambda run: same(run.sent("HTTP_-_Comment_failure_on_incident")["uri"].rsplit("/", 1)[1].split("?")[0], "000000f3-2222-3333-4444-555555555555")),
 ], exit=True)
 
-scenario("the ledger names a ticket system this deployment does not have: a failed row and a failed run", "sync", changed(status="Active"),
-    {"HTTP_-_Read_ledger_row": rows(row(**{**LEDGER, "TicketSystem": "another"})), "HTTP_-_Record_unknown_ticket_system": ok(204)}, "Failed", [
+UNKNOWN_SYSTEM = {"HTTP_-_Read_ledger_row": rows(row(**{**LEDGER, "TicketSystem": "another"})), "HTTP_-_Record_unknown_ticket_system": ok(204)}
+RELEASE_UNKNOWN = "HTTP_-_Release_lease_unknown_ticket_system"
+
+scenario("the ledger names a ticket system this deployment does not have: the lease is given back, a failed row and a failed run", "sync", changed(status="Active"),
+    {**UNKNOWN_SYSTEM, RELEASE_UNKNOWN: ok(204)}, "Failed", [
     ("row", lambda run: same((run.body("HTTP_-_Record_unknown_ticket_system")[0]["Stage"], run.body("HTTP_-_Record_unknown_ticket_system")[0]["Detail"]),
         ("failed", "The ledger names the ticket system another, which this deployment has no ticket Logic App for"))),
+    ("the lease is given back with the row version read under it, and nothing else on the row changes", lambda run: same(
+        (run.sent(RELEASE_UNKNOWN)["headers"]["If-Match"], sorted(run.body(RELEASE_UNKNOWN)), run.body(RELEASE_UNKNOWN)["SyncLeaseUntil"]), (LEASED_ETAG, ["LastTouched", "SyncLeaseUntil"], ""))),
+    ("the run ends inside the scope, so the failure exit never runs and gives nothing back itself", lambda run: idle(run, RELEASE)),
+    ("the lease goes back first, and the row and the end of the run follow however that write ends", lambda run: same(
+        waits_for("sync", "HTTP_-_Record_unknown_ticket_system", "Terminate_-_Unknown_ticket_system", statuses=True),
+        [{RELEASE_UNKNOWN: ["Succeeded", "Failed", "TimedOut"]}, {"HTTP_-_Record_unknown_ticket_system": ["Succeeded", "Failed", "TimedOut"]}])),
+])
+
+scenario("a ticket system this deployment does not have, and the ledger will not take the lease back (412): the failed row is written and the run fails all the same", "sync", changed(status="Active"),
+    {**UNKNOWN_SYSTEM, RELEASE_UNKNOWN: refused(412, {"odata.error": {"code": "UpdateConditionNotSatisfied"}})}, "Failed", [
+    ("the write was tried, and refused", lambda run: same(run.status(RELEASE_UNKNOWN), "Failed")),
+    ("row", lambda run: same(run.body("HTTP_-_Record_unknown_ticket_system")[0]["Stage"], "failed")),
+    ("the run ends as it did before", lambda run: same(run.sent("Terminate_-_Unknown_ticket_system")["runError"]["code"], "UnknownTicketSystem")),
 ])
 
 scenario("the ticket system refuses the close (409): the ledger is not marked closed, and the ticket Logic App is asked once", "sync", changed(status="Closed"),
@@ -2349,6 +2411,7 @@ scenario("the ticket system refuses the close (409): the ledger is not marked cl
     ("ledger untouched", lambda run: idle(run, "HTTP_-_Record_sync_on_ledger")),
     ("asked once", lambda run: same(run.sent("Workflow_-_Ticket_servicenow").get("retryPolicy"), {"type": "none"})),
     ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "Workflow_-_Ticket_servicenow failed (409): ")),
+    ("the ticket Logic App answered, so nothing is still working on the ticket, and the lease is given back", given_back),
 ], exit=True)
 
 scenario("the ticket Logic App fails (502): it is not asked again at once, so one failure is one failed run", "sync", changed(status="Active"),
@@ -2356,12 +2419,15 @@ scenario("the ticket Logic App fails (502): it is not asked again at once, so on
     ("asked once", lambda run: same(run.sent("Workflow_-_Ticket_servicenow").get("retryPolicy"), {"type": "none"})),
     ("ledger untouched", lambda run: idle(run, "HTTP_-_Record_sync_on_ledger")),
     ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "Workflow_-_Ticket_servicenow failed (502): ")),
+    ("a 502 with the code TicketFailed is the ticket Logic App's own answer, so the lease is given back", given_back),
+    ("that code is what every 502 a ticket Logic App sends itself carries", lambda run: same(own_502_codes(), {"TicketFailed"})),
 ], exit=True)
 
 scenario("the ledger's ticket is gone from the ticket system (409 TicketMismatch): the run fails and says so", "sync", changed(status="Active"),
     {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), "Workflow_-_Ticket_servicenow": refused(409, {"error": {"code": "TicketMismatch", "message": "No ticket carries the correlation id, as far as this identity can read"}}), **EXIT}, "Failed", [
     ("ledger untouched", lambda run: idle(run, "HTTP_-_Record_sync_on_ledger")),
     ("what failed", lambda run: holds(run.gave("Compose_-_Failure_detail"), "TicketMismatch")),
+    ("the lease is given back", given_back),
 ], exit=True)
 
 # The lease. Sync takes its incident's ledger row for itself before it compares or tells anything, so
@@ -2379,11 +2445,11 @@ def ours(**ledger):
     return rows(row(LEASED_ETAG, **ledger, SyncLeaseRun="offline", SyncLeaseUntil=LEASE_UNTIL))
 
 
-scenario("the lease: taken with the row version just read, for ten minutes, and given back by the write that ends the run", "sync", changed(status="Active"),
+scenario("the lease: taken with the row version just read, for fifteen minutes, and given back by the write that ends the run", "sync", changed(status="Active"),
     {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), **TOLD}, "Succeeded", [
     ("the row is read with its version", lambda run: same(run.sent("HTTP_-_Read_ledger_row")["headers"]["Accept"], "application/json;odata=fullmetadata")),
     ("taken with that version", lambda run: same(run.sent("HTTP_-_Take_sync_lease")["headers"]["If-Match"], 'W/"e1"')),
-    ("for this run, for ten minutes", lambda run: same(run.body("HTTP_-_Take_sync_lease"), {"SyncLeaseRun": "offline", "SyncLeaseUntil": LEASE_UNTIL})),
+    ("for this run, for fifteen minutes", lambda run: same(run.body("HTTP_-_Take_sync_lease"), {"SyncLeaseRun": "offline", "SyncLeaseUntil": LEASE_UNTIL})),
     ("the row is read back whether the write was accepted or refused", lambda run: same(waits_for("sync", "HTTP_-_Confirm_sync_lease", statuses=True), [{"HTTP_-_Take_sync_lease": ["Succeeded", "Failed", "TimedOut"]}])),
     ("one turn is enough", lambda run: same(len(run.each("HTTP_-_Read_ledger_row")), 1)),
     ("nothing waited", lambda run: idle(run, WAIT)),
@@ -2432,6 +2498,7 @@ scenario("the ledger will not let this run take the incident (403): nothing is t
     ("the ticket system is not called", lambda run: idle(run, "Workflow_-_Ticket_servicenow")),
     ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "The ledger row could not be taken for this run (403): ")),
     ("in the ledger's words", lambda run: holds(run.gave("Compose_-_Failure_detail"), "AuthorizationPermissionMismatch")),
+    ("this run never held the lease, so it has none to give back", lambda run: idle(run, RELEASE)),
     ("failed row", lambda run: same(run.body("HTTP_-_Record_failure")[0]["Stage"], "failed")),
 ], exit=True)
 
@@ -2441,6 +2508,7 @@ scenario("the ledger cannot be read (403): nothing is told, the loop does not as
     ("nothing is taken", lambda run: idle(run, "HTTP_-_Take_sync_lease")),
     ("the ticket system is not called", lambda run: idle(run, "Workflow_-_Ticket_servicenow")),
     ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "The ledger row could not be read (403): ")),
+    ("this run never held the lease, so it has none to give back", lambda run: idle(run, RELEASE)),
 ], exit=True)
 
 scenario("the row cannot be read back after the lease was asked for (500): this run cannot know it holds the incident, tells nothing, and fails", "sync", changed(status="Active"),
@@ -2448,27 +2516,91 @@ scenario("the row cannot be read back after the lease was asked for (500): this 
     ("one turn", lambda run: same(len(run.each("HTTP_-_Read_ledger_row")), 1)),
     ("the ticket system is not called", lambda run: idle(run, "Workflow_-_Ticket_servicenow")),
     ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "The ledger row could not be read back after the lease was asked for (500): ")),
+    ("a run that cannot know it holds the lease does not try to give it back", lambda run: idle(run, RELEASE)),
 ], exit=True)
 
 scenario("another run holds the incident for the whole of the wait: this run tells nothing, and fails", "sync", changed(status="Active"),
     {"HTTP_-_Read_ledger_row": rows(row(**LEDGER, **ANOTHER)), **EXIT}, "Failed", [
-    ("it looked 75 times, ten seconds apart, which outlasts a lease of ten minutes", lambda run: same(
-        (len(run.each("HTTP_-_Read_ledger_row")), len(run.each(WAIT)), rendered("sync", "Until_-_Lease_settled")["limit"]), (75, 75, {"count": 75, "timeout": "PT20M"}))),
+    ("it looked 105 times, ten seconds apart, which outlasts a lease of fifteen minutes", lambda run: same(
+        (len(run.each("HTTP_-_Read_ledger_row")), len(run.each(WAIT)), rendered("sync", "Until_-_Lease_settled")["limit"]), (105, 105, {"count": 105, "timeout": "PT25M"}))),
     ("it never took the row", lambda run: idle(run, "HTTP_-_Take_sync_lease")),
     ("the ticket system is not called", lambda run: idle(run, "Workflow_-_Ticket_servicenow")),
     ("what failed", lambda run: same(run.gave("Compose_-_Failure_detail"), "Another run held this incident for the whole of the wait, so this run told the ticket nothing")),
+    ("the lease is the other run's, and is left alone", lambda run: idle(run, RELEASE)),
 ], exit=True)
 
 scenario("a ledger row that names no ticket: there is nothing to take, and the run fails", "sync", changed(status="Active"),
     {"HTTP_-_Read_ledger_row": rows(row(State="claimed", ClaimedBy="a-dispatcher-run")), **EXIT}, "Failed", [
     ("nothing is taken", lambda run: idle(run, "HTTP_-_Take_sync_lease")),
     ("what failed", lambda run: same(run.gave("Compose_-_Failure_detail"), "The ledger holds no ticket for this incident, so there is nothing to tell")),
+    ("this run never held the lease, so it has none to give back", lambda run: idle(run, RELEASE)),
 ], exit=True)
 
 scenario("something else wrote the row while this run held it (412 on the write that ends the run): the run fails, and no row says the ticket was told", "sync", changed(status="Active"),
-    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), **TOLD, "HTTP_-_Record_sync_on_ledger": refused(412, {"odata.error": {"code": "UpdateConditionNotSatisfied"}}), **EXIT}, "Failed", [
+    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), **TOLD, "HTTP_-_Record_sync_on_ledger": NOT_THIS_VERSION, RELEASE: NOT_THIS_VERSION, **EXIT}, "Failed", [
     ("no row says the ticket was told", lambda run: idle(run, "HTTP_-_Record_synced")),
-    ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "HTTP_-_Record_sync_on_ledger failed (412): ")),
+    ("the lease is asked back with the same row version, and refused as that write was: it is no longer this run's to give", lambda run: same(
+        (run.status(RELEASE), run.sent(RELEASE)["headers"]["If-Match"]), ("Failed", LEASED_ETAG))),
+    ("what failed is the write that ended the run, not the one that asked the lease back", lambda run: starts(run.gave("Compose_-_Failure_detail"), "HTTP_-_Record_sync_on_ledger failed (412): ")),
+], exit=True)
+
+# A run that fails gives its lease back, so the next run for the incident does not wait for the
+# lease to run out. It does so only when it holds the lease, and only when every ticket Logic App it
+# called has answered: one that never answered may still be telling the ticket, and the lease is
+# what keeps another run from telling the ticket the same thing beside it.
+#
+# A ticket Logic App answers 502 itself when its own work fails, with the code TicketFailed. The
+# platform answers 502 or 504 in its place when it ended without a response or did not answer in
+# time, so the status alone does not say which. The bodies below stand in for the platform's: what
+# sync reads is that none of them is the ticket Logic App's own.
+NOT_ANSWERED = [
+    ("times out", TIMED_OUT),
+    ("ends with no status", {"status": "Failed", "code": "BadGateway", "error": {"code": "BadGateway", "message": "The connection was closed."}}),
+    ("is answered 502 by the platform, not by the ticket Logic App", refused(502, {"error": {"code": "NoResponse", "message": "The server did not receive a response from an upstream server."}})),
+    ("is answered 502 with a page that is not JSON", refused(502, "<html><body>Bad Gateway</body></html>")),
+    ("is answered 504 by the platform", refused(504, {"error": {"code": "GatewayTimeout", "message": "The gateway did not receive a response in time."}})),
+    ("is answered 408", refused(408, {"error": {"code": "RequestTimeout", "message": "The request timed out."}})),
+]
+
+for how, answer in NOT_ANSWERED:
+    scenario(f"the call to the ticket Logic App {how}: the run fails and keeps its lease, since the ticket Logic App may still be telling the ticket", "sync", changed(status="Active"),
+        {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), "Workflow_-_Ticket_servicenow": answer, **EXIT}, "Failed", [
+        ("the call that ended without the ticket Logic App's answer", lambda run: same(unanswered(run), ["Workflow_-_Ticket_servicenow"])),
+        ("the lease is kept, and runs out by itself", lambda run: idle(run, RELEASE)),
+        ("the ledger is left as it was", lambda run: idle(run, "HTTP_-_Record_sync_on_ledger")),
+        ("the failure is recorded as any other is", lambda run: same((run.body("HTTP_-_Record_failure")[0]["Stage"], run.status("HTTP_-_Comment_failure_on_incident")), ("failed", "Succeeded"))),
+        ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "Workflow_-_Ticket_servicenow failed (")),
+    ], exit=True)
+
+REFUSED_RELEASES = [
+    ("the ledger refuses the write (412)", NOT_THIS_VERSION, "Failed"),
+    ("the ledger cannot be reached (503)", refused(503, {"odata.error": {"code": "ServerBusy"}}), "Failed"),
+    ("the write times out", TIMED_OUT, "TimedOut"),
+]
+
+for how, answer, ended in REFUSED_RELEASES:
+    scenario(f"a failed run cannot give its lease back, because {how}: it still fails with what stopped it, and the failure is still recorded", "sync", changed(status="Closed"),
+        {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), "Workflow_-_Ticket_servicenow": refused(409, {"error": {"code": "TicketNotClosed", "message": "ServiceNow refused to close the ticket (403): Operation Failed"}}),
+         RELEASE: answer, **EXIT}, "Failed", [
+        ("the write was tried", lambda run, ended=ended: same(run.status(RELEASE), ended)),
+        ("what failed is the ticket Logic App's refusal, not that write", lambda run: starts(run.gave("Compose_-_Failure_detail"), "Workflow_-_Ticket_servicenow failed (409): ")),
+        ("the failed row says so", lambda run: starts(run.body("HTTP_-_Record_failure")[0]["Detail"], "Workflow_-_Ticket_servicenow failed (409): ")),
+        ("the incident is told so", lambda run: holds(run.body("HTTP_-_Comment_failure_on_incident")["properties"]["message"], "What failed: Workflow_-_Ticket_servicenow failed (409): ")),
+        ("and the run ends with it", lambda run: same(
+            (run.sent("Terminate_-_Run_failed")["runError"]["code"], run.sent("Terminate_-_Run_failed")["runError"]["message"].startswith("Workflow_-_Ticket_servicenow failed (409): ")), ("SyncFailed", True))),
+    ], exit=True)
+
+scenario("the failure exit gives the lease back before it records the failure, and nothing it does there can change what the run says failed", "sync", changed(status="Closed"),
+    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), "Workflow_-_Ticket_servicenow": refused(409, {"error": {"code": "TicketNotClosed", "message": "ServiceNow refused to close the ticket (403): Operation Failed"}}), **EXIT}, "Failed", [
+    ("given back", given_back),
+    ("every call sync makes to a ticket Logic App is asked about, the note that a close is held included", lambda run: same(
+        sorted(call["name"] for call in run.gave("Compose_-_Ticket_calls")), sorted(name for name in operations("sync")))),
+    ("the row and the comment come after it, however it ends", lambda run: same(
+        waits_for("sync", "HTTP_-_Record_failure", statuses=True), [{"Condition_-_Lease_can_be_given_back": ["Succeeded", "Failed", "Skipped", "TimedOut"]}])),
+    ("the write is not among the calls the failure is read from, so a refusal of it is never what the run says failed", lambda run: same(
+        RELEASE in [call["name"] for call in run.gave("Compose_-_Calls")], False)),
+    ("only sync has a lease, so no other workflow's failure exit has these steps", lambda run: same(
+        sorted(path.stem.removeprefix(PREFIX) for path in DEFINITIONS.glob("*.json") if RELEASE in path.read_text(encoding="utf-8")), ["sync"])),
 ], exit=True)
 
 # Runs for one incident can finish out of order. A run that carries an older picture of the incident
@@ -2596,6 +2728,15 @@ scenario("the note that says the close is held cannot be written (502): the run 
     ("the ledger is not written", lambda run: idle(run, "HTTP_-_Record_close_held_on_ledger")),
     ("no held row", lambda run: idle(run, "HTTP_-_Record_held")),
     ("what failed", lambda run: starts(run.gave("Compose_-_Failure_detail"), "Workflow_-_Note_close_held_servicenow failed (502): ")),
+    ("the ticket Logic App answered both times it was called, so the lease is given back", given_back),
+], exit=True)
+
+scenario("the note that says the close is held gets no answer: the run fails and keeps its lease, since the ticket Logic App may still be writing the note", "sync", changed(**CLOSING),
+    {"HTTP_-_Read_ledger_row": rows(row(**LEDGER)), **KEPT_OPEN, "Workflow_-_Note_close_held_servicenow": TIMED_OUT, **EXIT}, "Failed", [
+    ("the close was answered, and the note was not", lambda run: same(unanswered(run), ["Workflow_-_Note_close_held_servicenow"])),
+    ("the lease is kept", lambda run: idle(run, RELEASE)),
+    ("the ledger is not written", lambda run: idle(run, "HTTP_-_Record_close_held_on_ledger")),
+    ("failed row", lambda run: same(run.body("HTTP_-_Record_failure")[0]["Stage"], "failed")),
 ], exit=True)
 
 scenario("a Jira issue that will not close is told through Jira's ticket Logic App, in the destination it was raised in", "sync", changed(**CLOSING),
