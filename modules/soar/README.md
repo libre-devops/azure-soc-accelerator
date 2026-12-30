@@ -1103,6 +1103,11 @@ a data role on the table. When the module is given the firewall's rules in
 Logic Apps is not listed and reports what to add. When you add a responder here, add it to
 `ledger_logic_apps` and apply `01-platform` first.
 
+Those rules apply to the account's public endpoint. When the module is given the account's
+`publicNetworkAccess` in `platform.ledger_public_network_access`, as both Consumption stacks give
+it, and the value is `Disabled`, it fails the plan on Consumption: no Logic App there could reach
+the ledger. On Standard the apps use a private endpoint, and nothing is checked.
+
 ## Variables
 
 Required inputs:

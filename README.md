@@ -238,7 +238,7 @@ found.
 | --- | --- | --- |
 | Logic Apps | Consumption, on Microsoft's shared service | Logic App Standard, on an App Service Environment in your virtual network |
 | Cost | Billed per action run. A few US dollars a month when no incidents arrive, most of it for the `watch` timer | At least one Isolated v2 instance, running continuously |
-| Inbound | Public endpoints that accept only Microsoft Entra ID sign-ins. The ledger is behind a firewall that allows only the SOAR's Logic Apps. The dispatcher and intake are open to any address and are protected by their signed URLs | The dispatcher accepts calls only from Microsoft Sentinel's addresses, and intake only from Azure Monitor's. Every other Logic App is reachable only through its private endpoint, or not reachable. The ledger and the apps' own storage are on private endpoints with public access disabled |
+| Inbound | Public endpoints that accept only Microsoft Entra ID sign-ins. The ledger is behind a firewall that allows only the SOAR's Logic Apps. The dispatcher and intake are open to any address and are protected by their signed URLs | The dispatcher accepts calls only from Microsoft Sentinel's addresses, and intake only from Azure Monitor's. Every other Logic App is reachable only through its private endpoint, or not reachable. The apps' own storage is on private endpoints with public access disabled. The apps reach the ledger through a private endpoint too. The ledger's account keeps its public endpoint, behind its firewall, unless `ledger_public_network_access_enabled = false` is set in `01-platform` |
 | Outbound | From Microsoft's shared addresses for the region, which cannot be restricted further | Through your network, with a network security group and your own firewall |
 | Use it for | Learning, trials and small estates | Estates that need their traffic to stay on their own network |
 
@@ -284,6 +284,12 @@ wildcard over the resource group, and authenticates with its own managed identit
 passes the firewall still needs a data role on the table. `ledger_logic_apps` in `01-platform` lists
 the allowed Logic Apps, and a SOAR stack fails at plan time if one of its ledger Logic Apps is
 missing from the firewall.
+
+Those rules apply to the account's public endpoint, which is the only way a Consumption Logic App
+reaches the ledger, so the endpoint is on by default. On the enterprise tier the apps reach the
+ledger through a private endpoint, and `ledger_public_network_access_enabled = false` in
+`01-platform` turns the public endpoint off. A Consumption SOAR stack fails at plan time while it is
+off.
 
 All logs go to the Sentinel workspace, including the ledger's own storage logs.
 

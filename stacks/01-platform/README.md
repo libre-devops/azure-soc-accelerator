@@ -40,6 +40,17 @@ A SOAR stack checks the firewall rules at plan time and fails if one of its ledg
 missing. When you add a responder, add it to `ledger_logic_apps` and apply this stack before the
 SOAR stack.
 
+The account keeps its public endpoint by default (`ledger_public_network_access_enabled = true`).
+The firewall's rules apply to that endpoint, and a Consumption Logic App has no other way to reach
+the ledger. Set it to `false` only where the SOAR reaches the ledger through a private endpoint, as
+[the enterprise tier](../../docs/enterprise-tier.md#data) does. With the endpoint off:
+
+- the firewall's rules allow nobody, so `allow_runner_ip` and `ledger_allowed_address_prefixes` are
+  rejected alongside it, and the ledger can be read only from inside the network;
+- a Consumption SOAR stack fails at plan time;
+- the resource instance rules are still created, so turning the endpoint back on restores the
+  access described above.
+
 ![Libre DevOps - SOC Platform Ledger Firewall Diagram](docs/diagrams/export/01-platform-Ledger-firewall.svg)
 
 ## Ingestion
