@@ -163,6 +163,12 @@ module "data_collection" {
 # instance rule each, and the people let through below. It names no trusted services. The table
 # is created through the management plane, so whatever runs Terraform needs no network path to the
 # account.
+#
+# The account keeps its public endpoint unless ledger_public_network_access_enabled is turned off.
+# The firewall's rules are rules on that endpoint, and Consumption Logic Apps have no other way in,
+# so it stays on for the get-started tier. With it off only a private endpoint reaches the ledger,
+# which is how the enterprise tier's apps reach it, and the rules below let nobody in. They are
+# written all the same, so turning the endpoint back on restores what was there.
 module "ledger_storage" {
   source  = "libre-devops/storage-account/azurerm"
   version = "~> 5.4"
@@ -173,6 +179,8 @@ module "ledger_storage" {
 
   storage_accounts = {
     (local.ledger_sa_name) = {
+      public_network_access_enabled = var.ledger_public_network_access_enabled
+
       network_rules = {
         default_action = "Deny"
         bypass         = ["None"]
@@ -202,7 +210,8 @@ module "ledger_storage" {
 #     its ledger Logic Apps is missing here. The SOAR stack grants each the data role it needs; a
 #     Logic App with no role gets through the firewall and no further.
 #   - People and the Terraform runner, by address, optional and off by default. A storage firewall
-#     takes a single address without its /32.
+#     takes a single address without its /32. Neither can be set with the public endpoint off: an
+#     address rule would let nobody in.
 locals {
   ledger_logic_app_ids = [
     for name in var.ledger_logic_apps :

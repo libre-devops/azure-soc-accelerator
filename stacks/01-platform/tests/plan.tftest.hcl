@@ -160,6 +160,50 @@ run "a_logic_app_named_outside_the_convention_is_refused" {
   expect_failures = [var.ledger_logic_apps]
 }
 
+run "the_ledger_keeps_its_public_endpoint_by_default" {
+  command = plan
+
+  assert {
+    condition     = var.ledger_public_network_access_enabled
+    error_message = "The ledger's public endpoint is on unless it is turned off, so an estate that never set this is not changed, and Consumption Logic Apps still reach the ledger."
+  }
+}
+
+run "the_ledger_public_endpoint_can_be_turned_off" {
+  command = plan
+
+  variables {
+    ledger_public_network_access_enabled = false
+  }
+
+  assert {
+    condition     = length(local.ledger_logic_app_ids) == 10 && length(local.ledger_ip_rules) == 0
+    error_message = "With the public endpoint off the stack still plans, with the Logic Apps' rules as they were and no address rule."
+  }
+}
+
+run "no_address_is_let_in_with_the_public_endpoint_off" {
+  command = plan
+
+  variables {
+    ledger_public_network_access_enabled = false
+    ledger_allowed_address_prefixes      = ["203.0.113.0/24"]
+  }
+
+  expect_failures = [var.ledger_public_network_access_enabled]
+}
+
+run "the_runner_is_not_let_in_with_the_public_endpoint_off" {
+  command = plan
+
+  variables {
+    ledger_public_network_access_enabled = false
+    allow_runner_ip                      = true
+  }
+
+  expect_failures = [var.ledger_public_network_access_enabled]
+}
+
 run "a_31_prefix_is_refused" {
   command = plan
 

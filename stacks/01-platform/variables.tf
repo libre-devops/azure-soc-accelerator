@@ -72,6 +72,24 @@ variable "ledger_logic_apps" {
   }
 }
 
+variable "ledger_public_network_access_enabled" {
+  description = <<-EOT
+    Whether the ledger's storage account has a public endpoint. On by default: the endpoint is
+    there, behind the firewall, and it is the only way a Consumption Logic App reaches the ledger,
+    so a SOAR stack on Consumption refuses to plan while this is off. Turn it off only where the
+    SOAR reaches the ledger through a private endpoint (stacks/soar-servicenow-oidc-ase). The
+    firewall's rules are rules on the public endpoint, so with it off they let nobody in, and
+    allow_runner_ip and ledger_allowed_address_prefixes cannot be set.
+  EOT
+  type        = bool
+  default     = true
+
+  validation {
+    condition     = var.ledger_public_network_access_enabled || (!var.allow_runner_ip && length(var.ledger_allowed_address_prefixes) == 0)
+    error_message = "With ledger_public_network_access_enabled off the ledger has no public endpoint, so allow_runner_ip and ledger_allowed_address_prefixes would let nobody in. Leave both unset, or leave the public endpoint on."
+  }
+}
+
 variable "ledger_table_name" {
   description = "Name of the storage table that holds one row per incident: its correlation id, the claim and the ticket it became. Letters and digits only, starting with a letter."
   type        = string

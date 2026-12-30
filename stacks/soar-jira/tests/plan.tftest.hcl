@@ -69,6 +69,9 @@ override_data {
       properties = {
         primaryEndpoints = { table = "https://saldouksdefault001.table.core.windows.net/" }
 
+        # As 01-platform builds the account by default: with its public endpoint, behind the firewall.
+        publicNetworkAccess = "Enabled"
+
         # The firewall 01-platform builds by default: one rule for each Logic App that uses the ledger.
         networkAcls = {
           defaultAction = "Deny"
@@ -145,6 +148,11 @@ run "plans_from_nothing" {
   }
 
   assert {
+    condition     = local.upstream.ledger_public_network_access == "Enabled"
+    error_message = "Whether the ledger's account has a public endpoint is read from the account and passed to the SOAR as the account gives it, and the SOAR refuses to plan when it says Disabled."
+  }
+
+  assert {
     condition     = module.soar.ticket_identities["jira"].name == "id-ldo-uks-default-001" && module.soar.ticket_identities["jira"].isolation_scope == "Regional"
     error_message = "The ticket identity can be assigned only in its own region unless the stack is told otherwise."
   }
@@ -165,6 +173,31 @@ run "plans_from_nothing" {
       closeResolution = ""
     }
     error_message = "A setting the stack leaves unset takes the module's own default."
+  }
+}
+
+# An account that does not say whether it has a public endpoint is passed on as saying nothing, and
+# the SOAR then checks nothing. What the SOAR does with an account that says Disabled is tested in
+# modules/soar/tests: a test here cannot expect a failure from inside the module.
+run "an_account_that_does_not_say_whether_it_has_a_public_endpoint" {
+  command = plan
+
+  override_data {
+    target = data.azapi_resource.ledger
+    values = {
+      id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-001/providers/Microsoft.Storage/storageAccounts/saldouksdefault001"
+      output = {
+        properties = {
+          primaryEndpoints = { table = "https://saldouksdefault001.table.core.windows.net/" }
+          networkAcls      = { defaultAction = "Allow" }
+        }
+      }
+    }
+  }
+
+  assert {
+    condition     = local.upstream.ledger_public_network_access == null && local.upstream.ledger_firewall_resource_ids == null
+    error_message = "An account that does not say whether it has a public endpoint is passed on as saying nothing, and one whose firewall turns nobody away is not checked."
   }
 }
 

@@ -281,8 +281,14 @@ not tested.
 
 - The ledger gets a table private endpoint in the ASE network, which the stack creates. The apps
   reach the ledger through it, and the storage account's firewall does not apply to that traffic.
-  The account itself stays as `01-platform` built it. A switch in `01-platform` that turns the
-  account's public access off is not built.
+  The account itself stays as `01-platform` built it. By default that leaves its public endpoint
+  on, behind a firewall that denies every network.
+- `ledger_public_network_access_enabled = false` in `01-platform` turns the ledger's public endpoint
+  off, so the private endpoint is the only way in. It is on by default, because a Consumption Logic
+  App has no other way to reach the ledger, and a Consumption SOAR stack refuses to plan while it is
+  off. With it off the firewall's rules allow nobody, so `01-platform` rejects `allow_runner_ip` and
+  `ledger_allowed_address_prefixes` alongside it, and the ledger can be read only from inside the
+  network. The switch has not been applied in Azure: the live test ran with the public endpoint on.
 - The data collection endpoint and the workspace stay public and accept only Microsoft Entra ID
   sign-ins, as in the get-started tier. The Azure Monitor private link scope stays off by default.
 - Each app has its own host storage account, with no account key and no public network access

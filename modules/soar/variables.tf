@@ -211,6 +211,13 @@ variable "platform" {
                           rules). Given, the plan stops if a Logic App that reads or writes the
                           ledger is not among them, rather than the firewall refusing it on every
                           call. Null (the default) checks nothing, for a ledger reached another way.
+      ledger_public_network_access
+                          The ledger storage account's publicNetworkAccess, as Azure Resource
+                          Manager gives it. Disabled stops the plan on Consumption, whose Logic Apps
+                          reach the ledger only through the account's public endpoint, by the
+                          firewall's rules. Any other value, and null (the default), checks
+                          nothing. Not read on Standard, where the apps reach the ledger through a
+                          private endpoint.
   EOT
   type = object({
     workspace_id       = string
@@ -221,6 +228,7 @@ variable "platform" {
     logs_ingestion_uri = string
 
     ledger_firewall_resource_ids = optional(list(string))
+    ledger_public_network_access = optional(string)
   })
 }
 

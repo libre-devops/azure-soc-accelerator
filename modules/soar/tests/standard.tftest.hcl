@@ -264,6 +264,30 @@ run "the_automation_rules_name_the_dispatchers_workflow_in_its_app" {
   }
 }
 
+# On Standard the apps reach the ledger through a private endpoint, so an account with its public
+# endpoint off is the tier's own design and stops nothing.
+run "standard_does_not_need_the_ledgers_public_endpoint" {
+  command = plan
+
+  variables {
+    platform = {
+      workspace_id       = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-001/providers/Microsoft.OperationalInsights/workspaces/log-ldo-uks-default-001"
+      workspace_guid     = "22222222-2222-2222-2222-222222222222"
+      dcr_id             = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-001/providers/Microsoft.Insights/dataCollectionRules/dcr-ldo-uks-default-001"
+      ledger_table_id    = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-ldo-uks-default-001/providers/Microsoft.Storage/storageAccounts/saldouksdefault001/tableServices/default/tables/ledger"
+      ledger_table_url   = "https://saldouksdefault001.table.core.windows.net/ledger"
+      logs_ingestion_uri = "https://dce-ldo-uks-default-001-abcd.uksouth-1.ingest.monitor.azure.com/dataCollectionRules/dcr-0123456789abcdef0123456789abcdef/streams/Custom-SocIncidents_CL?api-version=2023-01-01"
+
+      ledger_public_network_access = "Disabled"
+    }
+  }
+
+  assert {
+    condition     = length(terraform_data.ledger_firewall) == 0
+    error_message = "On Standard a ledger with no public endpoint is not checked: the apps do not use it."
+  }
+}
+
 run "standard_needs_the_apps" {
   command = plan
 

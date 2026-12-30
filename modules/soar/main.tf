@@ -351,6 +351,10 @@ locals {
     for name, id in local.ledger_workflow_ids : name if !contains(local.ledger_firewall_ids, lower(id))
   ])
 
+  # True only when the caller says the ledger's account has no public endpoint: Disabled, in
+  # whatever capitals, as Azure compares it. A caller that does not say is not checked.
+  ledger_public_endpoint_off = lower(coalesce(var.platform.ledger_public_network_access, "Enabled")) == "disabled"
+
   # Watch queries the workspace and asks Sentinel to run the dispatcher on an incident, as the sweep
   # does. It writes no row, comments on nothing and never touches the ledger, so it holds these two
   # roles and no other, and is in none of the lists above.
@@ -377,14 +381,24 @@ locals {
 # the first incident failing. It holds nothing and costs nothing, and a destroy does not check it.
 # A caller that does not pass the firewall's rules is not checked. On Standard the apps reach the
 # ledger through a private endpoint, which no firewall rule applies to, so nothing is checked.
+#
+# Those rules are rules on the account's public endpoint, which is the only way in for a Consumption
+# Logic App. An account with that endpoint turned off (stacks/01-platform,
+# ledger_public_network_access_enabled) turns every one of them away whatever its rules say, so the
+# plan stops for that as well, and says so before it says anything about the rules.
 resource "terraform_data" "ledger_firewall" {
-  count = local.standard || var.platform.ledger_firewall_resource_ids == null ? 0 : 1
+  count = local.standard || (var.platform.ledger_firewall_resource_ids == null && !local.ledger_public_endpoint_off) ? 0 : 1
 
   input = sort(values(local.ledger_workflow_ids))
 
   lifecycle {
     precondition {
-      condition     = length(local.ledger_workflows_refused) == 0
+      condition     = !local.ledger_public_endpoint_off
+      error_message = "The ledger's storage account has its public endpoint turned off, and Consumption Logic Apps reach the ledger only through that endpoint, by its firewall's rules. Set ledger_public_network_access_enabled = true in stacks/01-platform, apply that stack, then plan this one again. An estate that keeps the endpoint off runs its SOAR on Logic App Standard, with a private endpoint to the ledger (stacks/soar-servicenow-oidc-ase)."
+    }
+
+    precondition {
+      condition     = local.ledger_public_endpoint_off || var.platform.ledger_firewall_resource_ids == null || length(local.ledger_workflows_refused) == 0
       error_message = "The ledger's firewall does not let in ${join(", ", local.ledger_workflows_refused)}. Add ${join(", ", [for name in local.ledger_workflows_refused : trimprefix(name, "${var.name_prefix}-")])} to ledger_logic_apps in stacks/01-platform, apply that stack, then plan this one again."
     }
   }
