@@ -1370,18 +1370,18 @@ run "a_waiting_sync_outlasts_the_lease_it_waits_for" {
   command = plan
 
   assert {
-    condition     = jsondecode(module.definitions.workflows["logic-ldo-uks-default-sync"].definition).actions["Scope_-_Sync"].actions["Until_-_Lease_settled"].limit == { count = 75, timeout = "PT20M" }
-    error_message = "The loop that takes the lease should look 75 times at most, and for 20 minutes at most."
+    condition     = jsondecode(module.definitions.workflows["logic-ldo-uks-default-sync"].definition).actions["Scope_-_Sync"].actions["Until_-_Lease_settled"].limit == { count = 105, timeout = "PT25M" }
+    error_message = "The loop that takes the lease should look 105 times at most, and for 25 minutes at most."
   }
 
   assert {
     condition     = jsondecode(module.definitions.workflows["logic-ldo-uks-default-sync"].definition).actions["Scope_-_Sync"].actions["Until_-_Lease_settled"].actions["Switch_-_Lease_before"].cases.Held_by_another_run.actions["Wait_-_For_the_run_that_holds_the_incident"].inputs.interval == { count = 10, unit = "Second" }
-    error_message = "A run that finds the row held should wait ten seconds before it looks again: 75 looks then take longer than the ten minutes a lease lasts."
+    error_message = "A run that finds the row held should wait ten seconds before it looks again: 105 looks then take longer than the fifteen minutes a lease lasts."
   }
 
   assert {
-    condition     = strcontains(jsondecode(module.definitions.workflows["logic-ldo-uks-default-sync"].definition).actions["Scope_-_Sync"].actions["Until_-_Lease_settled"].actions["Switch_-_Lease_before"].default.actions["HTTP_-_Take_sync_lease"].inputs.body.SyncLeaseUntil, "addMinutes(utcNow(), 10)")
-    error_message = "A lease should last ten minutes."
+    condition     = strcontains(jsondecode(module.definitions.workflows["logic-ldo-uks-default-sync"].definition).actions["Scope_-_Sync"].actions["Until_-_Lease_settled"].actions["Switch_-_Lease_before"].default.actions["HTTP_-_Take_sync_lease"].inputs.body.SyncLeaseUntil, "addMinutes(utcNow(), 15)")
+    error_message = "A lease should last fifteen minutes: longer than the 12 minutes 40 seconds a ticket Logic App can take over a read and a note."
   }
 }
 

@@ -12,7 +12,7 @@
     },
     "Condition_-_Run_failed": {
       "type": "If",
-      "description": "%{ if incident != null }The one way a failed run ends: a row in the incident table, a comment on the incident and a failed run status.%{ else }The one way a failed run ends: the failure in words and a failed run status. This workflow has no incident to comment on and writes no rows, so the failed run is the record, and it is what Azure Monitor alerts on.%{ endif }",
+      "description": "%{ if incident != null }The one way a failed run ends: a row in the incident table, a comment on the incident and a failed run status.%{ else }The one way a failed run ends: the failure in words and a failed run status. This workflow has no incident to comment on and writes no rows, so the failed run is the record, and it is what Azure Monitor alerts on.%{ endif }%{ if lease != null } Before any of that, a lease this run holds on the incident's ledger row is given back.%{ endif }",
       "expression": {
         "and": [
           {
@@ -81,6 +81,103 @@
             ]
           }
         },
+%{ if lease != null ~}
+        "Compose_-_Ticket_calls": {
+          "type": "Compose",
+          "description": "Each call this workflow makes to a ticket Logic App, and whether its answer is in hand. A call that did not run or that succeeded is answered. So is one the ticket Logic App refused or failed itself: a 4xx other than 408, or the 502 it sends with the code TicketFailed when its own work fails. Anything else is not: a call that timed out, one with no status at all, and a 502 or 504 the platform gave in the ticket Logic App's place. That ticket Logic App may still be working on the ticket. The code is looked for in the body as text, so a body that is not JSON is read without a fault.",
+          "inputs": [
+%{ for i, c in lease.ticket_calls ~}
+            {
+              "name": "${c}",
+              "answered": "@or(contains(createArray('', 'Skipped', 'Succeeded'), coalesce(actions('${c}')?['status'], '')), and(equals(actions('${c}')?['status'], 'Failed'), or(and(startsWith(string(coalesce(actions('${c}')?['outputs']?['statusCode'], '')), '4'), not(equals(string(coalesce(actions('${c}')?['outputs']?['statusCode'], '')), '408'))), and(equals(string(coalesce(actions('${c}')?['outputs']?['statusCode'], '')), '502'), contains(replace(string(coalesce(actions('${c}')?['outputs']?['body'], '')), ' ', ''), '\"code\":\"TicketFailed\"')))))"
+            }%{ if i < length(lease.ticket_calls) - 1 },%{ endif }
+%{ endfor ~}
+          ],
+          "runAfter": {
+            "Compose_-_Failure_detail": [
+              "Succeeded",
+              "Failed",
+              "Skipped",
+              "TimedOut"
+            ]
+          }
+        },
+        "Filter_-_Ticket_calls_unanswered": {
+          "type": "Query",
+          "description": "The calls to a ticket Logic App that ended without its answer.",
+          "inputs": {
+            "from": "@outputs('Compose_-_Ticket_calls')",
+            "where": "@equals(item()?['answered'], false)"
+          },
+          "runAfter": {
+            "Compose_-_Ticket_calls": [
+              "Succeeded"
+            ]
+          }
+        },
+        "Condition_-_Lease_can_be_given_back": {
+          "type": "If",
+          "description": "A failed run gives its lease on the incident's ledger row back, so the next run for the incident does not wait for the lease to run out. It does so only when the lease is this run's, and only when every ticket Logic App it called has answered: one that never answered may still be telling the ticket, and the lease is what keeps another run from telling the ticket the same thing beside it. A lease that is kept runs out by itself. If the calls could not be read, this step is skipped and the lease is kept.",
+          "expression": {
+            "and": [
+              {
+                "equals": [
+                  "@variables('lease')",
+                  "ours"
+                ]
+              },
+              {
+                "equals": [
+                  "@length(body('Filter_-_Ticket_calls_unanswered'))",
+                  0
+                ]
+              },
+              {
+                "not": {
+                  "equals": [
+                    "@coalesce(outputs('Compose_-_Ledger_row')?['odata.etag'], '')",
+                    ""
+                  ]
+                }
+              }
+            ]
+          },
+          "actions": {
+            "HTTP_-_Release_lease_failed": {
+              "type": "Http",
+              "description": "Gives the lease back and changes nothing else on the row. If-Match carries the row version read under the lease, so the ledger refuses the write (412) if anything has written the row since: this run's own last write, when the run failed after it, or another run that took the lease over once it ran out. That refusal is a designed answer, and the lease is then not this run's to give back. This step is not among the calls the failure is read from, and the steps after it run however it ends, so it can neither hide what stopped the run nor stop the failure being recorded.",
+              "inputs": {
+                "method": "PATCH",
+                "uri": "@{parameters('ledger_table_url')}(PartitionKey='@{triggerBody()?['workspaceId']}',RowKey='@{triggerBody()?['correlationId']}')",
+                "headers": {
+                  "Accept": "application/json;odata=nometadata",
+                  "Content-Type": "application/json",
+                  "If-Match": "@{outputs('Compose_-_Ledger_row')?['odata.etag']}",
+                  "x-ms-date": "@{utcNow('R')}",
+                  "x-ms-version": "@parameters('storage_api_version')"
+                },
+                "body": {
+                  "SyncLeaseUntil": "",
+                  "LastTouched": "@{utcNow()}"
+                },
+                "authentication": {
+                  "type": "ManagedServiceIdentity",
+                  "audience": "https://storage.azure.com/"
+                }
+              },
+              "runAfter": {}
+            }
+          },
+          "else": {
+            "actions": {}
+          },
+          "runAfter": {
+            "Filter_-_Ticket_calls_unanswered": [
+              "Succeeded"
+            ]
+          }
+        },
+%{ endif ~}
 %{ if incident != null ~}
         "HTTP_-_Record_failure": {
           "type": "Http",
@@ -120,7 +217,7 @@
             }
           },
           "runAfter": {
-            "Compose_-_Failure_detail": [
+            "%{ if lease != null }Condition_-_Lease_can_be_given_back%{ else }Compose_-_Failure_detail%{ endif }": [
               "Succeeded",
               "Failed",
               "Skipped",
@@ -168,7 +265,7 @@
             }
           },
           "runAfter": {
-            "%{ if incident != null }HTTP_-_Comment_failure_on_incident%{ else }Compose_-_Failure_detail%{ endif }": [
+            "%{ if incident != null }HTTP_-_Comment_failure_on_incident%{ else }%{ if lease != null }Condition_-_Lease_can_be_given_back%{ else }Compose_-_Failure_detail%{ endif }%{ endif }": [
               "Succeeded",
               "Failed",
               "Skipped",

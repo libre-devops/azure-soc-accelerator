@@ -271,6 +271,7 @@ locals {
       confidential   = null
       comment_prefix = "000000f1"
       terminate_code = "DispatcherFailed"
+      lease          = null
     })
   }))
 }
@@ -310,6 +311,7 @@ locals {
         confidential   = "parameters('confidential')"
         comment_prefix = "000000f2"
         terminate_code = "ResponderFailed"
+        lease          = null
       })
     }))
   }
@@ -336,6 +338,7 @@ locals {
       confidential   = "coalesce(actions('Compose_-_Confidential')?['outputs'], false)"
       comment_prefix = "000000f4"
       terminate_code = "SkippedFailed"
+      lease          = null
     })
   }))
 }
@@ -346,9 +349,21 @@ locals {
   # Sync takes an incident's ledger row for itself before it compares or tells anything. These are
   # how long it holds the row, how often a run that finds it held looks again, and how many times it
   # looks: a little longer than the lease lasts, so a waiting run always outlasts a lease whose
-  # holder ended without finishing. Ten minutes is far longer than a run takes (seconds), so a
-  # lease is never taken from a run that is still working.
-  sync_lease_minutes      = 10
+  # holder ended without giving it back.
+  #
+  # A run takes seconds, and one that fails gives its lease back as it ends. A lease is left to run
+  # out only when a ticket Logic App was called and never answered, since it may still be working,
+  # or when the ledger refuses the write that gives it back. Fifteen minutes outlasts the usual
+  # case of the first: a ticket Logic App tries a call that is safe to repeat three times, 2 minutes
+  # each and 10 seconds apart (6 minutes 20 seconds), so a read and a note take up to 12 minutes 40
+  # seconds.
+  #
+  # It does not outlast every run. A close the ticket system holds and a reopen make more calls than
+  # a read and a note, and on Standard reading a callee's signed address is tried again for about 25
+  # minutes, so a run can still be working when its lease runs out and another run takes the row.
+  # The row version guards the ledger then: every write that ends a run carries the version read
+  # under the lease, so the ledger refuses the slower run's write. The ticket may be told by both.
+  sync_lease_minutes      = 15
   sync_lease_wait_seconds = 10
   sync_lease_turns        = floor((local.sync_lease_minutes * 60) / local.sync_lease_wait_seconds) + 15
 
@@ -395,6 +410,13 @@ locals {
       confidential   = "coalesce(actions('Compose_-_Confidential')?['outputs'], false)"
       comment_prefix = "000000f3"
       terminate_code = "SyncFailed"
+      # The failure exit gives the lease back unless one of these calls, every call sync makes to a
+      # ticket Logic App, ended without that Logic App's answer. They are found from the rendered
+      # definition, as the calls above are, so a call added to the template is covered, and on
+      # Standard each keeps its name.
+      lease = {
+        ticket_calls = [for call in local.sync_calls : call if startswith(call, "Workflow_-_")]
+      }
     })
   }))
 }
@@ -499,6 +521,7 @@ locals {
       confidential   = null
       comment_prefix = null
       terminate_code = "IntakeFailed"
+      lease          = null
     })
   }))
 }
@@ -563,6 +586,7 @@ locals {
       confidential   = null
       comment_prefix = null
       terminate_code = "WatchFailed"
+      lease          = null
     })
   }))
 }

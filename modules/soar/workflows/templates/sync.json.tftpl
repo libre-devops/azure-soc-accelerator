@@ -157,7 +157,7 @@
         },
         "Until_-_Lease_settled": {
           "type": "Until",
-          "description": "Takes the incident's ledger row for this run before anything is compared or told. Two runs for one incident often start within a second of each other (a rule, the sweep and watch can all send the same incident), and without this both read the same row and tell the ticket the same change twice, or a close and a note in the wrong order. The lease is two properties on the row: which run holds it, and until when. It is taken with the row version read a moment before, so of two runs taking it at once the ledger accepts one. A run that finds it held waits and looks again; a lease whose time has passed belongs to a run that ended without finishing, and is taken over. A failed run does not give its lease back, so the next run for that incident waits out what is left of the ${lease_minutes} minutes. Every turn ends cleanly whatever the ledger answers, so the loop never spins on a refusal: it stops once the lease is this run's, once there is no row or no ticket to tell, or once the ledger cannot be read or written.",
+          "description": "Takes the incident's ledger row for this run before anything is compared or told. Two runs for one incident often start within a second of each other (a rule, the sweep and watch can all send the same incident), and without this both read the same row and tell the ticket the same change twice, or a close and a note in the wrong order. The lease is two properties on the row: which run holds it, and until when. It is taken with the row version read a moment before, so of two runs taking it at once the ledger accepts one. A run that finds it held waits and looks again; a lease whose time has passed is taken over. A failed run gives its lease back, unless a ticket Logic App never answered it or the ledger refuses the write, and a lease that is kept runs out after ${lease_minutes} minutes. Every turn ends cleanly whatever the ledger answers, so the loop never spins on a refusal: it stops once the lease is this run's, once there is no row or no ticket to tell, or once the ledger cannot be read or written.",
           "expression": "@not(equals(variables('lease'), ''))",
           "limit": {
             "count": ${lease_turns},
@@ -722,7 +722,7 @@ ${told_actions},
         },
         "Switch_-_Operation": {
           "type": "Switch",
-          "description": "The ticket system is called only when there is something to tell it. Sync writes nothing to the incident but a comment, and a comment starts no automation rule, so its own work cannot start another sync. Every way through that holds the lease ends with one write to the ledger row, which records what the ticket was told and gives the lease back; that write carries the row version read under the lease, so the ledger refuses it if anything else wrote the row meanwhile.",
+          "description": "The ticket system is called only when there is something to tell it. Sync writes nothing to the incident but a comment, and a comment starts no automation rule, so its own work cannot start another sync. Every way through that holds the lease ends with one write to the ledger row, which records what the ticket was told and gives the lease back; that write carries the row version read under the lease, so the ledger refuses it if anything else wrote the row meanwhile. A way through that fails gives the lease back as well: here for a ticket system this deployment does not have, and in the failure exit for everything else.",
           "expression": "@outputs('Compose_-_Operation')",
           "cases": {
             "Nothing": {
@@ -960,6 +960,30 @@ ${told_actions},
                 },
                 "default": {
                   "actions": {
+                    "HTTP_-_Release_lease_unknown_ticket_system": {
+                      "type": "Http",
+                      "description": "Gives the lease back and changes nothing else on the row. The run ends inside this scope, a few steps on, so the failure exit never runs and cannot give it back. No ticket Logic App was called, so nothing is still working on the ticket. If-Match carries the row version read under the lease. The steps after this one run however it ends: a lease the ledger will not take back runs out by itself.",
+                      "inputs": {
+                        "method": "PATCH",
+                        "uri": "@{parameters('ledger_table_url')}(PartitionKey='@{triggerBody()?['workspaceId']}',RowKey='@{triggerBody()?['correlationId']}')",
+                        "headers": {
+                          "Accept": "application/json;odata=nometadata",
+                          "Content-Type": "application/json",
+                          "If-Match": "@{outputs('Compose_-_Ledger_row')?['odata.etag']}",
+                          "x-ms-date": "@{utcNow('R')}",
+                          "x-ms-version": "@parameters('storage_api_version')"
+                        },
+                        "body": {
+                          "SyncLeaseUntil": "",
+                          "LastTouched": "@{utcNow()}"
+                        },
+                        "authentication": {
+                          "type": "ManagedServiceIdentity",
+                          "audience": "https://storage.azure.com/"
+                        }
+                      },
+                      "runAfter": {}
+                    },
                     "HTTP_-_Record_unknown_ticket_system": {
                       "type": "Http",
                       "description": "The ledger names a ticket system this deployment has no ticket Logic App for, so the ticket cannot be told. That is a fault in the deployment, recorded as a failure.",
@@ -977,7 +1001,13 @@ ${told_actions},
                           "audience": "https://monitor.azure.com"
                         }
                       },
-                      "runAfter": {}
+                      "runAfter": {
+                        "HTTP_-_Release_lease_unknown_ticket_system": [
+                          "Succeeded",
+                          "Failed",
+                          "TimedOut"
+                        ]
+                      }
                     },
                     "Terminate_-_Unknown_ticket_system": {
                       "type": "Terminate",
